@@ -1,0 +1,38 @@
+# Publishes to PyPI on a version tag (v0.1.0, ...) with PyPI trusted publishing: no token in the repo.
+# One-time on pypi.org (account kwabratseur): Publishing → Add a pending publisher →
+#   project moprecont, owner Kwabratseur, repository moprecont, workflow publish.yml, environment pypi.
+name: publish
+on:
+  push:
+    tags: ["v*"]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install build pytest numpy
+      - run: |
+          tag="${GITHUB_REF_NAME#v}"
+          ver=$(python -c "import re;print(re.search(r'__version__ = \"(.+)\"', open('src/moprecont/__init__.py').read()).group(1))")
+          test "$tag" = "$ver" || { echo "::error::tag $tag != __version__ $ver"; exit 1; }
+      - run: pip install -e . && pytest -q
+      - run: python -m build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+  pypi:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
