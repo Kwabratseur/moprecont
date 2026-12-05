@@ -42,6 +42,12 @@ terms = out["plan"]["terms"]
 print(f"{terms['kwh']:.1f} kWh, EUR {terms['energie']:.2f} planned")
 ```
 
+## Releasing
+
+A release is a change of `__version__` in `src/moprecont/__init__.py` on `main`: the publish
+workflow then tests, builds, tags `vX.Y.Z`, creates a GitHub release and publishes to PyPI.
+Pull requests labelled `automerge` merge themselves once they are out of draft and the tests pass.
+
 ## Status
 
 0.x: the API follows what HeatMind needs and may change between minor versions. The modules were
