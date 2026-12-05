@@ -1,0 +1,42 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "moprecont"
+dynamic = ["version"]
+description = "Model predictive control for building heating: thermal RC model, nightly fit, 36 h optimiser and 7-day outlook (the engine behind HeatMind for Home Assistant)"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Kwabratseur" }]
+requires-python = ">=3.12"
+dependencies = ["numpy>=1.26"]
+keywords = ["mpc", "model predictive control", "heating", "heat pump", "home assistant", "thermal model"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Home Automation",
+  "Topic :: Scientific/Engineering",
+]
+
+[project.urls]
+Homepage = "https://github.com/Kwabratseur/moprecont"
+Issues = "https://github.com/Kwabratseur/moprecont/issues"
+"Home Assistant integration" = "https://github.com/Kwabratseur/HeatMind"
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[tool.hatch.version]
+path = "src/moprecont/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/moprecont"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

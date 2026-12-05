@@ -1,0 +1,287 @@
+"""Learning mode of the HACS integration (port of AppDaemon mpc_learn.LearnMixin) — pure logic.
+
+Why: under normal operation the data are poorly exciting. Setpoints repeat every day, the supply
+setpoint hardly moves and the master thermostat is always far above its own temperature, so the fit
+cannot separate emitter capacity from building capacity, or the stooklijn slope from its offset.
+Identification needs inputs that vary independently ("persistent excitation").
+
+Two ways to learn:
+
+* a **session** (``learn_on`` with 0.5-14 days, ``learn_off`` to stop): full amplitude
+    supply setpoint  -4 / 0 / +4 K per 2 h block           -> stooklijn, emitter capacity, COP
+    zone setpoints   -0.4 / 0 / +0.4 K, own rhythm per zone   -> capacities, couplings between rooms
+    master offset    0.3 / 0.6 / 1.0 / 1.5 K per block until  -> when the master thermostat really
+                     its release curve (x90) is learned          releases the heat pump
+    thermostat probe a setpoint held 2 h at about the room's own temperature in quiet night hours, for
+                     zones whose switching point is not known yet (< 40 cycling quarters in the fit)
+  at the end a refit runs.
+* **auto-learning** (switch ``mpc_heating_leermodus_auto``): the same pattern at a low amplitude
+  (``number.mpc_heating_leermodus_schaal``, default 0.25), permanently while MPC actively controls,
+  until a daily budget (``number.mpc_heating_leermodus_budget``, default € 0.15) is spent.
+
+Every variation is simulated first: it is kept only when it costs at most 0.5 K·h extra under the band
+and 0.25 K·h extra "too warm" over the horizon; otherwise half amplitude, then setpoints only, else the
+step is skipped. The amplitude per zone and step follows the predicted room to the comfort band, so a
+zone near its band does not vary while the others do. The extra electricity is counted as the price of
+learning.
+
+The engine owns the state (``track["learn"]`` for a session, ``track["learn_auto"]`` for today's
+auto-learning counters) and calls :func:`apply` once per cycle on the optimised plan.
+"""
+import time as _time
+
+import numpy as np
+
+DT = 900
+BLOCK = 2 * 3600
+PROBE_BLOCK = 2 * 3600          # a thermostat-probe setpoint is held this long
+PROBE_TARGET = 40               # cycling quarters a zone needs in the fit before its switching point counts
+AUTO_SCALE = 0.25
+AUTO_BUDGET = 0.15
+MASTER_LEVELS = (0.3, 0.6, 1.0, 1.5)
+
+
+def level(seed, channel, block, levels):
+    """Deterministic pseudo-random level per block and channel (stable across the cycles of a block)."""
+    h = (int(seed) * 2654435761 + int(channel) * 40503 + int(block) * 9176) & 0xFFFFFFFF
+    h ^= h >> 13
+    h = (h * 1274126177) & 0xFFFFFFFF
+    return levels[h % len(levels)]
+
+
+# ------------------------------------------------------------------ session bookkeeping
+def start_session(days, now=None):
+    """New learning session dict (days clipped to 0.5..14)."""
+    now = _time.time() if now is None else float(now)
+    days = float(np.clip(float(days if days is not None else 3), 0.5, 14))
+    return {"start": now, "until": now + days * 86400, "days": days, "seed": int(now) % 100000,
+            "cost_eur": 0.0, "kwh": 0.0, "steps": 0, "scaled": 0, "dropped": 0, "probe": {}}
+
+
+def finish_session(track, why, now=None):
+    """End the session in ``track``: keep a summary in learn_history. Returns the summary or None."""
+    now = _time.time() if now is None else float(now)
+    L = track.pop("learn", None)
+    if not L:
+        return None
+    rec = {k: L.get(k) for k in ("start", "days", "cost_eur", "kwh", "steps", "scaled", "dropped")}
+    rec.update({"end": int(now), "why": why})
+    hist = track.setdefault("learn_history", [])
+    hist.append(rec)
+    del hist[:-10]
+    return rec
+
+
+def session_expired(track, now=None):
+    """True when a session exists and its time is up (the engine then finishes it and refits)."""
+    L = track.get("learn")
+    now = _time.time() if now is None else float(now)
+    return bool(L) and now > float(L.get("until", 0))
+
+
+def auto_acc(track, now=None):
+    """Today's auto-learning counters (reset per calendar day)."""
+    now = _time.time() if now is None else float(now)
+    day = int(now // 86400)
+    acc = track.setdefault("learn_auto", {})
+    if acc.get("day") != day:
+        acc.update({"day": day, "cost_eur": 0.0, "kwh": 0.0, "steps": 0, "scaled": 0, "dropped": 0})
+    return acc
+
+
+def probe_zones(fit_last, fixed, nc, target=PROBE_TARGET):
+    """Zones whose thermostat switching point is still unknown: fewer than ``target`` cycling quarters
+    in the last fit (and not fixed)."""
+    n = ((fit_last or {}).get("plant_info") or {}).get("th_offset_n") or []
+    return {z for z in range(nc) if not fixed[z] and (z >= len(n) or (n[z] or 0) < target)}
+
+
+# ------------------------------------------------------------------ excitation
+def _local_hours(grid):
+    return np.array([_time.localtime(float(t)).tm_hour for t in grid])
+
+
+def excitation(grid, sp_plan, sup_plan, ctx, fixed, *, nc, th_offset, default_offset, scale=1.0,
+               T_pred=None, session=None, use_sup=True, supply_control=True, sup_limits=(28.0, 50.0),
+               probe=()):
+    """Deliberate variations on top of the plan for the whole horizon (AppDaemon excitation()).
+
+    Supply -4/0/+4 K per 2 h block; zone setpoints -0.4/0/+0.4 K with a 2, 3 or 4 h rhythm per zone,
+    kept inside the comfort band. Amplitudes are scaled per zone and step by the predicted room to the
+    band (0.25 K kept free). In auto mode (no session) blocks count from the epoch and the pattern
+    shifts per calendar day. Thermostat probes only run in a session, in the night hours 1-6.
+
+    Returns:
+        (setpoints (N, NC), supply (N,)).
+    """
+    L = session
+    seed = L["seed"] if L else 100003 + int(grid[0] // 86400)
+    t_start = float(L["start"]) if L else 0.0
+    sp = np.array(sp_plan, float, copy=True)
+    sup = np.array(sup_plan, float, copy=True)
+    lo, hi = sup_limits
+    lower, upper = np.asarray(ctx["lower"], float), np.asarray(ctx["upper"], float)
+    warm = ctx.get("warm")
+    warm = None if warm is None else np.asarray(warm, float)
+    sunny = ctx.get("sunny")
+    cap = ctx.get("sp_cap")
+    quiet = ctx.get("night")
+    if quiet is None:
+        h = _local_hours(grid)
+        quiet = (h >= 1) & (h < 6)
+    held = L.setdefault("probe", {}) if L else {}
+    offs = list(th_offset or [default_offset] * nc)
+    offs += [default_offset] * (nc - len(offs))
+    free = np.asarray(fixed, bool)[:nc]
+    margin, span = 0.25, 0.4
+    for k, t in enumerate(grid):
+        b = int((t - t_start) // BLOCK)
+        up_ok = not (sunny is not None and bool(sunny[k]))
+        if T_pred is not None:
+            tp = np.asarray(T_pred[k], float)[:nc]
+            up_line = warm[k][:nc] if warm is not None else upper[k][:nc]
+            down_amp = np.clip((tp - lower[k][:nc] - margin) / span, 0.0, 1.0)
+            up_amp = np.clip((up_line - tp - margin) / span, 0.0, 1.0)
+            m_down = float(np.mean(down_amp[~free])) if (~free).any() else 0.0
+            m_up = float(np.mean(up_amp[~free])) if (~free).any() else 0.0
+        else:
+            down_amp = up_amp = np.ones(nc)
+            m_down = m_up = 1.0
+        if supply_control and use_sup:
+            ds = scale * level(seed, 99, b, (-4.0, 0.0, 4.0))
+            if not up_ok:
+                ds = min(ds, 0.0)
+            ds *= m_down if ds < 0 else m_up
+            sup[k] = float(np.clip(sup_plan[k] + ds, lo, hi))
+        for z in range(nc):
+            if free[z]:
+                continue
+            period = (2 + z % 3) * 3600
+            d = scale * level(seed, z, int((t - t_start) // period), (-0.4, 0.0, 0.4))
+            if not up_ok:
+                d = min(d, 0.0)
+            d *= float(down_amp[z] if d < 0 else up_amp[z])
+            hi_z = upper[k, z] + default_offset
+            if cap is not None:
+                hi_z = min(hi_z, cap[k, z] + 0.4)
+            sp[k, z] = float(np.clip(sp_plan[k, z] + d, lower[k, z] + default_offset, max(hi_z, sp_plan[k, z])))
+            if L and z in probe and bool(quiet[k]) and T_pred is not None:
+                pb = f"{z}:{int(t // PROBE_BLOCK)}"
+                if pb not in held:
+                    bias = level(seed, 50 + z, int(t // PROBE_BLOCK), (0.0, 0.2, -0.1))
+                    held[pb] = round(float(T_pred[k][z]) + float(offs[z]) + bias, 1)
+                sp[k, z] = float(np.clip(held[pb], lower[k, z] + default_offset,
+                                         max(upper[k, z] + default_offset, held[pb])))
+    for key in [k_ for k_ in held if (int(k_.split(":")[1]) + 1) * PROBE_BLOCK < grid[0]]:
+        del held[key]
+    return sp, sup
+
+
+def apply(mc, opt, ctx, grid, inp, fixed, price, *, sysd, p, plant, x0, d0, track, auto_cfg, active,
+          master_gate=None, has_master=False, supply_control=True, sup_limits=(28.0, 50.0), now=None):
+    """Replace the plan by an excited plan when that costs no comfort (AppDaemon apply_learning).
+
+    Args:
+        mc: configured core module.
+        opt: optimised plan (sp, sup, res, terms).
+        fixed: per controlled zone, True = do not vary (override, no reading, no preference).
+        price: per-step price (EUR/kWh).
+        sysd, p, plant, x0, d0: model for the re-simulation.
+        track: engine track (session in track["learn"], counters in track["learn_auto"]).
+        auto_cfg: {"on": bool, "scale": float, "budget": float}.
+        active: True while MPC writes to the heating (learning only then).
+        master_gate: the fitted master release curve (x90 known -> no more master sweep).
+
+    Returns:
+        (opt, info, master_offset): the (possibly) excited plan, a status dict for the dashboard and the
+        master thermostat offset of the sweep (None = normal gate).
+    """
+    now = _time.time() if now is None else float(now)
+    L = track.get("learn")
+    auto = (not L) and bool(auto_cfg.get("on"))
+    if not L and not auto:
+        return opt, None, None
+    if not active:
+        return opt, {"state": "wacht", "text": "Leermodus wacht: MPC stuurt nog niet (schaduwmodus)"}, None
+    acc = L if L else auto_acc(track, now)
+    amp = 1.0 if L else float(auto_cfg.get("scale", AUTO_SCALE))
+    budget = None if L else float(auto_cfg.get("budget", AUTO_BUDGET))
+    if budget is not None and float(acc.get("cost_eur", 0.0)) >= budget:
+        return opt, {"state": "pauze", "text": f"Autoleermodus gepauzeerd: dagbudget € {budget:.2f} bereikt "
+                                              f"(€ {float(acc.get('cost_eur', 0.0)):.2f} geleerd vandaag)"}, None
+    nc = mc.NC
+    probe = probe_zones(track.get("fit_last"), fixed, nc) if L else set()
+    base_kh = float(opt["terms"].get("kh_onder", 0.0))
+    base_warm = float(opt["terms"].get("kh_warm", 0.0))
+    found = None
+    for frac, use_sup in ((1.0, True), (0.5, True), (1.0, False)):
+        sp, sup = excitation(grid, opt["sp"], opt["sup"], ctx, fixed, nc=nc, th_offset=plant.get("th_offset"),
+                             default_offset=mc.THERMOSTAT_OFFSET, scale=amp * frac,
+                             T_pred=np.asarray(opt["res"]["T"])[:-1], session=L, use_sup=use_sup,
+                             supply_control=supply_control, sup_limits=sup_limits, probe=probe)
+        res, terms = mc.evaluate_plan(sysd, p, plant, x0, d0, inp, sp, sup, ctx)
+        if terms["kh_onder"] <= base_kh + 0.5 and terms.get("kh_warm", 0.0) <= base_warm + 0.25:
+            found = (sp, sup, res, terms, frac, use_sup)
+            break
+    if found is None:
+        acc["dropped"] = int(acc.get("dropped", 0)) + 1
+        return opt, {"state": "pauze", "text": "Leermodus pauzeert dit kwartier: variatie zou comfort kosten"}, None
+    sp, sup, res, terms, frac, use_sup = found
+    if frac < 1:
+        acc["scaled"] = int(acc.get("scaled", 0)) + 1
+    pf_new = float(np.atleast_1d(res.get("Pfan", 0.0))[0])
+    pf_old = float(np.atleast_1d(opt["res"].get("Pfan", 0.0))[0])
+    dP = float(res["P"][0] + pf_new - opt["res"]["P"][0] - pf_old)
+    pr = float(np.atleast_1d(price)[0])
+    acc["cost_eur"] = round(float(acc.get("cost_eur", 0.0)) + dP * pr * DT / 3.6e6, 3)
+    acc["kwh"] = round(float(acc.get("kwh", 0.0)) + dP * DT / 3.6e6, 3)
+    acc["steps"] = int(acc.get("steps", 0)) + 1
+    master_off = None
+    if L and has_master and (master_gate or {}).get("x90") is None:
+        master_off = level(L["seed"], 77, int((now - L["start"]) // BLOCK), MASTER_LEVELS)
+    new = dict(opt, sp=sp, sup=sup, res=res, terms=terms)
+    reason = "setpoint + aanvoer" if use_sup and supply_control else "alleen setpoints (aanvoer vast)"
+    var = (f"aanvoer {sup[0] - opt['sup'][0]:+.0f} K, " if supply_control else "") + \
+        "setpoints " + ", ".join(f"{d:+.1f}" for d in np.asarray(sp[0]) - np.asarray(opt["sp"][0])) + " K"
+    if L:
+        left = (float(L["until"]) - now) / 3600
+        text = (f"Leermodus actief, nog {left:.0f} u ({reason}): {var}"
+                + (f", master thermostat-offset {master_off:.1f} K" if master_off else "")
+                + (f"; thermostaatproef in zone {', '.join(str(z) for z in sorted(probe))}" if probe else ""))
+        info = {"state": "actief", "scale": amp * frac, "text": text, "probe": sorted(probe)}
+    else:
+        info = {"state": "auto", "scale": amp * frac,
+                "text": f"Autoleermodus ({reason}): {var}; vandaag € {float(acc['cost_eur']):.2f} van € {budget:.2f}"}
+    return new, info, master_off
+
+
+def master_margin(gate, default=0.8):
+    """Gate margin above max(master T, house average): max(x90, 0.5) + 0.3 once the release curve is
+    known (AppDaemon master_value), else the configured offset."""
+    x90 = (gate or {}).get("x90")
+    if x90 is None:
+        return float(default)
+    return round(max(float(x90), 0.5) + 0.3, 2)
+
+
+def payload(track, info, auto_cfg, active, plant=None, prev_model_time=None):
+    """Learning block of mpc.json (AppDaemon learning_json + _auto_json)."""
+    track = track or {}
+    L = track.get("learn")
+    acc = track.get("learn_auto") or {}
+    on = bool(auto_cfg.get("on")) and not L
+    fl = track.get("fit_last") or {}
+    return {"active": bool(L), "until": int(L["until"]) if L else None, "days": L.get("days") if L else None,
+            "cost_eur": L.get("cost_eur") if L else None, "kwh": L.get("kwh") if L else None,
+            "steps": L.get("steps") if L else None, "scaled": L.get("scaled") if L else None,
+            "dropped": L.get("dropped") if L else None, "info": info,
+            "history": (track.get("learn_history") or [])[-3:],
+            "auto": {"active": on and bool(active), "scale": auto_cfg.get("scale"), "budget": auto_cfg.get("budget"),
+                     "source": "integratie", "today_eur": acc.get("cost_eur"), "today_kwh": acc.get("kwh"),
+                     "steps": acc.get("steps"), "scaled": acc.get("scaled"), "dropped": acc.get("dropped")},
+            "prev_model": prev_model_time, "last_command": track.get("last_command"),
+            "master_gate": track.get("master_gate"), "fan_fit": track.get("fan_fit"),
+            "th_offset": (plant or {}).get("th_offset"),
+            "th_offset_n": (fl.get("plant_info") or {}).get("th_offset_n"),
+            "learn_hist": list(track.get("learn_hist") or [])[-60:],
+            "rmse_1h_mean": track.get("rmse_1h_mean"), "rmse_1h_n": track.get("rmse_1h_n")}
