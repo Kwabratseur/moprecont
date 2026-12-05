@@ -1,31 +1,67 @@
-# Publishes to PyPI on a version tag (v0.1.0, ...) with PyPI trusted publishing: no token in the repo.
-# One-time on pypi.org (account kwabratseur): Publishing → Add a pending publisher →
-#   project moprecont, owner Kwabratseur, repository moprecont, workflow publish.yml, environment pypi.
+# Release = the version in src/moprecont/__init__.py changed on main.
+# Runs on every push to main, on a v* tag, or when automerge.yml dispatches it after merging a PR
+# (merges made with the built-in token do not trigger push workflows, hence the dispatch).
+# If __version__ has no tag yet: test, build, tag vX.Y.Z, GitHub release, publish to PyPI
+# with trusted publishing (pypi.org: project moprecont, owner Kwabratseur, repo moprecont,
+# workflow publish.yml, environment pypi). Otherwise nothing happens.
 name: publish
 on:
   push:
+    branches: [main]
     tags: ["v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      release: ${{ steps.ver.outputs.release }}
+      version: ${{ steps.ver.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - run: pip install build pytest numpy
-      - run: |
-          tag="${GITHUB_REF_NAME#v}"
+      - id: ver
+        run: |
           ver=$(python -c "import re;print(re.search(r'__version__ = \"(.+)\"', open('src/moprecont/__init__.py').read()).group(1))")
-          test "$tag" = "$ver" || { echo "::error::tag $tag != __version__ $ver"; exit 1; }
-      - run: pip install -e . && pytest -q
-      - run: python -m build
-      - uses: actions/upload-artifact@v4
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          if git rev-parse -q --verify "refs/tags/v$ver" >/dev/null && [ "$GITHUB_REF" != "refs/tags/v$ver" ]; then
+            echo "v$ver already released"; echo "release=false" >> "$GITHUB_OUTPUT"
+          elif [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "$GITHUB_REF_NAME" != "v$ver" ]; then
+            echo "::error::tag $GITHUB_REF_NAME != __version__ $ver"; exit 1
+          else
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.ver.outputs.release == 'true'
+        run: pip install build pytest && pip install -e . && pytest -q && python -m build
+      - if: steps.ver.outputs.release == 'true'
+        name: Tag and GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VER: ${{ steps.ver.outputs.version }}
+        run: |
+          if ! git rev-parse -q --verify "refs/tags/v$VER" >/dev/null; then
+            git tag "v$VER" && git push origin "v$VER"
+          fi
+          gh release view "v$VER" >/dev/null 2>&1 || gh release create "v$VER" dist/* --title "v$VER" --generate-notes
+      - if: steps.ver.outputs.release == 'true'
+        uses: actions/upload-artifact@v4
         with:
           name: dist
           path: dist/
+
   pypi:
     needs: build
+    if: needs.build.outputs.release == 'true'
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
@@ -36,3 +72,5 @@ jobs:
           name: dist
           path: dist/
       - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          skip-existing: true
