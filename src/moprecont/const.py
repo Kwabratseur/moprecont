@@ -1,0 +1,151 @@
+"""Constants for the Home Heating MPC integration (HACS transition skeleton)."""
+from datetime import timedelta
+
+DOMAIN = "mpc_heating"
+DEFAULT_NAME = "HeatMind"   # config-entry default name; domain stays mpc_heating (switch.mpc_heating_active is the AppDaemon hacs_marker)
+# data format the dashboard reads (status attributes + mpc.json). Bump on a breaking change in
+# their shape; heatmind-dashboard knows which range it understands and warns outside it.
+API_VERSION = 2
+SOURCE_LABEL = "mpc_heating (HACS)"   # bron-label op sensoren + mpc.json/live.json, zodat HACS- vs AppDaemon-status te onderscheiden is
+
+SCAN_INTERVAL = timedelta(minutes=15)   # full MPC cycle (later phase; the skeleton only snapshots)
+LIVE_INTERVAL = timedelta(seconds=60)    # near-realtime diagnostics, like live.json in the AppDaemon app
+
+# top-level config-entry keys
+CONF_ROOMS = "rooms"            # list of room dicts from the per-room wizard steps
+CONF_HOUSE = "house"            # {floor_envelope, calibration, attic: [sensor, ...]}
+CONF_T_OUT = "t_out"            # outdoor temperature sensor (optional)
+CONF_HP_POWER = "hp_power"      # heat-pump power sensor (optional)
+CONF_PRICE = "price"            # dynamic energy price sensor (optional)
+
+# extended entity keys (wizard/options step "advanced"); consumed by health.detect() and the engine
+CONF_T_OUT_FALLBACK = "t_out_fallback"            # reserve outdoor temperature sensor
+CONF_WEATHER = "weather"                          # weather entity with hourly forecast
+CONF_HP_CAPACITY_KW = "hp_capacity_kw"            # heat-pump thermal capacity (number/sensor, kW)
+CONF_HP_OUTLET = "hp_outlet"                      # supply (aanvoer) temperature sensor
+CONF_HP_COMPRESSOR = "hp_compressor"              # compressor frequency sensor
+CONF_SUPPLY_SETPOINT = "supply_setpoint"          # writable supply setpoint (number)
+CONF_SUPPLY_BASELINE = "supply_baseline"          # weather-dependent baseline sensor
+CONF_DHW = "dhw"                                  # tap-water signal (binary_sensor)
+CONF_SOLCAST_NOW = "solcast_now"                  # PV forecast sensor (e.g. solcast)
+CONF_INTERNAL_GAINS = "internal_gains"            # internal gains sensor (W)
+CONF_MASTER = "master"                            # master thermostat (climate/switch)
+CONF_BATTERY_SOC = "battery_soc"                  # home battery SoC sensor
+CONF_BATTERY_CAPACITY_KWH = "battery_capacity_kwh"  # home battery capacity (kWh, plain number)
+CONF_PRICE_FALLBACK = "price_fallback"            # reserve price sensor
+CONF_PRESENCE = "presence"                        # presence entity (person/binary_sensor/input_boolean/device_tracker)
+CONF_PRESENCE_OVERRIDE = "presence_override"      # manual override (input_boolean/switch); wins over the person entity
+CONF_PRESENCE_AWAY_K = "presence_away_k"          # setpoint drop (K) when nobody is home (plain number)
+CONF_PRESENCE_AWAY_HOURS = "presence_away_hours"  # default duration (h) of the "I'm away" button
+CONF_PRESENCE_PREDICT = "presence_predict"        # use learned presence prediction when live state is unknown
+CONF_WAKE_ENTITY = "wake_entity"                  # heat-pump setpoint entity to nudge when stale/unavailable
+CONF_CV_FLOW = "cv_flow"                          # CV water flowing: pump/flow binary or flow rate (L/h, m³/h, …)
+CONF_WAKE_IN_SHADOW = "wake_in_shadow"            # also wake while in shadow mode
+CONF_VENTILATION = "ventilation"                  # ventilation airflow sensor (m³/h)
+CONF_SOLAR_GAIN = "solar_gain"                    # measured solar gain through the windows (W), optional
+CONF_INTERNAL_GAINS_MAX = "internal_gains_max"    # cap (W) for the internal-gains input (plausibility guard)
+CONF_SOLCAST_DAYS = "solcast_days"                # Solcast day sensors with detailedForecast p10/p50/p90 (7-day outlook)
+
+# entity keys of the "advanced" step, with the HA domains offered in the selector
+ADVANCED_ENTITIES = [CONF_T_OUT_FALLBACK, CONF_WEATHER, CONF_HP_CAPACITY_KW, CONF_HP_OUTLET,
+                     CONF_HP_COMPRESSOR, CONF_SUPPLY_SETPOINT, CONF_SUPPLY_BASELINE, CONF_DHW,
+                     CONF_SOLCAST_NOW, CONF_SOLAR_GAIN, CONF_VENTILATION, CONF_MASTER, CONF_BATTERY_SOC,
+                     CONF_PRICE_FALLBACK, CONF_PRESENCE, CONF_PRESENCE_OVERRIDE, CONF_WAKE_ENTITY, CONF_CV_FLOW]
+# entity keys that take several entities (stored as a list; an old single string is still accepted)
+ADVANCED_MULTI = [CONF_INTERNAL_GAINS, CONF_SOLCAST_DAYS, CONF_PRESENCE, CONF_T_OUT_FALLBACK, CONF_PRICE_FALLBACK]
+ADVANCED_NUMBERS = [CONF_INTERNAL_GAINS_MAX, CONF_BATTERY_CAPACITY_KWH, CONF_PRESENCE_AWAY_K, CONF_PRESENCE_AWAY_HOURS]
+ADVANCED_BOOLS = [CONF_PRESENCE_PREDICT, CONF_WAKE_IN_SHADOW]
+ADVANCED_DOMAINS = {
+    CONF_T_OUT_FALLBACK: ("sensor",),
+    CONF_WEATHER: ("weather",),
+    CONF_HP_CAPACITY_KW: ("number", "sensor"),
+    CONF_HP_OUTLET: ("sensor",),
+    CONF_HP_COMPRESSOR: ("sensor",),
+    CONF_SUPPLY_SETPOINT: ("number", "climate"),
+    CONF_SUPPLY_BASELINE: ("sensor",),
+    CONF_DHW: ("binary_sensor", "sensor"),
+    CONF_SOLCAST_NOW: ("sensor",),
+    CONF_INTERNAL_GAINS: ("sensor",),
+    CONF_SOLCAST_DAYS: ("sensor",),
+    CONF_SOLAR_GAIN: ("sensor",),
+    CONF_VENTILATION: ("sensor",),
+    CONF_MASTER: ("climate", "switch"),
+    CONF_BATTERY_SOC: ("sensor",),
+    CONF_PRICE_FALLBACK: ("sensor",),
+    CONF_PRESENCE: ("binary_sensor", "person", "input_boolean", "device_tracker"),
+    CONF_PRESENCE_OVERRIDE: ("input_boolean", "switch"),
+    CONF_WAKE_ENTITY: ("number",),
+    CONF_CV_FLOW: ("binary_sensor", "sensor", "switch", "input_boolean"),
+}
+
+# per-room keys (wizard step "room")
+ROOM_NAME = "name"
+ROOM_FLOOR = "floor"
+ROOM_CONTROLLED = "controlled"
+ROOM_CLIMATE = "climate"
+ROOM_SENSOR = "sensor"
+ROOM_ENVELOPE = "envelope"
+ROOM_SOLAR = "solar"
+ROOM_INTERNAL = "internal"
+ROOM_EMITTER = "emitter"
+ROOM_NEIGHBOURS = "neighbours"
+
+CONF_FLOOR_ENVELOPE = "floor_envelope"
+CONF_CALIBRATION = "calibration"
+CONF_ATTIC = "attic"
+
+# Marker switch exposed by this integration. While it is ON, the AppDaemon MPC engine
+# (hacs_marker in apps.yaml) forces itself into shadow mode. Default OFF, so installing
+# this integration next to a running AppDaemon MPC changes nothing until you flip it.
+MARKER_SWITCH_NAME = "MPC heating active"   # -> entity switch.mpc_heating_active (must stay: AppDaemon hacs_marker default)
+
+# control-entities van de integratie (allemaal onder het device in Apparaten & services)
+PROFILES = ["Comfort", "Balans", "Zuinig", "Goedkoop", "Gezonde lucht", "Zon", "Eigen"]
+CV_MODES = ["Auto", "Verwarmen", "Koelen", "Uit"]
+AIR_MODES = ["Ruim", "Normaal", "Zuinig"]
+COMFORT_CLASSES = ["I", "II", "III"]
+
+ENT_PROFIEL = "select.mpc_heating_profiel"
+ENT_CV_MODUS = "select.mpc_heating_cv_modus"
+ENT_LUCHT = "select.mpc_heating_lucht"
+ENT_COMFORTKLASSE = "select.mpc_heating_comfortklasse"
+ENT_NACHT = "switch.mpc_heating_nachtverlaging"
+ENT_OFFSET = "number.mpc_heating_offset"
+ENT_BEZOEKERS = "number.mpc_heating_bezoekers"
+ENT_PRESENCE_OVERRIDE = "switch.mpc_heating_presence_override"
+ENT_AWAY_K = "number.mpc_heating_away_k"
+ENT_AWAY_HOURS = "number.mpc_heating_away_hours"
+ZONE_PREF_PREFIX = "number.mpc_heating_voorkeur_"   # + zone id
+ENT_BOILER = "switch.mpc_heating_boiler_actief"
+ENT_LEER_AUTO = "switch.mpc_heating_leermodus_auto"       # auto-learning on/off (AppDaemon input_boolean.mpc_leermodus_auto)
+ENT_LEER_SCHAAL = "number.mpc_heating_leermodus_schaal"   # auto-learning amplitude (x session amplitude)
+ENT_LEER_BUDGET = "number.mpc_heating_leermodus_budget"   # auto-learning daily budget (EUR)
+ENT_NACHT_START = "time.mpc_heating_nacht_start"
+ENT_NACHT_END = "time.mpc_heating_nacht_end"
+ENT_NACHT_MIN = "number.mpc_heating_nacht_min"
+ENT_BAND = "number.mpc_heating_band"
+ENT_W_COMFORT = "number.mpc_heating_w_comfort"
+ENT_W_AIR = "number.mpc_heating_w_air"
+ENT_W_PRICE = "number.mpc_heating_w_price"
+ENT_W_CALM = "number.mpc_heating_w_calm"
+ENT_W_SUN = "number.mpc_heating_w_sun"
+
+# options step "outlook" (7-day outlook / week planning): plain numbers and switches with their
+# defaults (AppDaemon DEFAULTS); everything here is optional and falls back to the default
+OUTLOOK_NUMBERS = {
+    "outlook_members": 40,          # ensemble members of the 7-day RC outlook
+    "base_load_w": 400.0,           # household base load (W) in the load forecast
+    "dhw_max_w": 3000.0,            # max tap-water power per step when shifting tap water
+    "ev_max_w": 7400.0,             # EV charger max power (W) for the recommended windows
+    "ev_daily_kwh": 0.0,            # fallback daily EV energy without a HAEO plan (0 = none)
+    "ev_heat_penalty": 0.02,        # EUR per kW heat-pump p90 in the EV window score
+    "battery_max_w": 5000.0,        # inverter limit for the 7-day battery plan
+    "battery_reserve": 0.10,        # share of the battery that is never discharged
+    "essential_load_w": 300.0,      # load during a grid outage (island operation)
+    "survival_temp": 17.0,          # island: keep every zone at least this warm
+    "comfort_alert_margin": 1.0,    # K below setpoint in the zone p10 band = comfort alert
+    "snap_delta_k": 4.0,            # K colder than now (p10) within 24-120 h = cold snap
+    "snap_boost": 1.5,              # extra terminal-value weight at full snap strength
+    "snap_horizon_h": 72,           # plan horizon (h) during a cold snap
+}
+OUTLOOK_BOOLS = {"dhw_shift": True}   # shift tap water to the cheapest hours in the outlook

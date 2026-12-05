@@ -1,0 +1,1852 @@
+"""The HeatMind engine core: one MPC cycle (measure, estimate, plan, decide), the outlook, fit and
+bookkeeping, without Home Assistant.
+
+A host subclasses EngineCore and provides the hooks: `_effective_cfg()` (the live configuration),
+`set_states()` (a states snapshot before each cycle), `_live_states()` (fallback states), `location`
+(lat, lon) and the async I/O (storage, history, services). HeatMind's ShadowEngine is that host.
+"""
+import logging
+import time
+
+import numpy as np
+
+from . import appliances as appl_mod
+from . import blinds as blinds_mod
+from . import control
+from . import cooling as cool_mod
+from . import criteria as crit_mod
+from . import dhw as dhw_mod
+from . import ev as ev_mod
+from . import fan as fan_mod
+from . import forecast as fc
+from . import health as health_mod
+from . import series as hist
+from . import learn as learn_mod
+from . import live as live_mod
+from . import outlook as outlook_mod
+from . import pareto as pareto_mod
+from . import plan as plan_mod
+from . import price as price_mod
+from . import trust as trust_mod
+from .house import StatesView, build_house, effective_config, entity_list
+from . import ensemble as ens_mod
+from . import fitdata as fitdata_mod
+from . import fitpipe as fitpipe_mod
+from . import network as net_mod
+from . import ring as ring_mod
+from . import week as week_mod
+
+_LOGGER = logging.getLogger(__name__)
+
+
+ACT_SCHEMA = 3
+WEEK_REFRESH_S = 6 * 3600
+DT_S = 900
+PLAN_H = 36                    # plan horizon (AppDaemon: 36 h)
+
+
+def migrate_act(act, house=None):
+    """One-time upgrades of the persisted actuator state.
+
+    v2: overrides and master_override before v2 were mostly false positives (own writes recorded
+    after the set_temperature call) -> drop them; pred1/pred6 ring samples were stamped at the time
+    the prediction was made instead of the time predicted -> drop them so the 'predicted 1 h / 6 h
+    earlier' lines restart correct.
+    """
+    schema = int(act.get("schema") or 1)
+    if schema >= ACT_SCHEMA:
+        return False
+    if schema == 2:
+        # v3: overrides set by thermostats coming back from 'unavailable' at a restart (not people)
+        act["overrides"] = {}
+        act["master_override"] = 0.0
+        act["schema"] = ACT_SCHEMA
+        return True
+    # keep an override only when it differs from what MPC itself last wrote to that zone
+    # (then it was a real manual change, not one of the false positives)
+    climate_of = {z["id"]: z.get("climate") for z in (house or {}).get("zones", [])}
+    written = act.get("zone_last_written") or {}
+    keep = {}
+    for zid, ov in (act.get("overrides") or {}).items():
+        last = written.get(climate_of.get(zid))
+        if last is not None and abs(float(last[0]) - float(ov.get("value", 0))) >= 0.55:
+            keep[zid] = ov
+    act["overrides"] = keep
+    act["master_override"] = 0.0
+    ring = act.get("past_ring") or {}
+    for k in [k for k in ring if k.endswith("|pred1") or k.endswith("|pred6")]:
+        del ring[k]
+    act["schema"] = ACT_SCHEMA
+    return True
+
+
+def _numv(v):
+    if v is None:
+        return None
+    try:
+        f = float(v)
+        return f if np.isfinite(f) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _f_or_none(v):
+    try:
+        x = float(v)
+        return x if np.isfinite(x) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _num(state):
+    return None if state is None else _numv(state.state)
+
+
+class EngineCore:
+    """One MPC cycle per call of run_cycle(); fit, outlook and bookkeeping. No I/O: see the hooks."""
+
+    PATTERN_KEEP_S = 8 * 86400
+
+    def __init__(self, cfg, location=(52.2, 6.9)) -> None:
+        self.location = location
+        self.house = build_house(cfg)
+        house = cfg.get("house") or {}
+        self.floor_envelope = float(house.get("floor_envelope", 3.0))
+        self.calibration = float(house.get("calibration", 1.0))
+        self.cfg = cfg
+        # configure the vendored core now: _forecast_inputs sizes Iz with mc.NZ, so the
+        # topology must be set before the first run_cycle (not only inside run_shadow_plan)
+        self._p, self._plant = plan_mod.build_model(self.house, self.floor_envelope, self.calibration)
+        self._est = None
+        self._last_plan = None          # plan pieces of the last cycle, for the hourly pareto
+        self.last_fit = None
+        self._track = {"rmse_1h": [], "rmse_1h_n": 0, "holds": {}, "probes": {}, "fitted": False}
+        self._weather_daily = {}       # weather.* entity -> (ts, daily forecast list), for the 7-day outlook
+        self._weather_fc = {}          # weather.* entity -> (ts, hourly forecast list); HA 2026+ heeft geen 'forecast' attribuut meer
+        self._states = None            # StatesView snapshot (event loop); executor-thread mag niet lezen op hass.states
+        self._cycle_ring = {}
+        self._extras_cache = {}
+        self._price_band = None
+        self._week = None              # 8-day measured dataset (week.py), in memory, refreshed every WEEK_REFRESH_S
+        self._week_t = 0.0
+        self._week_busy = False
+        self._fit_busy = False
+        self._prev_model = None        # model before the last accepted fit (restore)
+        self._refit_pending = None     # reason of a refit the cycle asked for (end of a learning session)
+        self._learn_info = None
+        self._learn_master = None
+        self._dirty = False  # set from the executor thread; saved on the event loop (see coordinator)
+        # persisted actuator state for the extras (fan/blinds/cooling/DHW): overrides, hysteresis,
+        # season bookkeeping, comfort floor, write throttles; plus zone/master overrides, the
+        # master write quota and the hourly outlook (AppDaemon parity)
+        self._act = {"fan_override": 0.0, "fan_guard_until": 0.0, "fan_E": None,
+                     "blind_override": 0.0, "blind_last_move": 0.0,
+                     "cool_summer": False, "cool_pending": None, "cool_daily": {},
+                     "cool_valves": {}, "cool_running": False, "cool_on_t": 0.0,
+                     "cool_off_t": 0.0, "cool_swaps": {},
+                     "dhw_comfort_until": 0.0, "dhw_last_write": 0.0, "tank_hist": [],
+                     "overrides": {}, "zone_last_written": {},
+                     "master_writes": {}, "master_override": 0.0, "master_last_write": 0.0,
+                     "outlook": None, "outlook_t": 0.0}
+
+    # ------------------------------------------------------------------ host hooks
+    def _effective_cfg(self):
+        """The live configuration (the host merges its stored data and options). Default: self.cfg."""
+        return self.cfg
+
+    def _live_states(self):
+        """States source used when no snapshot was set (set_states). Default: none."""
+        return None
+
+    def _ring_sources(self):
+        """ring key -> (entity_id, attribute) voor de 48 u 'past'-ring die mpc.json voedt."""
+        from .const import (CONF_BATTERY_SOC, CONF_HP_OUTLET, CONF_HP_POWER, CONF_PRICE,
+                            CONF_PRICE_FALLBACK, CONF_T_OUT, CONF_T_OUT_FALLBACK)
+        cfg = self.cfg or self._effective_cfg()
+        src = {}
+        ent = cfg.get(CONF_T_OUT) or cfg.get(CONF_T_OUT_FALLBACK)
+        if ent:
+            src["To"] = (ent, None)
+        if cfg.get(CONF_HP_POWER):
+            src["P"] = (cfg[CONF_HP_POWER], None)
+        ent = cfg.get(CONF_PRICE) or cfg.get(CONF_PRICE_FALLBACK)
+        if ent:
+            src["price"] = (ent, None)
+        if cfg.get("supply_setpoint"):
+            src["sup"] = (cfg["supply_setpoint"], None)          # 'ingesteld' (readback)
+        if cfg.get(CONF_HP_OUTLET):
+            src["outlet"] = (cfg[CONF_HP_OUTLET], None)          # gemeten aanvoer; vult 'sup' als het setpoint ontbreekt
+        if cfg.get("hp_capacity_kw"):
+            src["Qhp"] = (cfg["hp_capacity_kw"], None)
+        if cfg.get("dhw"):
+            src["dhw"] = (cfg["dhw"], None)
+        if cfg.get("ventilation"):
+            src["Qv"] = (cfg["ventilation"], None)
+        if cfg.get(CONF_BATTERY_SOC):
+            src["bat_soc"] = (cfg[CONF_BATTERY_SOC], None)
+        ex = cfg.get("extras") or {}
+        fan = (ex.get("fan") or {}).get("entity")
+        if fan:
+            src["fan"] = (fan, "percentage")
+        bl = (ex.get("blinds") or {}).get("entity")
+        if bl:
+            src["blind"] = (bl, "current_position")
+        boiler = ex.get("boiler") or cfg.get("boiler") or {}
+        if boiler.get("tank"):
+            src["tank"] = (boiler["tank"], None)
+        if boiler.get("entity"):
+            src["tank_sp"] = (boiler["entity"], None)
+        ev = ex.get("ev") or {}
+        if ev.get("entity") or ev.get("plan"):
+            src["ev"] = (ev.get("entity") or ev.get("plan"), None)
+        if ev.get("soc"):
+            src["ev_soc"] = (ev["soc"], None)
+        if cfg.get("master"):
+            src["master"] = (cfg["master"], "temperature")
+        co2 = ((ex.get("fan") or {}).get("co2")) or ((ex.get("fan") or {}).get("co2_guard") or [None])[0]
+        if co2:
+            src["co2"] = (co2, None)
+        # uncontrolled rooms: their sensor lives in house["uncontrolled"]; rooms[*] did not carry it,
+        # so the ring only got their temperature from the periodic recorder backfill (gaps of hours)
+        unc_sensor = {u.get("name"): u.get("sensor") for u in self.house.get("uncontrolled", [])}
+        for room in self.house.get("rooms", []):
+            nm = room.get("name")
+            if not nm:
+                continue
+            if room.get("controlled") and room.get("climate"):
+                src[f"{nm}|T"] = (room["climate"], "current_temperature")
+                src[f"{nm}|sp"] = (room["climate"], "temperature")
+            elif room.get("sensor") or unc_sensor.get(nm):
+                src[f"{nm}|T"] = (room.get("sensor") or unc_sensor[nm], None)
+        return src
+    def append_ring(self, now=None, extra=None):
+        """Huidige sample aan de 48 u 'past'-ring hangen (persisted; mpc.json 'past' + zone-historie).
+
+        ``extra`` adds derived values of this cycle (plan, base, applied, ...) at the same t.
+        """
+        now = time.time() if now is None else float(now)
+        t = int(now)
+        ring = self._act.setdefault("past_ring", {})
+        vals = {}
+        for key, (ent, attr) in self._ring_sources().items():
+            st = self._st(ent)
+            v = None
+            if st is not None and st.state not in ("unknown", "unavailable"):
+                if key == "dhw":
+                    v = 1.0 if st.state == "on" else (0.0 if st.state == "off" else _num(st))
+                elif key == "fan" and st.state == "off":
+                    v = 0.0
+                else:
+                    v = _numv(st.attributes.get(attr)) if attr else _num(st)
+            vals[key] = v
+        if vals.get("sup") is None and vals.get("outlet") is not None:
+            vals["sup"] = vals["outlet"]
+        q, pw = vals.pop("Qhp", None), vals.get("P")
+        if q is not None and pw is not None and pw > 150:
+            c = q * 1000.0 / pw
+            vals["cop"] = round(c, 2) if 0.8 < c < 9 else None
+        for key, v in {**vals, **(extra or {})}.items():
+            ring_mod.append(ring, key, t, v, now=now)
+        self._dirty = True
+    def _get(self, entity, attribute=None):
+        """State or attribute from the snapshot (None when missing/unavailable)."""
+        st = self._st(entity) if entity else None
+        if st is None:
+            return None
+        if attribute:
+            return st.attributes.get(attribute)
+        return None if st.state in ("unavailable", "unknown", "") else st.state
+    def _room_temps(self, get=None):
+        """{room id: (T, source, extra error K)} along each room's fallback chain (heatflows.zone_temp):
+        primary thermostat/sensor, extra sensors in tiers, then the wall-box model."""
+        from . import heatflows as hf_mod
+        get = get or self._get
+        cfg = self.cfg
+        srcs = cfg.get("temp_sources") or (cfg.get("extras") or {}).get("temp_sources") or {}
+        t_out = _num(self._st(cfg.get("t_out"))) if get is self._get else _f_or_none(get(cfg.get("t_out")))
+        unc = {u["id"]: u.get("sensor") for u in self.house.get("uncontrolled", [])}
+        fits = self._track.get("wall_fit") or {}
+        out = {}
+        for room in self.house["rooms"]:
+            r = dict(room)
+            if not r.get("controlled"):
+                r["sensor"] = r.get("sensor") or unc.get(r["id"])
+            out[r["id"]] = hf_mod.zone_temp(r, get, t_out, srcs.get(r["id"]) or srcs.get(r["name"]),
+                                            fits.get(r["id"]))
+        return out
+    def live_heatflows(self, hass):
+        """Heat balance now on the fitted model (heatflows.compute), from live HA states."""
+        from . import heatflows as hf_mod
+        mc = plan_mod.mc
+        if self._p is None:
+            return None
+
+        def get(e, attribute=None):
+            st = hass.states.get(e) if e else None
+            if st is None:
+                return None
+            if attribute:
+                return st.attributes.get(attribute)
+            return None if st.state in ("unavailable", "unknown", "") else st.state
+        cfg = self.cfg
+        f = lambda e: _f_or_none(get(e)) if e else None
+        chain = self._room_temps(get)
+        temps = {k: v[0] for k, v in chain.items() if v[0] is not None}
+        self._temp_sources = {k: (v[1], v[2]) for k, v in chain.items()}
+        t_out = f(cfg.get("t_out"))
+        if t_out is None and cfg.get("t_out_fallback"):
+            t_out = (f(cfg.get("t_out_fallback")) or 0.0) - 1.7 if f(cfg.get("t_out_fallback")) is not None else None
+        att = entity_list(cfg.get("t_attic") or (cfg.get("house") or {}).get("attic"))
+        t_att = f(att[0]) if att else None
+        # heat pump: thermal output while running and not loading the boiler
+        comp = f(cfg.get("hp_compressor"))
+        running = comp is None or comp > 5
+        out_t, sup = f(cfg.get("hp_outlet")), f(cfg.get("supply_setpoint"))
+        dhw = (get(cfg.get("dhw")) == "on") or (out_t is not None and sup is not None and running and out_t - sup > 8.0)
+        q = None
+        if cfg.get("hp_capacity_kw") and f(cfg.get("hp_capacity_kw")) is not None:
+            q = f(cfg.get("hp_capacity_kw")) * 1000.0 if running else 0.0
+        elif f(cfg.get("hp_power")) is not None and t_out is not None:
+            tw = out_t if out_t is not None else 35.0
+            q = max(f(cfg.get("hp_power")) - float(self._plant.get("standby", 50.0)), 0.0) * \
+                float(mc.cop(self._plant, np.array([tw]), np.array([t_out]))[0])
+        q = q or 0.0
+        # Heat into the rooms comes from the emitters, not straight from the heat pump: with a buffer
+        # (inline vessel) the pump can charge the CV water for an hour and the rooms draw on it for
+        # hours after (the heat pump only circulates while the water is warm enough). So the room-side
+        # heat is UA_z · (T_water − T_z) per zone whose valve is open; the difference with the heat
+        # pump output is what goes into (or comes out of) the CV water.
+        hp_q = 0.0 if dhw else q
+        delivered = self._emitter_heat(get, temps, out_t)
+        heating = hp_q if delivered is None else delivered
+        el = sum((f(e) or 0.0) for e in entity_list(cfg.get("internal_gains")))
+        el = fitdata_mod.cap_internal(el, fitdata_mod.internal_max(cfg))
+        s_meas = f(cfg.get("solar_gain"))
+        if s_meas is None:
+            pv = getattr(self, "_pv_raw", None)
+            s_meas = float(pv[0]) * float(self._plant.get("sol_ratio", 1.0)) if pv is not None and len(pv) else 0.0
+        solar = float(np.sum(np.asarray(self._p["g"], float))) * s_meas
+        persons = sum(1 for st in hass.states.async_all("person") if st.state == "home")
+        from .const import ENT_BEZOEKERS
+        people = hf_mod.people_w(persons + (f(ENT_BEZOEKERS) or 0.0), time.localtime().tm_hour)
+        Tm = None
+        try:
+            if self._est is not None and getattr(self._est, "T", None) is not None:
+                Tm = np.asarray(self._est.T, float)[mc.NZ:]
+        except Exception:
+            Tm = None
+        res = hf_mod.compute(mc, self._p, self.house.get("rooms", []), temps, t_out, t_att, Tm,
+                             qv=f(cfg.get("ventilation")) or 0.0,
+                             gains={"heating": heating, "dhw": q if dhw else 0.0, "electric": el,
+                                    "solar": solar, "people": people},
+                             sources=self._temp_sources)
+        if res is not None:
+            res["hp_out"] = round(hp_q, 1)
+            res["emitters"] = None if delivered is None else round(delivered, 1)
+            res["cv_buffer"] = None if delivered is None else round(hp_q - delivered, 1)   # + charging, − discharging
+        return res
+    def _emitter_heat(self, get, temps, t_water):
+        """Heat the radiators/floor loops give to the rooms now (W), or None without a water temperature.
+        Mean water temperature ≈ supply − 2.5 K (half a typical 5 K spread); a zone counts while its
+        climate reports hvac_action 'heating' (no hvac_action: while the water is warmer than the room)."""
+        if t_water is None:
+            return None
+        flow_ent = (self.cfg or {}).get("cv_flow")
+        if flow_ent:                      # configured CV flow: no water moving = no radiator heat
+            fv = get(flow_ent)
+            if fv in ("off",):
+                return 0.0
+            try:
+                if fv not in (None, "on") and float(fv) <= 0:
+                    return 0.0
+            except (TypeError, ValueError):
+                pass
+        ua = list((self._plant or {}).get("UA") or [])
+        tw = float(t_water) - 2.5
+        total = 0.0
+        for i, z in enumerate(self.house.get("zones", [])):
+            if i >= len(ua):
+                break
+            tz = temps.get(z.get("id"))
+            if tz is None:
+                continue
+            act = get(z.get("climate"), "hvac_action") if z.get("climate") else None
+            if act is not None and act != "heating":
+                continue
+            total += float(ua[i]) * max(tw - float(tz), 0.0)
+        return total
+    def fit_wall_models(self):
+        """Refit the wall-box models (T_room = a + b·T_box + c·T_out) on the week dataset."""
+        from . import heatflows as hf_mod
+        wk = self._week or {}
+        srcs = self.cfg.get("temp_sources") or (self.cfg.get("extras") or {}).get("temp_sources") or {}
+        fits = self._track.setdefault("wall_fit", {})
+        for room in self.house.get("rooms", []):
+            sc = srcs.get(room["id"]) or srcs.get(room["name"]) or {}
+            if not sc.get("wall") or wk.get(f"{room['name']}|box") is None or wk.get(f"{room['name']}|T") is None:
+                continue
+            fit = hf_mod.fit_wall(wk[f"{room['name']}|T"], wk[f"{room['name']}|box"], wk.get("T_o", []))
+            if fit:
+                fits[room["id"]] = fit
+        return fits
+    def _zone_readings(self):
+        temps, names = [], []
+        self._no_reading = []          # controlled zones without a temperature: planned around, never written
+        chain = self._room_temps()
+        self._temp_sources = {k: (v[1], v[2]) for k, v in chain.items()}
+        for room in self.house["rooms"]:
+            names.append(room["name"])
+            t = chain[room["id"]][0]
+            if t is None and room.get("controlled"):
+                self._no_reading.append(room["name"])
+            temps.append(t if t is not None else 20.0)
+        sps = []
+        for z in self.house["zones"]:
+            st = self._st(z.get("climate")) if z.get("climate") else None
+            sp = st.attributes.get("temperature") if st is not None else None
+            v = _numv(sp)
+            sps.append(v if v is not None else 21.0)
+        return temps, sps, names
+    def _is_own_write(self, entity_id, value):
+        """True when the thermostat's current setpoint is what MPC itself last wrote (tado rounds to
+        0.5 K). Used for the baseline: a setpoint that has not been changed since our write."""
+        last = (self._act.get("zone_last_written") or {}).get(entity_id)
+        return last is not None and value is not None and abs(float(last[0]) - float(value)) < 0.55
+    def _preference_setpoints(self, raw_sps):
+        """The wanted (comfort) setpoint per zone — never MPC's own last write.
+
+        Order: the zone's preference number (number.mpc_heating_voorkeur_<zone> > 0); the
+        thermostat's setpoint when MPC did not write it (shadow mode, a person, the schedule),
+        remembered in act['zone_pref']; the remembered preference when the thermostat shows MPC's
+        own write. Without any of these (an existing install right after the upgrade: every
+        thermostat shows MPC's output) the preference is unknown: the zone is planned around with
+        its current setpoint but NOT written (self._no_pref), and an event asks for the number.
+        Stacking the plan, presence drop and offset on MPC's previous output drifted/ratcheted
+        the setpoints every cycle; seeding from MPC's own history would lock that output in.
+        """
+        from .const import ZONE_PREF_PREFIX
+        prefs = self._act.setdefault("zone_pref", {})
+        self._no_pref = []
+        out = []
+        for i, z in enumerate(self.house.get("zones", [])):
+            cur = raw_sps[i] if i < len(raw_sps) else None
+            zid, ent = z["id"], z.get("climate")
+            num = _num(self._st(f"{ZONE_PREF_PREFIX}{zid}"))
+            if num is not None and num > 0:
+                if zid in (self._act.get("no_pref_logged") or []):
+                    self._act["no_pref_logged"].remove(zid)
+                if prefs.get(zid) != num:
+                    prefs[zid] = float(num)
+                    self._dirty = True
+                out.append(float(num))
+                continue
+            if cur is not None and not (ent and self._is_own_write(ent, cur)):
+                if prefs.get(zid) != cur:
+                    prefs[zid] = float(cur)
+                    self._dirty = True
+                out.append(float(cur))
+                self._record_pattern(zid, float(cur))
+                continue
+            pat = self._week_pattern(zid)
+            if pat is not None:            # week pattern: the preference at this time last week
+                if prefs.get(zid) != pat:
+                    prefs[zid] = pat
+                    self._dirty = True
+                out.append(pat)
+                self._record_pattern(zid, pat)
+                continue
+            if prefs.get(zid) is not None:
+                out.append(float(prefs[zid]))
+                self._record_pattern(zid, float(prefs[zid]))
+                continue
+            self._no_pref.append(z["name"])
+            logged = self._act.setdefault("no_pref_logged", [])
+            if zid in logged:                # once per zone, not every cycle (keeps the event log useful)
+                out.append(float(cur) if cur is not None else 20.0)
+                continue
+            logged.append(zid)
+            self.event(f"voorkeur {z['name']} onbekend (thermostaat toont de laatste MPC-waarde): "
+                       f"zone wordt niet gestuurd tot number.mpc_heating_voorkeur_{zid} is ingesteld "
+                       f"of de thermostaat met de hand/het schema wordt gezet")
+            out.append(float(cur) if cur is not None else 20.0)
+        return out
+    def _record_pattern(self, zid, value, now=None):
+        """Remember the preference that was in force (not a fixed number, not a manual override) per
+        15 min for 8 days: next week this time it is the zone's preference (AppDaemon sp_pattern)."""
+        if zid in (self._act.get("overrides") or {}):
+            return                         # a manual change counts until the next pattern step, not for next week
+        now = time.time() if now is None else float(now)
+        h = self._act.setdefault("pref_hist", {}).setdefault(zid, [])
+        t = int(now // DT_S * DT_S)
+        if h and h[-1][0] == t:
+            h[-1][1] = round(float(value), 2)
+        else:
+            h.append([t, round(float(value), 2)])
+        cut = now - self.PATTERN_KEEP_S
+        while h and h[0][0] < cut:
+            h.pop(0)
+    def _week_pattern(self, zid, now=None):
+        """The preference at this time last week (within 30 min), or None."""
+        now = time.time() if now is None else float(now)
+        h = (self._act.get("pref_hist") or {}).get(zid) or []
+        target = now - 7 * 86400
+        best = None
+        for t, v in h:
+            if abs(t - target) <= 1800 and (best is None or abs(t - target) < abs(best[0] - target)):
+                best = (t, v)
+        return None if best is None else float(best[1])
+    def event(self, text, now=None):
+        """Gebeurtenis voor het dashboard (mpc.json 'events', AppDaemon MPCEngine.event).
+        Dezelfde tekst direct na elkaar wordt niet herhaald."""
+        now = time.time() if now is None else float(now)
+        ev = self._act.setdefault("events", [])
+        if ev and ev[-1].get("text") == text:
+            ev[-1]["t"] = int(now)
+        else:
+            ev.append({"t": int(now), "text": str(text)})
+        del ev[:-50]
+        self._dirty = True
+    def set_states(self, snap):
+        """Snapshot van hass.states, gezet vanaf de event loop vóór run_cycle (executor-thread)."""
+        self._states = StatesView(snap)
+    def _st(self, entity_id):
+        if not entity_id:
+            return None
+        if self._states is not None:
+            return self._states.get(entity_id)
+        live = self._live_states()
+        return live.get(entity_id) if live is not None else None
+    def _weather_ent(self, cfg):
+        t_out_ent = cfg.get("t_out")
+        return cfg.get("weather") or (t_out_ent if (t_out_ent or "").startswith("weather.") else None)
+    def _weather_attrs(self, cfg):
+        """Weather-entity attributen; 'forecast' valt terug op de cache uit weather.get_forecasts."""
+        ent = self._weather_ent(cfg)
+        wst = self._st(ent) if ent else None
+        attrs = dict(wst.attributes) if wst is not None else {}
+        if not attrs.get("forecast") and ent:
+            cached = self._weather_fc.get(ent)
+            if cached and cached[1]:
+                attrs["forecast"] = cached[1]
+        return attrs
+    def _forecast_inputs(self, n):
+        """Per-step inputs from weather/price/solcast entity attributes (constants on failure).
+
+        The price series beyond the published day-ahead prices is filled by the fitted ridge price
+        model (price_mod.price_fill) when one was fitted with the nightly fit; wind comes from the
+        weather forecast attributes.
+        """
+        cfg = self.cfg
+        now = time.time()
+        grid = np.arange(now, now + n * plan_mod.mc.DT, plan_mod.mc.DT, dtype=float)
+        wf_attrs = self._weather_attrs(cfg)
+        t_out_series = fc.weather_to_t_out(wf_attrs, grid)
+        pst = self._st(cfg.get("price")) if cfg.get("price") else None
+        price_series = fc.price_to_series(pst.attributes if pst else {}, grid, default=0.30)
+        model = (self._track.get("price_model") or {})
+        if model.get("coef"):
+            hourly = np.arange(now, now + 8 * 86400, 3600.0)
+            wpts = [(t, v) for f in (wf_attrs.get("forecast") or [])
+                    for t, v in [(price_mod._ts(f.get("datetime")), _numv(f.get("wind_speed")))]
+                    if t is not None and v is not None]
+            dpts = [(t, v) for f in (wf_attrs.get("daily") or [])
+                    for t, v in [(price_mod._ts(f.get("datetime")), _numv(f.get("wind_speed")))]
+                    if t is not None and v is not None]
+            wind_h = price_mod.wind_series(wpts, dpts, hourly)
+            base_pts = [(t, v) for t, v in zip(
+                np.arange(now, now + len(price_series) * plan_mod.mc.DT, plan_mod.mc.DT), price_series)]
+            market = price_mod.market_points((pst.attributes.get("prices") if pst else None) or [])
+            market_until = (max(t for t, _ in market) + 3600.0) if market else None
+            price_series, _p10, _p90, _known, _ku = self._price_band = price_mod.price_fill(
+                grid, price_series, model, base_pts, market_until,
+                flat_tail_h=price_mod.PRICE_DEFAULTS["flat_tail_h"],
+                wind=np.interp(grid, hourly, wind_h, left=wind_h[0] if len(wind_h) else np.nan,
+                               right=np.nan),
+                sun_kw=np.interp(grid, np.arange(now, now + 8 * 86400, 3600.0),
+                                 fc.solcast_to_solar(wf_attrs, np.arange(now, now + 8 * 86400, 3600.0), default=0.0) / 1000.0,
+                                 left=0.0, right=0.0),
+                temp=t_out_series)
+        sst = self._st(cfg.get("solcast_now")) if cfg.get("solcast_now") else None
+        solar_series = fc.solcast_to_solar(sst.attributes if sst else {}, grid, default=0.0)
+        # BJReplay Solcast: the 'now' sensor has no forecast attribute; take the day sensors
+        # (detailedForecast, p50) the 7-day outlook already uses
+        # (detailedForecast, p50) the 7-day outlook already uses. Only into the plan once the fit has
+        # learned the window-sun per PV watt (sol_ratio_h); before that it is shown, not used.
+        self._pv_raw = np.asarray(solar_series, float)
+        if not np.any(np.asarray(solar_series, float) > 0):
+            try:
+                bands = self._pv_bands(cfg, grid)
+                if bands is not None:
+                    self._pv_raw = np.nan_to_num(np.asarray(bands[0], float))
+                    if (self._plant or {}).get("sol_ratio_h") or not cfg.get("solar_gain"):
+                        solar_series = self._pv_raw
+            except Exception:
+                pass
+        # PV watts -> window gains with the fitted sun-per-PV ratio (per hour of the day), the basis
+        # the building model was fitted on (solar_gain); 1.0 until the first fit measured it
+        solar_series = plan_mod.mc.solar_gain_forecast(self._sun_plant(cfg), grid, solar_series)
+        # internal gains: the sum of the configured sensors (one entity or a list)
+        internal = sum((_num(self._st(e)) or 0.0) for e in entity_list(cfg.get("internal_gains")))
+        internal = fitdata_mod.cap_internal(internal, fitdata_mod.internal_max(cfg))
+        # sensors with a forecast attribute (HAEO load outputs, HAFO forecasts): a series per step
+        try:
+            from . import companions
+            src = self._states if self._states is not None else self._live_states()
+            ser = companions.internal_series(self._st, entity_list(cfg.get("internal_gains")), grid,
+                                             internal, cap=fitdata_mod.internal_max(cfg),
+                                             pairs=companions.forecast_map(src.async_all("sensor")))
+            if ser is not None:
+                internal = ser
+        except Exception:
+            pass
+        vent = self._st(cfg.get("ventilation")) if cfg.get("ventilation") else None
+        ventilation = (_numv(vent) if vent is not None else None) or 0.0
+        inp = fc.make_forecast_inputs(grid, t_out_series, price_series, solar_series,
+                                      internal=internal, ventilation=ventilation)
+        try:
+            self._apply_appliance_links(inp, grid)
+        except Exception:
+            pass                       # learned links are a refinement; never break the plan
+        return inp, grid
+    def _appl(self):
+        return self._act.setdefault("appl", {"decisions": {}, "meta": {}, "results": {}, "appliances": {},
+                                             "fan_bands": {}, "n": 0, "n_hist": []})
+    def appliance_links(self):
+        """Accepted appliance links, live from the states snapshot."""
+        return appl_mod.links(self._appl(), lambda e: self._state(e) if self._states is not None else None)
+    def _apply_appliance_links(self, inp, grid):
+        """Accepted links into the plan: a warming appliance's live power moves out of the shared
+        internal gains into its room; a cooling link (window, hood, fan) is a negative input in its
+        room (learned contrast x the room's conductance). Both fade over 2 h along the horizon."""
+        st = self._act.get("appl") or {}
+        if not any(v == "accepted" for v in (st.get("decisions") or {}).values()):
+            return
+        mc = plan_mod.mc
+        rooms = [r["id"] for r in self.house.get("rooms", [])]
+        G = np.zeros(mc.NZ)
+        if self._p is not None:
+            for a, b, g, _k in mc.network_edges(self._p):
+                for n in (a, b):
+                    if isinstance(n, int) and n < mc.NZ:
+                        G[n] += g
+        Iz0, moved = appl_mod.zone_heat(self.appliance_links(), rooms[:mc.NZ], G)
+        n = len(grid)
+        fade = np.exp(-np.arange(n) * DT_S / 7200.0)
+        inp["Iz"] = np.asarray(inp["Iz"], float) + fade[:, None] * np.asarray(Iz0, float)[None, :]
+        inp["I"] = np.maximum(np.asarray(inp["I"], float) - moved * fade, 0.0)
+    def _supply_baseline(self, n, grid):
+        """Per-step supply baseline: the weather-compensated stooklijn sensor (supply_baseline) when
+        configured, else the constant default. This is what "normal" heating would do (AppDaemon
+        MPCEngine.baseline)."""
+        ent = self.cfg.get("supply_baseline")
+        if ent:
+            st = self._st(ent)
+            v = _numv(st.state) if st is not None else None
+            if v is not None:
+                fc_attr = st.attributes.get("forecast") if st else None
+                if fc_attr:
+                    pts = [(price_mod._ts(f.get("datetime") or f.get("start")), _numv(f.get("temperature") or f.get("value")))
+                           for f in fc_attr]
+                    pts = [(t, v) for t, v in pts if t is not None and v is not None]
+                    if pts:
+                        pts.sort()
+                        return np.interp(grid, [p[0] for p in pts], [p[1] for p in pts], right=pts[-1][1])
+                return np.full(n, float(v))
+        return None
+    def run_cycle(self) -> dict:
+        """One shadow cycle. Never raises — a failed plan degrades to diagnostics only."""
+        t_cycle = time.time()
+        try:
+            return self._run_cycle()
+        finally:
+            self._act["cycle_s"] = round(time.time() - t_cycle, 1)
+    def _run_cycle(self) -> dict:
+        cfg = self._effective_cfg()
+        # explicit None checks: 0.0 °C outside or a price of exactly 0 are real values
+        t_out = _num(self._st(cfg.get("t_out")))
+        if t_out is None and cfg.get("t_out_fallback"):
+            t_out = _num(self._st(cfg.get("t_out_fallback")))
+        if t_out is None:
+            t_out = 10.0
+        price = _num(self._st(cfg.get("price")))
+        if price is None and cfg.get("price_fallback"):
+            price = _num(self._st(cfg.get("price_fallback")))
+        if price is None:
+            price = 0.30
+        temps, sps, names = self._zone_readings()
+        sps = self._preference_setpoints(sps)
+        sps = self._presence_adjust(sps, cfg)
+        sps = self._controls_adjust(sps, cfg)
+        try:
+            plan_h, term_scale = self._snap_horizon(cfg)
+            n = int(plan_h * plan_mod.STEPS_PER_H)
+            inp, grid = self._forecast_inputs(n)
+            sup_base = self._supply_baseline(n, grid)
+            ctx, cr = self._plan_ctx(cfg, grid, sps, inp, price)
+            if ctx is not None:
+                ctx["term_scale"] = term_scale
+            init = self._shift_decisions() if getattr(self, "_plan_h", PLAN_H) == plan_h else None
+            self._plan_h = plan_h
+            out = plan_mod.run_shadow_plan(self.house, self.floor_envelope, self.calibration,
+                                           temps, sps, t_out, t_out + 5.0, price=price,
+                                           horizon_h=plan_h, est=self._est, p=self._p,
+                                           plant=self._plant, inp=inp, grid=grid, sup_base=sup_base,
+                                           d_slow=self._persistent_disturbance(names),
+                                           init=init,
+                                           supply_control=bool(cfg.get("supply_setpoint")),
+                                           ctx=ctx, weights=(cr or {}).get("w"))
+            self._criteria = cr
+            self._est, self._p, self._plant = out["est"], out["p"], out["plant"]
+            dec = (out.get("plan") or {}).get("decisions")
+            self._prev_dec = (dec, time.time()) if dec else None
+            self._apply_learning(out, inp, grid, price, cfg)
+            self._opt_now = out.get("plan") or {}
+            try:
+                self._last_upper = np.asarray((out.get("ctx") or {}).get("upper"), float)[0]
+            except Exception:
+                self._last_upper = None
+            summary = plan_mod.plan_summary(out, names, grid=grid)
+            summary["gate_veto"] = self._gate_veto(out, temps, cfg, inp)
+            inp_p = (inp or {}).get("price")
+            inp_t = (inp or {}).get("T_o")
+            inp_s = getattr(self, "_pv_raw", None)
+            if inp_s is None:
+                inp_s = (inp or {}).get("S")
+            summary["inp_series"] = {
+                "price": [round(float(v), 3) for v in inp_p[:len(grid)]] if inp_p is not None else None,
+                "T_o": [round(float(v), 1) for v in inp_t[:len(grid)]] if inp_t is not None else None,
+                "pv": [round(float(v), 0) for v in inp_s[:len(grid)]] if inp_s is not None else None}
+            summary["no_reading"] = list(getattr(self, "_no_reading", []) or [])
+            summary["no_pref"] = list(getattr(self, "_no_pref", []) or [])
+            summary.update({"t_out": t_out, "price": price,
+                            "measured": {nm: (round(t, 2) if t is not None else None) for nm, t in zip(names, temps)},
+                            "setpoints": {z["name"]: (round(s, 2) if s is not None else None) for z, s in zip(self.house["zones"], sps)},
+                            "fit": self.last_fit,
+                            "presence": self._act.get("presence"),
+                            "goals": self._goals_block(cfg)})
+            summary["learning"] = learn_mod.payload(
+                self._track, getattr(self, "_learn_info", None), self._learn_auto_cfg(),
+                self._mpc_active(), self._plant,
+                ((getattr(self, "_prev_model", None) or {}).get("fit") or {}).get("time"))
+            try:   # learned solar gain factor per room (share of the window-sun input, model order)
+                g = self._p.get("g") if self._p is not None else None
+                ratio = float((self._plant or {}).get("sol_ratio", 1.0))
+                summary["learning"]["solar_g"] = None if g is None else {
+                    "rooms": [r["name"] for r in self.house.get("rooms", [])],
+                    "g": [round(float(v), 4) for v in g], "sol_ratio": round(ratio, 3),
+                    "sol_ratio_h": (self._plant or {}).get("sol_ratio_h")}
+            except Exception:
+                pass
+            summary["learning"]["master_margin"] = learn_mod.master_margin(
+                self._track.get("master_gate"), float(cfg.get("master_offset", 0.8)))
+            summary["master_learn"] = {
+                "margin": learn_mod.master_margin(self._track.get("master_gate"), float(cfg.get("master_offset", 0.8))),
+                "sweep": getattr(self, "_learn_master", None)}
+            self._update_trust(out, temps, sps, names, cfg, summary)
+            self._apply_overrides(summary, cfg, sps)
+            # keep the last plan's pieces in memory for the hourly pareto (profile trade-off)
+            self._last_plan = {"inp": inp, "sp_base": np.tile(np.asarray(sps, float)[:plan_mod.mc.NC], (n, 1)),
+                               "sup_base": sup_base if sup_base is not None else np.full(n, plan_mod.DEFAULT_SUPPLY),
+                               "ctx": out.get("ctx"), "terms": (out["plan"].get("terms") or {}),
+                               "base_terms": (out["plan"].get("base_terms") or {}),
+                               "sp_plan": np.asarray(out["plan"].get("sp") if out["plan"].get("sp") is not None
+                                                     else np.tile(np.asarray(sps, float)[:plan_mod.mc.NC], (n, 1)), float),
+                               "sup_plan": np.asarray(out["plan"].get("sup") if out["plan"].get("sup") is not None
+                                                      else np.full(n, plan_mod.DEFAULT_SUPPLY), float),
+                               "profile": self._state("select.mpc_heating_profiel") or cfg.get("profile", "Balans")}
+            summary["extras"] = self._extras(cfg, inp, grid, temps, sps)
+            self._extras_cache = summary["extras"]
+            self._cycle_ring = self._cycle_ring_values(out, summary, names, sps, sup_base, inp)
+            self._future_series(summary, inp, grid, sup_base)
+            try:
+                summary["network"] = self._network_block(out, inp, summary, cfg)
+            except Exception as err:          # the network view is diagnostics; never break the cycle
+                summary["network_error"] = repr(err)
+            summary["health"] = self._health(cfg, summary)
+            summary["model"] = self._model_block()
+            summary["sources"] = self._sources_block(cfg)
+            self._maybe_outlook(cfg, summary)
+            self._dirty = True
+            return summary
+        except Exception as err:
+            return {"optimised": False, "error": repr(err), "t_out": t_out, "price": price}
+    def _sources_block(self, cfg):
+        """Data sources for the health page: per series of the 8-day history the entity and its
+        coverage, plus the heat source the fit uses (replaces AppDaemon's heat_flows data quality)."""
+        wk = self._week
+        if not wk or "grid" not in wk:
+            return {"loaded": False}
+        spec = {k: e for k, e, _m in week_mod.week_spec(cfg, self.house)}
+        rows = []
+        for k, e in spec.items():
+            if k.endswith("|sp") or k.endswith("|valve") or k.startswith("I#"):
+                continue
+            a = wk.get(k)
+            cov = 0.0 if a is None else float(np.isfinite(a).mean())
+            rows.append({"key": k, "entity": e, "coverage": round(cov, 3)})
+        if wk.get("I") is not None:
+            rows.append({"key": "I", "entity": ", ".join(entity_list(cfg.get("internal_gains"))),
+                         "coverage": round(float(np.isfinite(wk["I"]).mean()), 3)})
+        return {"loaded": True, "days": round((wk["grid"][-1] - wk["grid"][0]) / 86400, 1),
+                "age_min": round((time.time() - self._week_t) / 60), "rows": rows,
+                "heat_source": fitdata_mod.heat_source(cfg, wk)}
+    def _plan_ctx(self, cfg, grid, sps, inp, price):
+        """The optimiser context from the Doelen entities (profile weights, comfort band with ATG limits,
+        night setback, effective price) plus the fan/CO2 and blinds models (criteria.py, fan.py,
+        blinds.py). (None, None) on any problem: the plan then falls back to the plain band."""
+        from .const import (ENT_BAND, ENT_COMFORTKLASSE, ENT_LUCHT, ENT_NACHT, ENT_NACHT_END, ENT_NACHT_MIN,
+                            ENT_NACHT_START, ENT_PROFIEL, ENT_W_AIR, ENT_W_CALM, ENT_W_COMFORT, ENT_W_PRICE, ENT_W_SUN)
+        mc = plan_mod.mc
+        try:
+            n = len(grid)
+            ents = {"profile": ENT_PROFIEL, "air": ENT_LUCHT, "comfort_class": ENT_COMFORTKLASSE, "night": ENT_NACHT,
+                    "night_start": ENT_NACHT_START, "night_end": ENT_NACHT_END, "night_min": ENT_NACHT_MIN,
+                    "band": ENT_BAND, "w_comfort": ENT_W_COMFORT, "w_air": ENT_W_AIR, "w_price": ENT_W_PRICE,
+                    "w_calm": ENT_W_CALM, "w_sun": ENT_W_SUN}
+            cr = crit_mod.criteria(mc, self._state, lambda e: _num(self._st(e)) if e else None, ents, cfg.get("weights"))
+            trm = crit_mod.running_mean(mc, grid, self._week, np.asarray(inp["T_o"], float)[:n])
+            sp_base = np.tile(np.asarray(sps, float)[:mc.NC], (n, 1))
+            nmin = [float(z.get("night_min", cr["night_min"])) for z in self.house.get("zones", [])][:mc.NC]
+            price_s = np.asarray(inp.get("price") if inp.get("price") is not None else np.full(n, price), float)
+            pv = getattr(self, "_pv_raw", None)
+            ctx = crit_mod.build_ctx(mc, grid, sp_base, inp, price_s, cr, trm, nmin,
+                                     pv=None if pv is None else np.asarray(pv, float)[:n],
+                                     base_load=float(cfg.get("base_load_w", 400.0)),
+                                     export=float(cfg.get("export_price", 0.05)))
+            self._actuator_models(cfg, ctx, grid, inp, cr)
+            return ctx, cr
+        except Exception as err:
+            self._ctx_error = repr(err)
+            return None, None
+    def _actuator_models(self, cfg, ctx, grid, inp, cr):
+        """Fan/CO2 and blinds models into the optimiser context (AppDaemon build_ctx)."""
+        mc = plan_mod.mc
+        ex = cfg.get("extras") or {}
+        now = time.time()
+        act = self._act
+        active = self._mpc_active()
+        fcfg = fan_mod.merge_fan(ex.get("fan"))
+        if fcfg:
+            E_week = None
+            wk = self._week or {}
+            if wk.get("co2") is not None and wk.get("Qv") is not None:
+                with np.errstate(all="ignore"):
+                    E_week = mc.co2_emission(np.asarray(wk["co2"], float), np.asarray(wk["Qv"], float),
+                                             float(fcfg.get("infiltration", 45.0)), float(fcfg.get("volume", 268.0)),
+                                             float(fcfg.get("co2_out", 420.0)))
+            E = fan_mod.emission_profile(grid, wk.get("grid"), E_week)
+            ctx["co2"] = fan_mod.co2_model(fcfg, self._snum(fcfg.get("co2")), E)
+            cur = self._snum(fcfg["entity"], "percentage")
+            if self._sstate(fcfg["entity"]) == "off":
+                cur = 0.0
+            toggle_on = not fcfg.get("toggle") or self._sstate(fcfg["toggle"]) == "on"
+            fixed_val, until = None, 0.0
+            if now < float(act.get("fan_override") or 0) and cur is not None:
+                fixed_val, until = cur, float(act["fan_override"])
+            else:
+                val, _why = fan_mod.fan_floor(fcfg, self._snum(fcfg.get("demand")), self._snum(fcfg.get("rh_guard")),
+                                              [self._snum(e) for e in fcfg.get("co2_guard") or []])
+                if val is not None:
+                    fixed_val, until = val, max(float(act.get("fan_guard_until") or 0), now + 1800)
+            ctx["fan"] = fan_mod.fan_model(fcfg, grid, ctx["co2"], cr["co2_target"], cur=cur, fixed_val=fixed_val,
+                                           fixed_until=until, writes=active and toggle_on,
+                                           fan_fit=self._track.get("fan_fit"))
+        bcfg = blinds_mod.merge_blinds(ex.get("blinds"))
+        if bcfg:
+            ids = [r["id"] for r in self.house.get("rooms", [])]
+            zi = ids.index(bcfg["zone"]) if bcfg.get("zone") in ids else 0
+            cur = self._snum(bcfg["entity"], "current_position")
+            toggle_on = not bcfg.get("toggle") or self._sstate(bcfg["toggle"]) == "on"
+            ctx["blind"] = blinds_mod.blind_model(
+                bcfg, grid, np.asarray(inp["T_o"], float)[:len(grid)], zi, cur=cur,
+                override_until=float(act.get("blind_override") or 0), writes=active and toggle_on,
+                lat=float(ex.get("latitude") or self.location[0] or 52.2),
+                lon=float(ex.get("longitude") or self.location[1] or 6.9))
+    def _persistent_disturbance(self, names, now=None):
+        """80 % of the mean Kalman disturbance per room over the last 24 h (W), limited to +-400 W
+        (AppDaemon persistent_disturbance); zeros with fewer than 48 quarter samples."""
+        mc = plan_mod.mc
+        now = time.time() if now is None else float(now)
+        ring = self._act.get("past_ring") or {}
+        out = np.zeros(mc.NZ)
+        enough = False
+        for i, nm in enumerate(names[:mc.NZ]):
+            pts = [v for t, v in (ring.get(f"{nm}|d") or []) if now - 86400 <= t <= now and v is not None]
+            if len(pts) >= 48:
+                out[i] = float(np.clip(0.8 * np.mean(pts), -400.0, 400.0))
+                enough = True
+        return out if enough else None
+    def _sun_plant(self, cfg):
+        """The plant for sun forecasts: without a window-gain sensor (solar_gain) the model was fitted
+        on the PV signal itself, so PV watts go in 1:1 (a stored sun-per-PV ratio from older fits,
+        pinned at its 0.05 floor by an all-zero sensor, would hide the sun from the plan)."""
+        pl = self._plant or {}
+        if cfg.get("solar_gain"):
+            return pl
+        return dict(pl, sol_ratio=1.0, sol_ratio_h=None)
+    def _snap_horizon(self, cfg):
+        """Plan horizon (h) and terminal-value scale from the outlook events (outlook.plan_effect):
+        cold snap / expensive stretch pre-heat, mild spell coasts, heatwave pre-cools (AppDaemon
+        parity for the cold snap).
+
+        When the 7-day outlook sees a cold snap (p10 drops snap_delta_k below now within 24-120 h),
+        the plan looks further ahead (snap_horizon_h, max 96 h) and values heat left in the house at
+        the end of the horizon higher (1 + snap_boost x strength, max 3), so it pre-heats in cheap
+        hours before the cold arrives. Otherwise: PLAN_H and 1.0.
+        """
+        ev = ((getattr(self, "_act", None) or {}).get("outlook") or {})
+        ocfg = {**outlook_mod.OUTLOOK_DEFAULTS, **{k: v for k, v in (cfg or {}).items() if v is not None}}
+        h, scale, precool = outlook_mod.plan_effect(ev, ocfg, PLAN_H)
+        self._precool_k = precool
+        return h, scale
+    def _shift_decisions(self, now=None):
+        """Warm start: the previous plan's 2 h block decisions; on a 2 h boundary they move one block
+        (AppDaemon shift_decisions). Dropped when older than an hour (a restart, a long gap)."""
+        prev = getattr(self, "_prev_dec", None)
+        now = time.time() if now is None else float(now)
+        if not prev or now - prev[1] > 3600:
+            return None
+        dec = prev[0]
+        if int(now // DT_S * DT_S) % (2 * 3600) == 0:
+            return {k: (list(v) if k == "zoff" else list(v[1:]) + list(v[-1:])) for k, v in dec.items()}
+        return {k: list(v) for k, v in dec.items()}
+    def _gate_veto(self, out, temps, cfg, inp):
+        """Reason to keep the heat pump off although the plan asks for heat, or None (AppDaemon
+        gate_veto): the house already warmer than wanted, a room clearly too warm (unless another
+        is really cold), or strong sun on the windows the coming hour."""
+        mc = plan_mod.mc
+        ctx = out.get("ctx") or {}
+        if ctx.get("warm") is None or ctx.get("lower") is None:
+            return None
+        nc = mc.NC
+        T = np.array([np.nan if t is None else float(t) for t in list(temps)[:nc]], float)
+        warm = np.asarray(ctx["warm"][0], float)[:nc]
+        lower = np.asarray(ctx["lower"][0], float)[:nc]
+        # the preference itself (setpoint − thermostat offset), NOT ctx['pref']: inside the night window
+        # that drops to 'niet kouder dan', which made every night look 'warmer than wanted' and kept the
+        # heat pump off while rooms got cold (AppDaemon: warm − warm_k)
+        warm_k = float(((getattr(self, "_criteria", None) or {}).get("w") or {}).get("warm_k", 1.0))
+        pref = warm - warm_k
+        # a room counts as really cold against its normal lower limit, not the night limit
+        if ctx.get("night") is not None and bool(np.asarray(ctx["night"])[0]):
+            band = float(((getattr(self, "_criteria", None) or {}).get("w") or {}).get("band", 1.0))
+            lower = np.maximum(lower, pref - band)
+        ok = np.isfinite(T)
+        if not ok.any():
+            return None
+        names = [z["name"] for z in self.house.get("zones", [])][:nc]
+        dev = float(np.mean((T - pref)[ok]))
+        cold = bool(np.any((lower - T)[ok] > float(cfg.get("gate_cold_k", 0.5))))
+        hot = [names[z] for z in range(nc) if ok[z] and T[z] >= warm[z] + float(cfg.get("gate_hot_k", 0.5))]
+        if dev >= float(cfg.get("gate_warm_k", 0.5)):
+            return f"huis al {dev:+.1f} K boven de voorkeur"
+        if hot and not cold:
+            return f"te warm in {', '.join(hot)}"
+        sun = float(np.mean(np.asarray((inp or {}).get("S", [0.0]), float)[:4]))
+        if sun >= float(cfg.get("gate_sun_w", 1500.0)) and dev >= -0.8 and not cold:
+            return f"zon op de ramen ({sun:.0f} W verwacht het komende uur)"
+        return None
+    def _mpc_active(self):
+        """True while the integration writes to the heating (marker switch on, no fallback)."""
+        return self._state("switch.mpc_heating_active") == "on" and int(self._track.get("bad_cycles") or 0) == 0
+    def _learn_auto_cfg(self):
+        """Auto-learning settings from the integration's own entities (live)."""
+        from .const import ENT_LEER_AUTO, ENT_LEER_BUDGET, ENT_LEER_SCHAAL
+        on = self._state(ENT_LEER_AUTO)
+        scale = _num(self._st(ENT_LEER_SCHAAL))
+        budget = _num(self._st(ENT_LEER_BUDGET))
+        return {"on": on == "on" if on is not None else bool(self.cfg.get("learn_auto", True)),
+                "scale": learn_mod.AUTO_SCALE if scale is None else scale,
+                "budget": learn_mod.AUTO_BUDGET if budget is None else budget}
+    def _apply_learning(self, out, inp, grid, price, cfg):
+        """Learning session / auto-learning on the optimised plan (learn.apply); ends an expired session
+        and asks for the refit that follows it (run on the loop by the coordinator)."""
+        mc = plan_mod.mc
+        self._learn_info, self._learn_master = None, None
+        if learn_mod.session_expired(self._track):
+            rec = learn_mod.finish_session(self._track, "periode voorbij")
+            self.event(f"Leermodus klaar (periode voorbij): {rec.get('steps') or 0} kwartieren gevarieerd, "
+                       f"leerkosten € {rec.get('cost_eur') or 0:.2f}. Er volgt een fit.")
+            self._refit_pending = "na leermodus"
+        opt = out.get("plan") or {}
+        if not opt.get("optimised") or opt.get("res") is None or grid is None or self._est is None:
+            return
+        try:
+            fixed = np.zeros(mc.NC, bool)
+            skip = set(getattr(self, "_no_reading", []) or []) | set(getattr(self, "_no_pref", []) or [])
+            ovr = self._act.get("overrides") or {}
+            for i, z in enumerate(self.house.get("zones", [])[:mc.NC]):
+                fixed[i] = z["name"] in skip or z.get("id") in ovr
+            price_s = (inp or {}).get("price")
+            price_s = np.asarray(price_s, float) if price_s is not None else np.full(len(grid), float(price))
+            new, info, moff = learn_mod.apply(
+                mc, opt, out["ctx"], grid, inp, fixed, price_s, sysd=(self._est.Ad, self._est.Bd), p=self._p,
+                plant=self._plant, x0=self._est.T, d0=self._est.d, track=self._track,
+                auto_cfg=self._learn_auto_cfg(), active=self._mpc_active(),
+                master_gate=self._track.get("master_gate"), has_master=bool(cfg.get("master")),
+                supply_control=bool(cfg.get("supply_setpoint")), sup_limits=plan_mod.SUPPLY_LIMITS)
+            out["plan"] = new
+            self._learn_info, self._learn_master = info, moff
+        except Exception as err:            # learning must never break the cycle
+            self._learn_info = {"state": "fout", "text": f"Leermodus overgeslagen: {err!r}"}
+    def _future_series(self, summary, inp, grid, sup_base):
+        """Extra per-step plan series for mpc.json 'future' (COP, ventilation, EV plan, supply base)."""
+        mc = plan_mod.mc
+        ser = summary.get("series")
+        if not ser or grid is None:
+            return
+        n = len(grid)
+        try:
+            if ser.get("Tw") and inp is not None and inp.get("T_o") is not None:
+                c = mc.cop(self._plant, np.asarray(ser["Tw"], float), np.asarray(inp["T_o"][:n], float))
+                ser["cop"] = [round(float(v), 2) for v in c]
+        except Exception:
+            pass
+        if inp is not None and inp.get("Qv") is not None:
+            ser["Qv"] = [round(float(v), 1) for v in np.asarray(inp["Qv"])[:n]]
+        if sup_base is not None:
+            ser["sup_base"] = [round(float(v), 1) for v in np.asarray(sup_base)[:n]]
+        ev = (summary.get("extras") or {}).get("ev") or {}
+        pts = [(float(p["t"]), float(p["w"])) for p in ev.get("plan") or [] if p.get("w") is not None]
+        if pts:
+            ts = np.array([t for t, _ in pts])
+            idx = np.clip(np.searchsorted(ts, grid, side="right") - 1, 0, len(pts) - 1)
+            ser["ev_plan"] = [round(pts[i][1] if grid[k] < ts[-1] + 3600 else 0.0, 0)
+                              for k, i in enumerate(idx)]
+    def _network_block(self, out, inp, summary, cfg):
+        """RC-network payload (network.py, AppDaemon network_json) + per-edge flows into the ring."""
+        mc = plan_mod.mc
+        if self._est is None or self._p is None or inp is None:
+            return None
+        first = lambda k, d=0.0: float(np.asarray(inp[k])[0]) if inp.get(k) is not None and len(inp[k]) else d
+        inp0 = {"T_o": first("T_o", 10.0), "T_att": first("T_att", first("T_o", 10.0)),
+                "S": first("S"), "I": first("I"), "Qv": first("Qv")}
+        res = (out.get("plan") or {}).get("res") or {}
+        Q0 = np.asarray(res["Q"])[0] if res.get("Q") is not None and len(res["Q"]) else None
+        now = time.time()
+        ring = self._act.setdefault("past_ring", {})
+        flows = net_mod.edge_flows(mc, self._p, np.asarray(self._est.T, float), inp0["T_o"], inp0["T_att"])
+        for k, f in enumerate(flows):
+            ring_mod.append(ring, f"flow|{k}", int(now), f, now=now)
+        grid = [now - 86400 + DT_S * (i + 1) for i in range(96)]
+        flow_hist = [[ring_mod.value_at(ring.get(f"flow|{k}") or [], t) for t in grid] for k in range(len(flows))]
+        sc = (self.last_fit or {}).get("score") or (self._track.get("fit_val") or {})
+        return net_mod.build_network(mc, self._p, self._plant, self._est, inp0, self.house.get("rooms", []),
+                                     Q0=Q0, measured=summary.get("measured"), cfg=cfg, week=self._week,
+                                     history=self._track.get("param_history"), flow_hist=flow_hist,
+                                     val=sc.get("rmse_all"))
+    def _model_block(self):
+        """mpc.json 'model' block (AppDaemon write_json): fit time/reason/last attempt, validation
+        errors per zone, plant parameters and the model's heat-loss coefficient."""
+        mc = plan_mod.mc
+        fit = self.last_fit or {}
+        sc = fit.get("score") or (self._track.get("fit_val") or {})
+        info = dict(fit.get("plant_info") or (self._track.get("fit_last") or {}).get("plant_info")
+                    or {"skipped": "nog geen fit met warmtepompdata",
+                        "heat_source": fitdata_mod.heat_source(self.cfg, self._week)})
+        try:
+            if self._p is not None:
+                info["h_model"] = round(float(mc.model_h(self._p)), 1)
+        except Exception:
+            pass
+        plant = {k: (round(v, 3) if isinstance(v, float) else v) for k, v in (self._plant or {}).items()
+                 if isinstance(v, (int, float, str, list, tuple))}
+        return {"fit_time": fit.get("time"), "reason": fit.get("reason") or "fit",
+                "last_attempt": {k: v for k, v in (self._track.get("fit_last") or {}).items()},
+                "val_rmse_6h": sc.get("rmse_6h"), "train_rmse_6h": (fit.get("train") or {}).get("rmse_6h"),
+                "val_closed_loop": sc.get("rmse_closed_loop"),
+                "mismatch": int(self._track.get("mismatch") or 0),
+                "refits": (self._track.get("refits") or [])[-5:],
+                "restorable": bool(getattr(self, "_prev_model", None)),
+                "plant_info": info or None, "plant": plant}
+    def _cycle_ring_values(self, out, summary, names, sps, sup_base, inp):
+        """Derived values of this cycle for the past ring (plan, base, model disturbance, COP)."""
+        mc = plan_mod.mc
+        vals = {}
+        zones = summary.get("zones") or {}
+        for i, z in enumerate(self.house.get("zones", [])):
+            nm = z["name"]
+            vals[f"{nm}|sp_plan"] = (zones.get(nm) or {}).get("sp_now")
+            vals[f"{nm}|sp_base"] = None if i >= len(sps) or sps[i] is None else round(float(sps[i]), 2)
+        try:
+            d = self._est.d if self._est is not None else None
+            for i, nm in enumerate(names):
+                if d is not None and i < len(d):
+                    vals[f"{nm}|d"] = round(float(d[i]), 0)
+        except Exception:
+            pass
+        vals["sup_plan"] = summary.get("sup_now")
+        pv = getattr(self, "_pv_raw", None)
+        if pv is not None and len(pv):
+            vals["pv"] = round(float(pv[0]), 0)
+        if sup_base is not None and len(sup_base):
+            vals["sup_base"] = round(float(sup_base[0]), 1)
+        res = (out.get("plan") or {}).get("res") or {}
+        if res.get("P") is not None and len(res["P"]):
+            vals["P_plan"] = round(float(res["P"][0]), 0)
+        if res.get("Tw") is not None and len(res["Tw"]) and inp is not None and inp.get("T_o") is not None:
+            try:
+                vals["cop_pred"] = round(float(mc.cop(self._plant, np.asarray(res["Tw"][:1], float),
+                                                      np.asarray(inp["T_o"][:1], float))[0]), 2)
+            except Exception:
+                pass
+        if inp is not None and inp.get("Qv") is not None and len(inp["Qv"]) and not self.cfg.get("ventilation"):
+            vals["Qv"] = round(float(inp["Qv"][0]), 0)
+        ex = summary.get("extras") or {}
+        if (ex.get("fan") or {}).get("level") is not None:
+            vals["fan_plan"] = round(float(ex["fan"]["level"]), 0)
+        if (ex.get("blinds") or {}).get("position") is not None:
+            vals["blind_plan"] = round(float(ex["blinds"]["position"]), 0)
+        return {k: v for k, v in vals.items() if v is not None}
+    def _state(self, entity_id):
+        st = self._st(entity_id)
+        return st.state if st is not None and st.state not in ("unavailable", "unknown", "") else None
+    def _controls_adjust(self, sps, cfg):
+        """Apply the integration's own control entities (number/select) on the zone setpoints:
+        per-zone voorkeur (number > 0 wins over the climate setpoint) + house-wide offset."""
+        from .const import ENT_OFFSET, ZONE_PREF_PREFIX
+        off = _num(self._st(ENT_OFFSET)) or 0.0
+        out = []
+        for i, z in enumerate(self.house.get("zones", [])):
+            v = sps[i] if i < len(sps) else None
+            if v is None:
+                out.append(v)
+                continue
+            pref = _num(self._st(f"{ZONE_PREF_PREFIX}{z['id']}"))
+            if pref is not None and pref > 0:
+                v = pref
+            out.append(round(float(v) + off, 2))
+        return out
+    def _goals_block(self, cfg):
+        """Doelen-pagina blok (mpc.html contract): entities + live waarden + terms/pareto/weights."""
+        from .const import (ENT_AWAY_HOURS, ENT_AWAY_K, ENT_BAND, ENT_BEZOEKERS, ENT_BOILER,
+                            ENT_COMFORTKLASSE, ENT_CV_MODUS, ENT_LUCHT, ENT_NACHT,
+                            ENT_NACHT_END, ENT_NACHT_MIN, ENT_NACHT_START, ENT_OFFSET,
+                            ENT_PRESENCE_OVERRIDE, ENT_PROFIEL, ENT_W_AIR, ENT_W_CALM,
+                            ENT_W_COMFORT, ENT_W_PRICE, ENT_W_SUN, PROFILES, ZONE_PREF_PREFIX)
+        terms = dict((self._last_plan or {}).get("terms") or {})
+        outlook = self._act.get("outlook") or {}
+        pareto = outlook.get("pareto") or {}
+        # 'normaal' = the optimiser's own baseline simulation of this cycle (AppDaemon opt['base_terms']);
+        # the pareto row is only a fallback for plans without base terms
+        bt = dict((self._last_plan or {}).get("base_terms") or {})
+        if bt:
+            terms_base = bt
+        else:
+            base_row = next((r for r in pareto.get("rows") or [] if r.get("profile") in ("Balans", "Zuinig")), None)
+            terms_base = {"energie": (base_row or {}).get("energie") or 0.0, "comfort": 0.0, "lucht": 0.0, "rust": 0.0}
+            terms_base["totaal"] = terms_base["energie"]
+        TERM_KEYS = ("energie", "comfort", "lucht", "rust", "totaal", "kwh", "starts",
+                     "kh_onder", "kh_boven", "kh_voorkeur", "kh_warm", "ppmh", "co2_max")
+        terms_base = {k: terms_base.get(k) for k in TERM_KEYS}
+        cls = self._state(ENT_COMFORTKLASSE) or "II"
+        atg = {"I": [20.0, 24.0], "II": [19.0, 25.0], "III": [18.0, 26.0]}.get(cls, [19.0, 25.0])
+        air = self._state(ENT_LUCHT) or "Normaal"
+        co2_target = {"Ruim": 800, "Normaal": 1000, "Zuinig": 1200}.get(air, 1000)
+        ring = self._act.get("past_ring") or {}
+        to = [v for _t, v in (ring.get("To") or []) if v is not None]
+        trm = round(sum(to[-96:]) / len(to[-96:]), 1) if to else None
+        ex = cfg.get("extras") or {}
+        fcfg = ex.get("fan") or {}
+        bcfg = ex.get("blinds") or {}
+        bcfg2 = ex.get("boiler") or cfg.get("boiler") or {}
+        return {
+            "entities": {"profile": ENT_PROFIEL, "cv": ENT_CV_MODUS, "air": ENT_LUCHT,
+                         "comfort_class": ENT_COMFORTKLASSE, "night": ENT_NACHT,
+                         "night_start": ENT_NACHT_START, "night_end": ENT_NACHT_END,
+                         "night_min": ENT_NACHT_MIN, "offset": ENT_OFFSET, "visitors": ENT_BEZOEKERS,
+                         "presence_override": ENT_PRESENCE_OVERRIDE, "boiler": ENT_BOILER,
+                         "away_k": ENT_AWAY_K, "away_hours": ENT_AWAY_HOURS,
+                         "band": ENT_BAND, "w_comfort": ENT_W_COMFORT, "w_air": ENT_W_AIR,
+                         "w_price": ENT_W_PRICE, "w_calm": ENT_W_CALM, "w_sun": ENT_W_SUN,
+                         "zone_pref_prefix": ZONE_PREF_PREFIX},
+            "profiles": list(PROFILES),
+            "profile": self._state(ENT_PROFIEL) or cfg.get("profile", "Balans"),
+            "air": air, "cls": cls, "cv": self._state(ENT_CV_MODUS),
+            "night": self._state(ENT_NACHT) == "on",
+            "night_start": str(self._state(ENT_NACHT_START) or "")[:5],
+            "night_end": str(self._state(ENT_NACHT_END) or "")[:5],
+            "night_min": _numv(self._state(ENT_NACHT_MIN)),
+            "terms": {k: terms.get(k, 0.0 if k not in ("co2_max",) else None) for k in TERM_KEYS},
+            "terms_base": terms_base,
+            "pareto": pareto,
+            "weights": {"band": _numv(self._state(ENT_BAND)) or 1.0,
+                        "w_under": _numv(self._state(ENT_W_COMFORT)),
+                        "w_track": _numv(self._state(ENT_W_COMFORT)),
+                        "alpha": _numv(self._state(ENT_W_PRICE)),
+                        "w_iaq": _numv(self._state(ENT_W_AIR))},
+            "trm": trm, "atg": atg, "co2_target": co2_target, "co2_max": 1400,
+            "fan": {"toggle": fcfg.get("toggle"), "active": bool(fcfg.get("entity")),
+                    "guard": fcfg.get("co2_guard_ppm"), "curve": None},
+            "blind": {"zone": (ex.get("blinds") or {}).get("zone") or "huis", "guard": None,
+                      "toggle": bcfg.get("toggle"), "active": bool(bcfg.get("entity"))},
+            "boiler": {"toggle": ENT_BOILER, "active": bool(bcfg2.get("entity")), "info": None},
+            "terminal": terms.get("terminal"),
+        }
+    def _person_entities(self):
+        if self._states is not None:
+            return sorted(s.entity_id for s in self._states.async_all("person"))
+        states = self._live_states()
+        if states is None:
+            return []
+        if hasattr(states, "async_all"):
+            return sorted(s.entity_id for s in states.async_all("person"))
+        table = getattr(states, "table", None) or {}
+        return sorted(k for k in table if k.startswith("person."))
+    def _presence_bucket(self, t):
+        lt = time.localtime(t)
+        return (lt.tm_wday, lt.tm_hour)
+    def _predict_presence(self, now):
+        """Learned prediction from presence_hist: mean of the samples in the same
+        (weekday, hour) bucket over the past week; None when nothing is known."""
+        hist = self._act.get("presence_hist") or []
+        vals = [h["present"] for h in hist
+                if h.get("present") is not None and self._presence_bucket(h["t"]) == self._presence_bucket(now)]
+        if not vals:
+            return None
+        return sum(1 for v in vals if v) * 2 >= len(vals)
+    def _presence_hourly(self, hist, now, hours=168):
+        """Last 7 days as one value per clock hour (majority of that hour's quarter samples):
+        [{"t": hour start, "present": bool|None}]. mpc.json used to carry the last 168 quarter
+        samples (42 h), which the dashboard drew as 7 days."""
+        base = now - (now % 3600)
+        start = base - (hours - 1) * 3600
+        buckets = {}
+        for h in hist:
+            if h.get("present") is None or h.get("t", 0) < start:
+                continue
+            buckets.setdefault(int((h["t"] - start) // 3600), []).append(bool(h["present"]))
+        out = []
+        for i in range(hours):
+            vals = buckets.get(i)
+            out.append({"t": int(start + i * 3600),
+                        "present": (sum(vals) * 2 >= len(vals)) if vals else None})
+        return out
+    def _presence_forecast(self, now, hours=168):
+        hist = self._act.get("presence_hist") or []
+        buckets = {}
+        for h in hist:
+            if h.get("present") is None:
+                continue
+            buckets.setdefault(self._presence_bucket(h["t"]), []).append(h["present"])
+        base = now - (now % 3600)
+        out = []
+        for i in range(hours):
+            t = base + i * 3600
+            vals = buckets.get(self._presence_bucket(t))
+            out.append((sum(1 for v in vals if v) * 2 >= len(vals)) if vals else None)
+        return out
+    def _presence_adjust(self, sps, cfg):
+        """Presence-aware comfort. Priority: "ik ben weg" timer (presence_away_until) wins, then the
+        manual override (presence_override), then the configured presence entity (or auto person.*),
+        then — when presence_predict is on — the learned prediction. When nobody is home every zone
+        setpoint is lowered by presence_away_k; heavy thermal mass scales the drop down (min 25 %).
+        Without any presence signal nothing changes: heating stays manually switchable."""
+        ent = cfg.get("presence")
+        from .const import ENT_PRESENCE_OVERRIDE
+        ov = cfg.get("presence_override") or ENT_PRESENCE_OVERRIDE
+        persons = self._person_entities()
+        now = time.time()
+        away_until = float(self._act.get("presence_away_until") or 0)
+        if away_until and away_until <= now:
+            self._act.pop("presence_away_until", None)
+            away_until = 0.0
+        present = None
+        if away_until:   # "ik ben weg" timer actief
+            present = False
+        elif ov:   # handmatige override (input_boolean/switch) wint boven de person-entiteit
+            st = self._st(ov)
+            if st is not None:
+                present = st.state == "on"
+        ents = entity_list(ent)       # one entity or several (e.g. one person tracker per resident)
+        if present is None and ents:
+            known = [self._st(e) for e in ents]
+            known = [st for st in known if st is not None and st.state not in ("unavailable", "unknown", "")]
+            if known:     # anyone home = home
+                present = any(st.state not in ("not_home", "off", "away") for st in known)
+        if present is None and not ent and persons:
+            present = any((self._st(p) or None) and self._st(p).state == "home" for p in persons)
+        predict_on = bool(cfg.get("presence_predict", True))
+        predicted = self._predict_presence(now) if predict_on else None
+        if present is None and predicted is not None:
+            present = predicted
+        away_k = float(cfg.get("presence_away_k") or 2.0)
+        away_hours = float(cfg.get("presence_away_hours") or 8.0)
+        mass = sum(float(z.get("emitter") or 40.0) for z in self.house.get("zones", []))
+        factor = 1.0 if mass <= 200.0 else max(0.25, 200.0 / mass)
+        drop = away_k * factor if present is False else 0.0
+        hist = self._act.setdefault("presence_hist", [])
+        hist.append({"t": int(now), "present": present})
+        del hist[:-24 * 7 * 4]   # keep a week of quarter-hour samples
+        self._dirty = True       # presence_hist moet de store in, anders leeg na een restart
+        ent_label = ", ".join(ents) if ents else None
+        self._act["presence"] = {"entity": ent_label or (f"auto: {', '.join(persons)}" if persons else None),
+                                 "auto": bool(not ent and persons),
+                                 "persons": persons,
+                                 "state": (", ".join(self._st(e).state for e in ents if self._st(e)) or None),
+                                 "override_entity": ov,
+                                 "override_state": (self._st(ov).state if ov and self._st(ov) else None),
+                                 "away_until": away_until or None, "away_active": bool(away_until),
+                                 "away_hours": away_hours,
+                                 "predict": predict_on, "predicted": predicted,
+                                 "hist": self._presence_hourly(hist, now), "pred": self._presence_forecast(now),
+                                 "present": present, "away_k": away_k, "mass_factor": round(factor, 3),
+                                 "drop_applied_k": round(drop, 2), "t": now}
+        if present is not False:
+            return sps
+        return [round(float(s) - drop, 2) if s is not None else s for s in sps]
+    def _apply_overrides(self, summary, cfg, sps):
+        """Manual zone changes (override_hours): while an override is active the zone keeps its
+        manually set value instead of the plan's setpoint (AppDaemon st['overrides'])."""
+        now = time.time()
+        ov = self._act.setdefault("overrides", {})
+        for k in [k for k, v in ov.items() if v.get("until", 0) <= now]:
+            del ov[k]
+        zones = summary.get("zones", {})
+        for i, z in enumerate(self.house.get("zones", [])):
+            if z["id"] in ov and i < len(sps) and z.get("name") in zones:
+                info = zones[z["name"]]
+                if info.get("sp_now") is not None:
+                    info["sp_now"] = round(float(sps[i]), 2)
+                    info["override"] = True
+        if ov:
+            summary["overrides"] = {k: {"value": v.get("value"), "until": v.get("until")} for k, v in ov.items()}
+    def note_external_change(self, entity_id, value, now=None, context_id=None):
+        """Record a manual setpoint change (called from the state listener in __init__).
+
+        A climate entity whose setpoint changed to a value MPC did not write gets a zone override
+        (override_hours); the master thermostat gets master_override (master_override_hours).
+        Returns the zone id / "master" / None.
+        """
+        now = time.time() if now is None else float(now)
+        cfg = self._effective_cfg()
+        last = (self._act.get("zone_last_written") or {}).get(entity_id)
+        if last is not None:
+            own_ctx = last[2] if len(last) > 2 else None
+            if context_id is not None and own_ctx is not None and context_id == own_ctx:
+                return None                  # our own service call (HA context of the write)
+            age = now - float(last[1])
+            # value match only shortly after our write (cloud thermostats report late; tado rounds
+            # to 0.5 K) - a person/schedule setting the same value later is a real change
+            if age < 900 and abs(float(last[0]) - float(value)) < 0.55:
+                return None
+        if entity_id == cfg.get("master"):
+            hours = float(cfg.get("master_override_hours", 3))
+            self._act["master_override"] = now + hours * 3600
+            self.event(f"handmatige wijziging master thermostaat: {float(value):.1f} °C", now)
+            self._dirty = True
+            return "master"
+        for z in self.house.get("zones", []):
+            if z.get("climate") == entity_id:
+                until = control.override_until(now, float(cfg.get("override_hours", 1)))
+                self._act.setdefault("overrides", {})[z["id"]] = {"value": float(value), "until": until}
+                self._act.setdefault("zone_pref", {})[z["id"]] = float(value)   # a person's choice = the new preference
+                self.event(f"handmatige wijziging {z.get('name', z['id'])}: {float(value):.1f} °C "
+                           f"(MPC blijft eraf tot {time.strftime('%H:%M', time.localtime(until))})", now)
+                self._dirty = True
+                return z["id"]
+        return None
+    def _health(self, cfg, summary=None):
+        """Health/capability report (level detection + checks) for the status sensor attribute."""
+        def get_state(e, attribute=None):
+            if not e:
+                return None
+            st = self._st(e)
+            if st is None:
+                return None
+            if attribute == "forecast" and not st.attributes.get("forecast"):
+                cached = self._weather_fc.get(e)
+                if cached and cached[1]:
+                    return cached[1]
+            return st.attributes.get(attribute) if attribute else st.state
+        try:
+            rep = health_mod.report(cfg, self.house.get("zones", []),
+                                    self.house.get("uncontrolled", []),
+                                    get_state=get_state, track=self._track)
+        except Exception as err:
+            return {"error": repr(err)}
+        try:
+            ids = {c.get("id") for c in rep.get("checks") or []}
+            extra = health_mod.extra_checks(
+                cfg, get_state, track=self._track, week=self._week, ring=self._act.get("past_ring"),
+                summary=summary, outlook=self._act.get("outlook"), cycle_s=self._act.get("cycle_s"),
+                zones=self.house.get("zones", []), uncontrolled=self.house.get("uncontrolled", []),
+                wrote=getattr(self, "_last_wrote", None), events=self._act.get("events"), act=self._act)
+            # AppDaemon names: the extra checks replace a same-id basic check ('prediction' -> 'tracking')
+            rep["checks"] = [c for c in rep.get("checks") or []
+                             if c.get("id") not in {e["id"] for e in extra} and c.get("id") != "prediction"] + extra
+            del ids
+        except Exception as err:
+            rep.setdefault("checks", []).append({"id": "health_extra", "status": "warn",
+                                                 "title": "Uitgebreide controles mislukt", "detail": repr(err)})
+        return rep
+    def _maybe_outlook(self, cfg, summary):
+        """Run the 7-day outlook at most once an hour (AppDaemon OutlookMixin, hourly job)."""
+        now = time.time()
+        if now - float(self._act.get("outlook_t") or 0.0) < 3600 and self._act.get("outlook"):
+            summary["outlook"] = self._act["outlook"]
+            return
+        try:
+            summary["outlook"] = self.run_outlook(cfg)
+            self._act["outlook"] = summary["outlook"]
+            self._act["outlook_t"] = now
+        except Exception as err:
+            summary["outlook"] = {"error": repr(err)}
+    def _solcast_day_entities(self, cfg):
+        """Solcast day sensors (detailedForecast p10/p50/p90): the configured solcast_days, else the
+        BJReplay Solcast naming derived from solcast_now (forecast_today, _tomorrow, _day_3.._day_7)."""
+        days = entity_list(cfg.get("solcast_days"))
+        if days:
+            return days
+        now_ent = str(cfg.get("solcast_now") or "")
+        if now_ent.startswith("sensor.") and now_ent.endswith("_power_now"):
+            base = now_ent[:-len("power_now")]
+            cands = [f"{base}forecast_today", f"{base}forecast_tomorrow"] + [f"{base}forecast_day_{i}" for i in range(3, 8)]
+            return [e for e in cands if self._st(e) is not None]
+        return []
+    def _pv_bands(self, cfg, grid):
+        """PV p50/p10/p90 (W) per step from the Solcast day sensors; the mean daily profile of the known
+        days beyond them (AppDaemon OutlookMixin.solar_long). None without day sensors."""
+        rows = []
+        for e in self._solcast_day_entities(cfg):
+            st = self._st(e)
+            for f in ((st.attributes.get("detailedForecast") if st is not None else None) or []):
+                t = price_mod._ts(f.get("period_start"))
+                v = _numv(f.get("pv_estimate"))
+                if t is None or v is None:
+                    continue
+                v10, v90 = _numv(f.get("pv_estimate10")), _numv(f.get("pv_estimate90"))
+                rows.append((t, v * 1000.0, (v10 if v10 is not None else 0.5 * v) * 1000.0,
+                             (v90 if v90 is not None else 1.4 * v) * 1000.0))
+        if not rows:
+            return None
+        rows.sort()
+        grid = np.asarray(grid, float)
+        ts = np.array([r[0] for r in rows])
+        idx = np.searchsorted(ts, grid, side="right") - 1
+        ok = (idx >= 0) & (grid - ts[np.clip(idx, 0, None)] <= 3600)
+        out = []
+        for k in (1, 2, 3):
+            v = np.array([r[k] for r in rows])
+            a = np.full(len(grid), np.nan)
+            a[ok] = v[idx[ok]]
+            out.append(a)
+        p50, p10, p90 = out
+        missing = np.isnan(p50)
+        if missing.any() and (~missing).sum() >= 96:
+            tod = ((grid - grid[0]) // DT_S).astype(int) % 96
+            prof = np.array([np.nanmean(p50[(tod == k) & ~missing]) if ((tod == k) & ~missing).any() else 0.0
+                             for k in range(96)])
+            p50 = np.where(missing, prof[tod], p50)
+            p10 = np.where(missing, 0.4 * prof[tod], p10)
+            p90 = np.where(missing, 1.5 * prof[tod], p90)
+        return np.nan_to_num(p50), np.nan_to_num(p10), np.nan_to_num(p90)
+    def run_outlook(self, cfg):
+        """7-day outlook: the RC-model ensemble with a calibrated band (ensemble.py, AppDaemon
+        OutlookMixin) plus the cold-snap lookahead and the hourly profile comparison (pareto)."""
+        from datetime import date as _date
+        mc = plan_mod.mc
+        now = time.time()
+        out = {"t": int(now), "cold_snap": None, "pareto": None}
+        lp = getattr(self, "_last_plan", None)
+        if lp and self._est is not None:
+            try:
+                out["pareto"] = pareto_mod.compute_pareto_rows(
+                    (self._est.Ad, self._est.Bd), self._p, self._plant, self._est.T, self._est.d,
+                    lp["inp"], lp["sp_base"], lp["sup_base"], lp["ctx"],
+                    active_profile=lp["profile"], active_terms=lp["terms"],
+                    weights_override=cfg.get("weights"),
+                    sup_limits=tuple(cfg.get("supply_limits") or plan_mod.SUPPLY_LIMITS),
+                    supply_control=bool(cfg.get("supply_setpoint")))
+            except Exception as err:
+                out["pareto"] = {"error": repr(err)}
+        if not lp or self._est is None or self._p is None or getattr(self._est, "x", None) is None:
+            out["error"] = "nog geen plan/model"
+            return out
+        N = ens_mod.DAYS * 96
+        self._price_band = None
+        inp7, grid = self._forecast_inputs(N)
+        # outdoor temperature: hourly forecast, then the daily max/min, then persistence (wider band there)
+        went = self._weather_ent(cfg)
+        hourly = self._weather_attrs(cfg).get("forecast") or []
+        daily = (self._weather_daily.get(went) or (0, []))[1] if went else []
+        T_long, no_fc = fc.outdoor_long(hourly, daily, grid, _numv(self._snum(cfg.get("t_out"))))
+        inp7 = dict(inp7, T_o=T_long, T_att=np.asarray(inp7["T_att"], float) - np.asarray(inp7["T_o"], float) + T_long)
+        pv = self._pv_bands(cfg, grid)
+        week = self._week
+        I = week_mod.week_profile(week, "I", grid, float(np.asarray(inp7["I"])[0]))
+        I = fitdata_mod.cap_internal(I, fitdata_mod.internal_max(cfg))
+        Qv = week_mod.week_profile(week, "Qv", grid, float(np.asarray(inp7["Qv"])[0]))
+        dhw_P = week_mod.week_profile(week, "dhw_P", grid, 0.0) if week and "dhw_P" in week else np.zeros(N)
+        evx = (self._extras_cache or {}).get("ev") or {}
+        pts = [(float(q["t"]), float(q["w"])) for q in evx.get("plan") or [] if q.get("w") is not None]
+        ev = np.zeros(N)
+        if pts:
+            ts = np.array([t for t, _ in pts])
+            k = np.clip(np.searchsorted(ts, grid, side="right") - 1, 0, len(pts) - 1)
+            ev = np.where(grid < ts[-1] + 3600, np.array([pts[i][1] for i in k]), 0.0)
+        band = getattr(self, "_price_band", None)
+        Pd = np.diag(self._est.P)[mc.NX:] if getattr(self._est, "P", None) is not None else np.full(mc.NZ, 100.0 ** 2)
+        ring = self._act.get("past_ring") or {}
+        names = [r["name"] for r in self.house.get("rooms", [])]
+        sd_b = ens_mod.disturbance_spread([ring.get(f"{nm}|d") for nm in names], mc.NZ, now)
+        ocfg = {**outlook_mod.OUTLOOK_DEFAULTS, **{k: v for k, v in cfg.items() if v is not None}}
+        st = self._track.setdefault("outlook_state", {})
+        ctx = {"grid": grid, "n_plan": len(lp["sp_plan"]), "sp_plan": lp["sp_plan"], "sup_plan": lp["sup_plan"],
+               "sp_base": np.asarray(lp["sp_base"], float)[0], "sup_base": float(np.asarray(lp["sup_base"])[-1]),
+               "T_o": np.asarray(inp7["T_o"], float), "no_fc": no_fc,
+               "att_off": np.asarray(inp7["T_att"], float) - np.asarray(inp7["T_o"], float),
+               "I": I, "Qv": Qv, "price": np.asarray(inp7["price"], float),
+               "price_lo": None if band is None else band[1], "price_hi": None if band is None else band[2],
+               "price_known": None if band is None else band[3],
+               "pv50": None if pv is None else pv[0], "pv10": None if pv is None else pv[1],
+               "pv90": None if pv is None else pv[2],
+               "dhw_P": dhw_P, "ev": ev, "sysd": (self._est.Ad, self._est.Bd), "p": self._p, "plant": self._sun_plant(cfg),
+               "x0": np.asarray(self._est.T, float), "d0": np.asarray(self._est.d, float), "Pdd": Pd, "sd_b": sd_b,
+               "zones": [{"id": z["id"], "name": z["name"]} for z in self.house.get("zones", [])],
+               "cfg": ocfg, "cal": (st.get("outlook_cal") or {}).get("factor") or {},
+               "battery_soc": _numv(self._snum(cfg.get("battery_soc")))}
+        t_start = time.time()
+        ens = ens_mod.run(mc, ctx, members=int(float(cfg.get("outlook_members") or 40)))
+        ens["seconds"] = round(time.time() - t_start, 1)
+        # calibration: store today's forecasts per lead, compare finished days with what was measured
+        today = _date.today()
+        if ens_mod.log_outlook(st, ens["daily"], today.isoformat()):
+            ens_mod.update_cal(st, week, today)
+        ens["cal"] = st.get("outlook_cal")
+        prev = set(st.get("alerts") or [])
+        for a in ens["alerts"]:
+            key = f'{a["zone"]}|{a["date"]}'
+            if key not in prev:
+                self.event(f"Vooruitblik 7 dagen: {a['name']} kan op {a['date']} zakken tot {a['min_p10']} °C "
+                           f"(setpoint {a['sp']} °C, p10 van de band)")
+        st["alerts"] = [f'{a["zone"]}|{a["date"]}' for a in ens["alerts"]]
+        out.update(ens)
+        out["price"]["model"] = {k: v for k, v in (self._track.get("price_model") or {}).items() if k != "coef"}
+        # profile comparison (hourly pareto, over the plan horizon) in the AppDaemon 'profiles' shape
+        prow = (out.get("pareto") or {}).get("rows") if isinstance(out.get("pareto"), dict) else None
+        out["profiles"] = [{"profile": r.get("profile"), "active": bool(r.get("active")),
+                            "week_kwh": r.get("kwh"), "week_cost": r.get("energie"), "daily": [],
+                            "horizon_h": PLAN_H} for r in prow or []] or None
+        out["cold_snap"] = outlook_mod.cold_snap(_numv(self._snum(cfg.get("t_out"))), list(ens["T_o"]["p10"]), cfg)
+        out["heatwave"] = outlook_mod.heatwave(list(ens["T_o"]["p50"]), ocfg)
+        out["price_stress"] = outlook_mod.price_stress(list(ens["price"]["p50"]), ocfg)
+        out["mild"] = outlook_mod.mild_ahead(list(ens["T_o"]["p50"]), ocfg)
+        prev_ev = st.get("events_on") or {}
+        on = {}
+        for k, label in (("cold_snap", "koufront"), ("heatwave", "hittegolf"), ("price_stress", "dure periode"),
+                         ("mild", "zachte periode")):
+            on[k] = bool((out.get(k) or {}).get("strength"))
+            if on[k] and not prev_ev.get(k):
+                self.event(f"Vooruitblik: {label} op komst (sterkte {out[k]['strength']}); het plan kijkt verder vooruit")
+        st["events_on"] = on
+        self._dirty = True
+        return out
+    def _zone_setpoints(self):
+        out = []
+        for z in self.house.get("zones", []):
+            st = self._st(z.get("climate")) if z.get("climate") else None
+            v = _numv(st.attributes.get("temperature")) if st is not None else None
+            out.append(v if v is not None else 21.0)
+        return out
+    def build_live(self, marker_on, next_cycle_in_s=None):
+        """Near-realtime snapshot (live.json equivalent) for the status sensor's live attribute."""
+        cfg = self._effective_cfg()
+        def get_state(e, attribute=None):
+            if not e:
+                return None
+            st = self._st(e)
+            if st is None:
+                return None
+            return st.attributes.get(attribute) if attribute else st.state
+        return live_mod.build_live(cfg, self.house.get("zones", []), get_state, marker_on,
+                                   next_cycle_in_s=next_cycle_in_s, track=self._track)
+    def _snum(self, entity, attr=None):
+        st = self._st(entity) if entity else None
+        if st is None:
+            return None
+        return _numv(st.attributes.get(attr)) if attr else _num(st)
+    def _sstate(self, entity):
+        st = self._st(entity) if entity else None
+        return None if st is None else st.state
+    def _extras(self, cfg, inp, grid, temps, sps):
+        """Fan/blinds/cooling/DHW/EV decisions for this cycle (parity with the AppDaemon app).
+
+        Pure decision cores live in fan.py / blinds.py / cooling.py / dhw.py / ev.py; this
+        method only feeds live HA readings in and keeps the actuator state in self._act.
+        Writes happen in actuators.py, gated by the marker switch.
+        """
+        import datetime as _dt
+        ex = cfg.get("extras") or {}
+        out = {}
+        now = time.time()
+        act = self._act
+        zone_ids = [z["id"] for z in self.house["zones"]]
+
+        fcfg = fan_mod.merge_fan(ex.get("fan"))
+        if fcfg:
+            cur = self._snum(fcfg["entity"], "percentage")
+            if self._sstate(fcfg["entity"]) == "off":
+                cur = 0.0
+            toggle_on = not fcfg.get("toggle") or self._sstate(fcfg["toggle"]) == "on"
+            lvl, why = fan_mod.fan_decision(
+                fcfg, now=now, cur=cur, demand=self._snum(fcfg.get("demand")),
+                rh=self._snum(fcfg.get("rh_guard")),
+                co2_vals=[self._snum(e) for e in fcfg.get("co2_guard") or []],
+                E=act.get("fan_E"), override_until=act.get("fan_override", 0.0),
+                active=toggle_on)
+            if lvl == 100.0 and why and why != "handmatig gewijzigd":
+                act["fan_guard_until"] = now + 1800
+            opt = getattr(self, "_opt_now", None) or {}
+            if opt.get("fan") is not None and toggle_on and why not in ("handmatig gewijzigd",) and not (lvl == 100.0 and why):
+                lvl, why = float(np.asarray(opt["fan"], float)[0]), "MPC-plan (CO2-behoefte)"
+                levels = sorted(float(v) for v in (fcfg.get("levels") or []))
+                if levels:   # the plan is continuous; the unit has fixed levels (ties go up: CO2 first)
+                    lvl = min(levels, key=lambda v: (abs(v - lvl), -v))
+            out["fan"] = {"level": lvl, "reason": why, "current": cur, "toggle_on": toggle_on,
+                          "plan": None if opt.get("fan") is None else [round(float(v), 0) for v in np.asarray(opt["fan"])]}
+
+        bcfg = blinds_mod.merge_blinds(ex.get("blinds"))
+        if bcfg:
+            day = bool(blinds_mod.daylight([now], lat=float(ex.get("latitude") or 52.2),
+                                           lon=float(ex.get("longitude") or 6.9))[0])
+            t_o_raw = (inp or {}).get("T_o")
+            t_o = np.asarray(t_o_raw if t_o_raw is not None else [10.0], float)
+            today = _dt.date.fromtimestamp(now)
+            dates = [_dt.date.fromtimestamp(float(t)) for t in np.asarray(grid, float)]
+            tmax = max([float(v) for d, v in zip(dates, t_o) if d == today] or [None])
+            cur = self._snum(bcfg["entity"], "current_position")
+            toggle_on = not bcfg.get("toggle") or self._sstate(bcfg["toggle"]) == "on"
+            pos, fixed, why = blinds_mod.blind_decision(
+                bcfg, now=now, day=day, tmax_today=tmax, cur=cur,
+                override_until=act.get("blind_override", 0.0),
+                last_move=act.get("blind_last_move", 0.0), active=toggle_on)
+            opt = getattr(self, "_opt_now", None) or {}
+            if opt.get("blind") is not None and toggle_on and why != "handmatig bediend":
+                plan_pos = float(np.asarray(opt["blind"], float)[0])
+                fixed = bool((not day) or not (tmax is not None and tmax > float(bcfg.get("shade_tout", 15.0))))
+                calm = fixed or now - float(act.get("blind_last_move") or 0) >= float(bcfg.get("min_move_minutes", 60)) * 60
+                if cur is None or abs(cur - plan_pos) >= 5:
+                    pos, why = (plan_pos, "MPC-plan") if calm else (None, "beweegt niet (min_move_minutes)")
+                else:
+                    pos, why = None, "staat al goed"
+            if pos is not None and not fixed:
+                act["blind_last_move"] = now
+            out["blinds"] = {"position": pos, "fixed": fixed, "reason": why, "current": cur,
+                             "day": day, "tmax_today": tmax,
+                             "plan": None if opt.get("blind") is None else [round(float(v), 0) for v in np.asarray(opt["blind"])]}
+
+        ccfg = cool_mod.merge_cooling(ex.get("cooling"))
+        if ccfg:
+            t_out = self._snum(cfg.get("t_out"))
+            if t_out is not None:
+                key = _dt.date.fromtimestamp(now).isoformat()
+                daily = act.setdefault("cool_daily", {})
+                day = daily.setdefault(key, [0.0, 0])
+                day[0] += float(t_out)
+                day[1] += 1
+                for k in sorted(daily)[:-10]:
+                    daily.pop(k, None)
+            summer, pending, trm = cool_mod.season_update(
+                act.get("cool_daily") or {}, now, ccfg,
+                summer=bool(act.get("cool_summer")), pending=act.get("cool_pending"))
+            act["cool_summer"], act["cool_pending"] = summer, pending
+            dp = cool_mod.dew_point(self._snum(ccfg.get("t_indoor")), self._snum(ccfg.get("rh_indoor")))
+            ccfg["_summer"] = summer
+            ccfg["_zone_ids"] = zone_ids
+            if bool(act.get("cool_summer_prev")) != bool(summer) and act.get("cool_summer_prev") is not None:
+                # the season really flipped: event + notification (AppDaemon _season_flipped)
+                act["cool_valves"] = {}
+                txt = ("Zomermodus actief: verwarming gepauzeerd; er wordt alleen niet-condenserend gekoeld boven "
+                       "het dauwpunt" if summer else "Zomer voorbij: HeatMind schakelt terug op verwarming")
+                self.event(txt)
+                act.setdefault("notify", []).append(["mpc_summer", "HeatMind: seizoen", txt])
+            act["cool_summer_prev"] = bool(summer)
+            from .const import ENT_CV_MODUS
+            cv_mode = self._sstate(ccfg.get("cv_modus")) or self._sstate(ENT_CV_MODUS) or "auto"
+            sub_ok, fans_ok = cool_mod.sub_dew_allowed(
+                self._sstate(ccfg.get("sub_dew_helper")) == "on",
+                self._sstate(ccfg.get("fans")) if ccfg.get("fans") else False, ccfg.get("fans_min_w", 5.0))
+            # upper comfort limit from the plan context (ATG), else setpoint + 1 K
+            upper = [float(s) + 1.0 for s in sps]
+            if getattr(self, "_criteria", None) is not None and getattr(self, "_last_upper", None) is not None:
+                upper = list(self._last_upper[:len(zone_ids)])
+            # heatwave ahead: cool earlier (lower trigger), so the house enters the heat cooler
+            pk = float(getattr(self, "_precool_k", 0.0) or 0.0)
+            if pk > 0:
+                upper = [u - pk for u in upper]
+            dec = cool_mod.cooling_decision(
+                ccfg, now=now, Tz=list(temps[:len(zone_ids)]),
+                upper=upper, dp=dp,
+                sub_dew=sub_ok,
+                valves=act.get("cool_valves"), running=bool(act.get("cool_running")),
+                on_t=act.get("cool_on_t", 0.0), off_t=act.get("cool_off_t", 0.0),
+                swaps=act.get("cool_swaps"), sp_base=list(sps),
+                cv_mode=self._sstate(ccfg.get("cv_modus")) or "auto")
+            act["cool_valves"] = dec["valves"]
+            act["cool_running"] = dec["running"]
+            act["cool_swaps"] = dec["swaps"]
+            act["cool_on_t"] = dec.get("on_t", 0.0)
+            act["cool_off_t"] = dec.get("off_t", 0.0)
+            out["cooling"] = {k: dec[k] for k in ("active", "hvac", "running", "supply", "blocked",
+                                                  "valves", "setpoints", "reason")}
+            out["cooling"].update({"summer": summer, "trm": trm, "dp": None if dp is None else round(dp, 1)})
+            out["cooling"].update({"hand_heat": bool(dec.get("hand_heat")), "cv_mode": cv_mode,
+                                   "fans_ok": fans_ok, "sub_dew": bool(sub_ok)})
+            notes = act.setdefault("cool_notes", {})
+            for key, txt in dec.get("notes") or []:
+                if now - float(notes.get(key) or 0) > 6 * 3600:      # once per 6 h per kind
+                    notes[key] = now
+                    self.event(txt)
+                    act.setdefault("notify", []).append([f"mpc_cooling_{key}", "HeatMind: koelen / CV-modus", txt])
+
+        bcfg2 = dhw_mod.merge_dhw(ex.get("boiler"))
+        if bcfg2:
+            tank = self._snum(bcfg2.get("tank"))
+            hist = act.setdefault("tank_hist", [])
+            hist.append((now, tank))
+            cutoff = now - float(bcfg2["comfort_watch_h"]) * 3600 - 900
+            act["tank_hist"] = [h for h in hist if h[0] >= cutoff and h[1] is not None]
+            until, drop = dhw_mod.comfort_until(
+                [h[0] for h in act["tank_hist"]], [h[1] for h in act["tank_hist"]],
+                bcfg2, now, act.get("dhw_comfort_until", 0.0))
+            act["dhw_comfort_until"] = until
+            price_series = (inp or {}).get("price")
+            if price_series is None:
+                _p = self._snum(cfg.get("price"))
+                price_series = np.full(len(grid), 0.30 if _p is None else _p)
+            plan = dhw_mod.boiler_plan(grid, price_series, bcfg2, until)
+            cur = self._snum(bcfg2["entity"])
+            sp, why, allowed = dhw_mod.boiler_write(
+                plan, bcfg2, now=now, last_write=act.get("dhw_last_write", 0.0),
+                comfort_until_ts=until, cur=cur)
+            if allowed and sp is not None:
+                act["dhw_last_write"] = now
+            out["boiler"] = {"sp": sp, "reason": why, "allowed": allowed, "current": cur,
+                             "tank": tank, "comfort_until": until, "drop": drop,
+                             "plan": [{"t": int(t), "sp": s, "rank": r} for t, s, r in plan[:8]]}
+            # setpoint per step (hourly plan, then held) and the expected tank temperature
+            try:
+                sp_steps = np.full(len(grid), float(sp if sp is not None else (cur or bcfg2["min"])))
+                for t, s_, _r in plan:
+                    sp_steps[grid >= t] = s_
+                out["boiler"]["sp_series"] = [round(float(v), 1) for v in sp_steps]
+                prof = dhw_mod.tank_profile(self._week)
+                out["boiler"]["tank_pred"] = dhw_mod.tank_forecast(grid, tank, sp_steps, prof)
+                out["boiler"]["tank_model"] = {k: prof[k] for k in ("rise", "hyst", "n")}
+            except Exception:
+                pass
+
+        evcfg = ex.get("ev") or {}
+        ev_ent = evcfg.get("plan") or evcfg.get("entity")
+        if ev_ent:
+            st = self._st(ev_ent)
+            arr = ev_mod.ev_plan(st.attributes.get("forecast") if st else None, grid)
+            now_w = None if not len(arr) or not np.isfinite(arr[0]) else round(float(arr[0]), 0)
+            out["ev"] = {"now_w": now_w,
+                         "plan": [{"t": int(grid[i]), "w": None if not np.isfinite(arr[i]) else round(float(arr[i]), 0)}
+                                  for i in range(0, min(len(arr), 96), 4)]}
+        return out
+    def _update_trust(self, out, temps, sps, names, cfg, summary):
+        """Prediction-error tracking, authority (trust gating), fallback safety-net, learn probe."""
+        now = time.time()
+        track = self._track
+        zone_ids = [z["id"] for z in self.house["zones"]]
+        # prediction tracking over the 48 h ring (AppDaemon MPCEngine.tracking): every stored
+        # 1 h / 6 h prediction is compared with what was measured at the moment it predicted
+        ring = self._act.setdefault("past_ring", {})
+        n_ctl = len(zone_ids)
+        tr = ring_mod.tracking(ring, names, n_ctl, now)
+        track["rmse_1h"] = tr["rmse_1h"][:n_ctl]
+        track["rmse_6h"] = tr["rmse_6h"][:n_ctl]
+        track["rmse_1h_all"] = tr["rmse_1h"]
+        track["rmse_6h_all"] = tr["rmse_6h"]
+        for k in ("rmse_1h_mean", "rmse_6h_mean", "rmse_1h_n", "rmse_6h_n", "rmse_1h_unc", "rmse_6h_unc"):
+            track[k] = tr[k]
+        # cold check (AppDaemon tracking): only shortfalls where MPC itself held heat back
+        track["cold"], track["cold_all"] = ring_mod.cold_check(
+            ring, [z["name"] for z in self.house["zones"]], now, offset=float(plan_mod.mc.THERMOSTAT_OFFSET))
+        res = out["plan"].get("res", {})
+        if res.get("T") is not None:
+            # stamped at the time they predict (t0 + 1 h / + 6 h), all rooms incl. uncontrolled
+            ring_mod.stamp_predictions(ring, names, res["T"], now, plan_mod.STEPS_PER_H, now=now)
+            self._dirty = True
+        auth = trust_mod.authority(track, zone_ids, now, cfg)
+        track["alpha"] = [float(a) for a in auth["alpha"]]
+        track["alpha_mean"] = float(np.mean(auth["alpha"]))
+        bad = track.get("rmse_1h_mean") is not None and track.get("rmse_1h_n", 0) >= 8 and \
+            track["rmse_1h_mean"] > float(cfg.get("fallback_rmse", 1.5))
+        track["bad_cycles"] = (track.get("bad_cycles", 0) + 1) if bad else 0
+        reason = trust_mod.safety_hard(track, cfg, track.get("bad_cycles", 0))
+        summary["fallback"] = reason
+        summary["trust"] = {"alpha": [round(float(a), 2) for a in auth["alpha"]], "g": round(auth["g"], 2),
+                            "rmse_1h_mean": track.get("rmse_1h_mean"), "quality": auth["quality"],
+                            "held": [zone_ids[i] for i in np.where(auth["held"])[0]]}
+        # fallback: every zone back to its preference (AppDaemon enter_fallback restores the baseline)
+        zones = summary.get("zones", {})
+        if zones and reason:
+            for i, (nm, info) in enumerate(zones.items()):
+                if i < len(sps) and sps[i] is not None:
+                    info["sp_now"] = round(float(sps[i]), 2)
+        # blend the plan towards the preference setpoints by g*alpha (trust gating)
+        if zones and not reason:
+            for i, (nm, info) in enumerate(zones.items()):
+                if i < len(sps) and info.get("sp_now") is not None:
+                    a = auth["g"] * float(auth["alpha"][i])
+                    info["sp_now"] = round(sps[i] + (info["sp_now"] - sps[i]) * a, 2)
+        # never call hass.async_create_task from here: run_cycle runs in an executor thread
+        self._dirty = True
+    def _fit_apply(self, res, stamp):
+        """Second half of the fit, on the event loop: keep or reject the new model, record the attempt."""
+        mc = plan_mod.mc
+        tr = self._track
+        msg = fitpipe_mod.message(res)
+        self.event(msg)
+        _LOGGER.info("fit: %s", msg)
+        if not res.get("ok"):
+            tr["fit_last"] = {"time": stamp, "reason": res.get("reason"), "accepted": False, "error": res.get("error")}
+            return
+        rec = res["rec"]
+        tr.setdefault("refits", []).append(rec)
+        del tr["refits"][:-30]
+        if res.get("gate"):
+            tr["master_gate"] = res["gate"]
+        ff = res.get("fan_fit")
+        if ff and "a" in ff:
+            tr["fan_fit"] = ff
+        pinfo, sc_new, t0 = res["pinfo"], res["sc_new"], res["t"]
+        if res["accepted"]:
+            if tr.get("fitted") and self._p is not None:
+                self._prev_model = {"params": mc.params_to_json(self._p),
+                                    "plant": fitpipe_mod.plant_to_json(self._plant), "fit": self.last_fit}
+            self._p, self._plant = res["p_new"], res["plant"]
+            self._est = None                      # rebuilt on the new model in the next cycle
+            self.last_fit = {"time": stamp, "epoch": t0, "reason": res.get("reason"), "score": sc_new,
+                             "train": res["sc_train"], "plant_info": pinfo}
+            tr["mismatch"] = 0
+            tr["fitted"] = True
+            tr["fit_val"] = sc_new
+            try:
+                ph = tr.setdefault("param_history", [])
+                ph.append(net_mod.param_summary(mc, self._p, self._plant, sc_new, t0))
+                del ph[:-60]
+            except Exception:
+                pass
+        else:
+            tr["mismatch"] = int(tr.get("mismatch") or 0) + 1
+            self._plant = fitpipe_mod.kept_on_reject(self._plant, res["plant"], res["th"], mc.NC,
+                                                     mc.THERMOSTAT_OFFSET)
+        gate = tr.get("master_gate") or {}
+        tr.setdefault("learn_hist", []).append({
+            "t": t0, "x50": gate.get("x50"), "x90": gate.get("x90"),
+            "th": [round(float(v), 2) if v is not None else None for v in (self._plant.get("th_offset") or [])],
+            "g": [round(float(v), 4) for v in (self._p.get("g") if self._p is not None else [])]})
+        del tr["learn_hist"][:-60]
+        r3 = lambda v: round(v, 3) if v is not None and np.isfinite(v) else None
+        tr["fit_last"] = {"time": stamp, "epoch": t0, "reason": res.get("reason"), "accepted": res["accepted"],
+                          "val_new": r3(res["new"]), "val_old": r3(res["old"]),
+                          "cl_new": r3(res["cl_new"]), "cl_old": r3(res["cl_old"]), "plant_info": pinfo}
+        if pinfo.get("usable", 31) <= 30 and "skipped" not in pinfo:
+            self.event("Warmtepompfit overgeslagen, te weinig bruikbare kwartieren: " +
+                       ", ".join(f"{k} {v}" for k, v in pinfo.items()
+                                 if k in ("steps", "heat_on", "no_tapwater", "outlet_known", "supply_sp_known", "usable")))
