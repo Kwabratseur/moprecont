@@ -23,6 +23,9 @@ pip install moprecont
 | `moprecont.cooling`, `moprecont.fan`, `moprecont.blinds`, `moprecont.dhw`, `moprecont.ev` | Cooling above the dew point, ventilation, blinds, hot water, EV |
 | `moprecont.trust`, `moprecont.learn`, `moprecont.appliances` | Trust bookkeeping, learning cycles, appliance-to-room learning |
 | `moprecont.health`, `moprecont.cycles`, `moprecont.ring`, `moprecont.forecast`, `moprecont.house` | Health checks, compressor cycles, past ring buffer, forecast parsing, house description |
+| `moprecont.engine` | **`EngineCore`**: the whole cycle (read states → estimate → plan → decide fan/blinds/cooling/DHW/EV), outlook, fit bookkeeping, trust, presence, learning. A host subclasses it and supplies the I/O (see below) |
+| `moprecont.series`, `moprecont.week` | History rows → grid series; the 8-day measured dataset |
+| `moprecont.companions`, `moprecont.const` | HAEO/HAFO links and suggestions; shared constants (control entity ids, data-format version) |
 
 ## Minimal example
 
@@ -41,6 +44,29 @@ out = plan.run_shadow_plan(house, 2.9, 1.0, zone_temps=[20.5, 19.8], zone_setpoi
 terms = out["plan"]["terms"]
 print(f"{terms['kwh']:.1f} kWh, EUR {terms['energie']:.2f} planned")
 ```
+
+## Running the engine yourself
+
+`EngineCore` does no I/O. A host gives it the configuration and a states snapshot and calls
+`run_cycle()`; HeatMind's Home Assistant integration is that host, and `tests/test_house_cende.py`
+runs a full cycle on a real seven-room house without Home Assistant:
+
+```python
+from moprecont.engine import EngineCore
+from moprecont.house import StatesView
+
+class MyHost(EngineCore):
+    def __init__(self, cfg, states):
+        super().__init__(cfg, location=(52.2, 6.9))
+        self.set_states(states)              # {entity_id: object with .state and .attributes}
+    def _live_states(self):
+        return None
+
+summary = MyHost(cfg, states).run_cycle()   # plan, setpoints per room, health, extras
+```
+
+Hooks a host may override: `_effective_cfg()` (live configuration), `_live_states()` (states when no
+snapshot was set), `event()` (event log). Storage, history fetching and service calls stay in the host.
 
 ## Releasing
 

@@ -1,0 +1,165 @@
+"""A full engine cycle on a real house: the layout and entities of 'Cende' (the HeatMind
+developer's home, names anonymised), so CI exercises the same shape of house that runs live.
+
+Seven rooms on three floors (five with a thermostat, two predicted only), an air-to-water heat
+pump with power/thermal/outlet/compressor and a writable supply setpoint, a master thermostat,
+dynamic prices with a forecast, an hourly weather forecast, Solcast, a ventilation unit and
+internal-gain sensors. Checks what a regression in the engine would break first: every room is
+read, planned and logged, setpoints stay sane, health has no critical problems.
+"""
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+
+import numpy as np  # noqa: E402
+
+from moprecont.engine import EngineCore  # noqa: E402
+from moprecont.house import StatesView, effective_config  # noqa: E402
+
+
+class S:
+    def __init__(self, entity_id, state, **attrs):
+        self.entity_id, self.state, self.attributes = entity_id, state, attrs
+
+
+class Entry:
+    entry_id = "CENDE"
+
+    def __init__(self, data):
+        self.data, self.options = data, {}
+
+
+ROOMS = [
+    # name, floor, thermostat or sensor, envelope W/K, emitter W/K, neighbours
+    ("Living room", 0, "climate.livingroom", 14.8, 80, ["kitchen"]),
+    ("kitchen", 0, "climate.kitchen", 11.6, 60, ["Living room"]),
+    ("kids room", 1, "climate.kids_room", 9.0, 40, ["bedroom"]),
+    ("study", 1, "climate.study", 9.0, 40, ["bedroom", "bathroom"]),
+    ("bedroom", 1, "climate.bedroom", 10.0, 45, ["kids room", "study"]),
+    ("bathroom", 1, "sensor.bathroom_temperature", None, None, ["study"]),
+    ("office", 2, "sensor.office_temperature", None, None, []),
+]
+DATA = {
+    "rooms": [{"name": n, "floor": f, "controlled": e.startswith("climate."),
+               **({"climate": e, "envelope": env, "emitter": em} if e.startswith("climate.") else {"sensor": e}),
+               "neighbours": nb} for n, f, e, env, em, nb in ROOMS],
+    "house": {"floor_envelope": 2.9, "calibration": 1.0},
+    "t_out": "sensor.garden_temperature",
+    "t_out_fallback": "sensor.heat_pump_ambient_temperature",
+    "weather_forecast": "weather.forecast_home",
+    "price": "sensor.price_with_forecast",
+    "hp_power": "sensor.heat_pump_power",
+    "hp_capacity_kw": "sensor.heat_pump_capacity",
+    "hp_outlet": "sensor.heat_pump_outlet_temperature",
+    "hp_compressor": "sensor.heat_pump_compressor_frequency",
+    "supply_setpoint": "number.heat_pump_supply_setpoint",
+    "supply_baseline": "sensor.boiler_setpoint",
+    "dhw_tank": "sensor.heat_pump_tank_temperature",
+    "dhw": "binary_sensor.heat_pump_producing_hot_water",
+    "master": "climate.master",
+    "ventilation": "sensor.ventilation_rate",
+    "solcast_now": "sensor.solcast_power_now",
+    "internal_gains": ["sensor.internal_heat_input", "sensor.server_power"],
+    "presence": ["person.resident_1", "person.resident_2"],
+}
+
+
+def _states(now):
+    hours = [time.strftime("%Y-%m-%dT%H:00:00+00:00", time.gmtime(now + 3600 * h)) for h in range(48)]
+    t = {
+        "climate.livingroom": S("climate.livingroom", "heat", current_temperature=21.2, temperature=21.0, hvac_action="heating"),
+        "climate.kitchen": S("climate.kitchen", "heat", current_temperature=20.0, temperature=21.0, hvac_action="heating"),
+        "climate.kids_room": S("climate.kids_room", "heat", current_temperature=19.9, temperature=21.0, hvac_action="heating"),
+        "climate.study": S("climate.study", "heat", current_temperature=20.3, temperature=20.8, hvac_action="idle"),
+        "climate.bedroom": S("climate.bedroom", "heat", current_temperature=20.2, temperature=21.0, hvac_action="heating"),
+        "climate.master": S("climate.master", "heat", current_temperature=20.6, temperature=21.0),
+        "sensor.bathroom_temperature": S("sensor.bathroom_temperature", "20.2"),
+        "sensor.office_temperature": S("sensor.office_temperature", "19.9"),
+        "sensor.garden_temperature": S("sensor.garden_temperature", "5.6"),
+        "sensor.heat_pump_ambient_temperature": S("sensor.heat_pump_ambient_temperature", "5.0"),
+        "weather.forecast_home": S("weather.forecast_home", "cloudy", temperature=5.6,
+                                   forecast=[{"datetime": h, "temperature": 5.6 - 3 * np.sin(i / 7.6), "wind_speed": 12}
+                                             for i, h in enumerate(hours)]),
+        "sensor.price_with_forecast": S("sensor.price_with_forecast", "0.30",
+                                        forecast=[{"time": h, "value": 0.25 + 0.12 * (8 <= (i % 24) <= 20)}
+                                                  for i, h in enumerate(hours)]),
+        "sensor.heat_pump_power": S("sensor.heat_pump_power", "1482"),
+        "sensor.heat_pump_capacity": S("sensor.heat_pump_capacity", "4.3"),
+        "sensor.heat_pump_outlet_temperature": S("sensor.heat_pump_outlet_temperature", "34.5"),
+        "sensor.heat_pump_compressor_frequency": S("sensor.heat_pump_compressor_frequency", "42"),
+        "number.heat_pump_supply_setpoint": S("number.heat_pump_supply_setpoint", "35", min=20, max=55),
+        "sensor.boiler_setpoint": S("sensor.boiler_setpoint", "36.5"),
+        "sensor.heat_pump_tank_temperature": S("sensor.heat_pump_tank_temperature", "50"),
+        "binary_sensor.heat_pump_producing_hot_water": S("binary_sensor.heat_pump_producing_hot_water", "off"),
+        "sensor.ventilation_rate": S("sensor.ventilation_rate", "120"),
+        "sensor.solcast_power_now": S("sensor.solcast_power_now", "0"),
+        "sensor.internal_heat_input": S("sensor.internal_heat_input", "420"),
+        "sensor.server_power": S("sensor.server_power", "95"),
+        "person.resident_1": S("person.resident_1", "home"),
+        "person.resident_2": S("person.resident_2", "home"),
+    }
+    return t
+
+
+class CendeEngine(EngineCore):
+    def __init__(self, now):
+        super().__init__(effective_config(Entry(DATA)), location=(52.2, 6.9))
+        self.table = _states(now)
+        self.set_states(self.table)
+
+    def _live_states(self):
+        return StatesView(self.table)
+
+
+NAMES = [r[0] for r in ROOMS]
+
+
+def test_cycle_reads_plans_and_logs_every_room():
+    now = time.time()
+    eng = CendeEngine(now)
+    out = eng.run_cycle()
+    assert "error" not in out, out.get("error")
+    temps, sps, names = eng._zone_readings()
+    assert names == NAMES and all(t is not None for t in temps), (names, temps)
+    assert temps[NAMES.index("bathroom")] == 20.2 and temps[NAMES.index("office")] == 19.9
+    # every controlled room gets a planned setpoint in a sane range
+    zp = out.get("zones") or {}
+    for n, f, e, *_ in ROOMS:
+        if e.startswith("climate."):
+            assert n in zp, (n, list(zp))
+            assert 15.0 <= float(zp[n]["sp_now"]) <= 25.0, (n, zp[n])
+    # the past ring logs a temperature for every room, uncontrolled ones included (HeatMind #49)
+    eng.append_ring(now=now)
+    ring = eng._act["past_ring"]
+    for n in NAMES:
+        assert ring.get(f"{n}|T"), n
+
+
+def test_health_has_no_critical_problems():
+    eng = CendeEngine(time.time())
+    out = eng.run_cycle()
+    ents = ((out.get("health") or {}).get("entities")) or []
+    bad = [e for e in ents if e.get("entity") and e.get("status") not in ("ok", "niet ingesteld")]
+    assert not bad, bad
+    checks = (out.get("health") or {}).get("checks") or []
+    assert not [c for c in checks if c.get("status") == "fail" and c.get("id") in ("stale_rooms", "entities")], checks
+
+
+def test_two_cycles_and_outlook_stay_consistent():
+    now = time.time()
+    eng = CendeEngine(now)
+    a = eng.run_cycle()
+    b = eng.run_cycle()
+    assert "error" not in b, b.get("error")
+    assert set((a.get("zones") or {})) == set((b.get("zones") or {}))
+    ol = eng.run_outlook(eng.cfg)
+    assert "error" not in ol or ol["error"] == "nog geen plan/model", ol.get("error")
+
+
+if __name__ == "__main__":
+    for name, fn in sorted(globals().items()):
+        if name.startswith("test_") and callable(fn):
+            fn()
+            print(f"  ok {name}")
