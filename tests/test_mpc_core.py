@@ -87,3 +87,45 @@ if __name__ == "__main__":
                 fails += 1
                 print(f"{name}: FAIL {err!r}")
     sys.exit(1 if fails else 0)
+
+
+def _synthetic(days=4, seed=1, w=None):
+    """Data simulated from the prior model with varying heat input (open loop, one long segment)."""
+    rng = np.random.default_rng(seed)
+    n = days * 96
+    t = np.arange(n)
+    T_o = 5 + 3 * np.sin(2 * np.pi * t / 96)
+    Qrad = np.zeros((n, mc.NC))
+    for z in range(mc.NC):
+        Qrad[:, z] = 800 + 600 * np.sign(np.sin(2 * np.pi * t / (8 + 4 * z)))     # rich excitation
+    d = {"T_o": T_o, "T_att": T_o.copy(), "S": np.clip(400 * np.sin(2 * np.pi * (t - 30) / 96), 0, None),
+         "I": np.full(n, 300.0), "Qv": np.full(n, 60.0), "Qrad": Qrad}
+    d["Tz"] = np.full((n, mc.NZ), 20.0)
+    sim = mc.segment_sim(SYS, P, d, np.array([0]), n - 1)[0]
+    d["Tz"][1:] = sim + rng.normal(0, 0.03, sim.shape)
+    if w is not None:
+        d["w"] = w
+    return d
+
+
+def test_fit_reports_learned_ratio_per_group():
+    d = _synthetic()
+    p, sc = mc.fit_building(d, iters=3)
+    unc = sc.get("unc")
+    assert unc and set(unc) == {s[0] for s in mc.PARAM_SPEC}
+    assert all(0.0 <= v <= 1.0 for v in unc.values())
+    assert unc["Cz"] < 0.9                      # air capacity is excited by the heat input
+
+
+def test_trust_weight_zero_ignores_corrupted_stretch():
+    d = _synthetic()
+    bad = d["Tz"].copy()
+    bad[150:220] += 3.0                         # a stretch where the inputs were wrong
+    w = np.ones(len(bad))
+    w[150:220] = 0.0
+    r_w = mc.residuals(mc.pack(P), dict(d, Tz=bad, w=w), np.array([100]), 96, mc.pack(P),
+                       mc.prior_sigma(), 0.0)
+    r_clean = mc.residuals(mc.pack(P), dict(d, w=w), np.array([100]), 96, mc.pack(P), mc.prior_sigma(), 0.0)
+    r_n = mc.residuals(mc.pack(P), dict(d, Tz=bad), np.array([100]), 96, mc.pack(P), mc.prior_sigma(), 0.0)
+    assert np.allclose(r_w, r_clean)            # the corrupted stretch has no influence at weight 0
+    assert not np.allclose(r_n, r_w)

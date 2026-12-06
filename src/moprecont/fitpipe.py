@@ -120,6 +120,8 @@ def run(mc, data, p_old, plant_old, caps, cfg, state, reason="nacht", now=None):
             for part in (train, val):
                 part["Qrad"] = mc.measured_emitter_heat(plant, part)
             p_new, sc_train = mc.fit_building(train, p_init=p_new, h_target=h_target, iters=10)
+        if sc_train.get("unc"):
+            pinfo["unc"] = sc_train["unc"]
         pinfo["h_model"] = round(mc.model_h(p_new), 1)
         pinfo["h_target"] = None if h_target is None else round(h_target, 1)
         if out["fan_fit"] is not None:
