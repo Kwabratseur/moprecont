@@ -216,3 +216,40 @@ def test_learning_leaves_held_zones_alone():
         lm.apply = orig
     assert "fixed" in captured, "learning was not applied in the cycle"
     assert bool(captured["fixed"][1]) and not bool(captured["fixed"][0])
+
+
+def test_passive_bathroom_and_unmeasured_corridor():
+    """Bathroom radiator without control (passive) and a downstairs corridor with a radiator but no sensor."""
+    now = time.time()
+    rooms = [dict(r) for r in DATA["rooms"]]
+    for r in rooms:
+        if r["name"] == "bathroom":
+            r.update(emitter=30.0, passive=True)
+        if r["name"] == "office":
+            r["emitter"] = 40.0                     # a stored form default, not a passive radiator
+    rooms.append({"name": "corridor", "floor": 0, "controlled": False, "emitter": 25.0, "passive": True,
+                  "neighbours": ["Living room", "kitchen"]})
+    data = dict(DATA, rooms=rooms)
+
+    class E(CendeEngine):
+        def __init__(self, now):
+            EngineCore.__init__(self, effective_config(Entry(data)), location=(52.2, 6.9))
+            self.table = _states(now)
+            self.set_states(self.table)
+
+    eng = E(now)
+    from moprecont.plan import mc
+    out = eng.run_cycle()
+    assert "error" not in out, out.get("error")
+    zi = {z: i for i, z in enumerate(mc.ZONES)}
+    assert not mc.MEASURED[zi["corridor"]] and mc.MEASURED[zi["bathroom"]]
+    assert mc.PASSIVE[zi["bathroom"]] == 30.0 and mc.PASSIVE[zi["corridor"]] == 25.0
+    assert mc.PASSIVE[zi["office"]] == 0.0
+    out = eng.run_cycle()
+    temps, _sps, names = eng._zone_readings()
+    q = eng._kalman_inputs(temps, 4.0, None)
+    assert q is not None and np.isfinite(q).all() and len(q) == mc.NZ
+    assert np.isfinite(eng._est.T[zi["corridor"]])                      # corridor estimated
+    checks = (out.get("health") or {}).get("checks") or []
+    stale = [c for c in checks if c.get("id") == "stale_rooms" and c.get("status") != "ok"]
+    assert not any("corridor" in (c.get("detail") or "") for c in stale), stale   # no sensor: never "stale"

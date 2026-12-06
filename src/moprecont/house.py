@@ -89,8 +89,13 @@ def build_house(data):
             zones.append(zone)
         else:
             room["sensor"] = r.get("sensor")        # the engine's past ring reads rooms[*].sensor
+            if not r.get("sensor"):
+                room["measured"] = False            # no sensor: estimated from its neighbours
+            if not r.get("passive"):
+                room.pop("emitter", None)           # only an explicit passive radiator gives heat
             uncontrolled.append({"id": rid, "name": room["name"], "sensor": r.get("sensor"),
-                                 "floor": room["floor"]})
+                                 "floor": room["floor"], "measured": bool(r.get("sensor")),
+                                 "passive": bool(room.get("emitter"))})
         rooms.append(room)
     # mpc_core.configure requires controlled zones first — keep the wizard order within each group
     rooms = [r for r in rooms if r["controlled"]] + [r for r in rooms if not r["controlled"]]

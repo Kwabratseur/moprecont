@@ -52,14 +52,18 @@ DEFAULT_BUILDING = {
 
 def configure(building=None):
     """Set the network topology and priors. Room fields (all optional except id):
-    controlled (default True; False = no thermostat and no emitter, the room is only predicted),
+    controlled (default True; False = no thermostat, the room is only predicted),
+    emitter on an uncontrolled room = a passive radiator (W/K) that gives heat whenever the heating water
+    flows (no valve, no thermostat: plain CV circulation),
+    measured (default True; False = no temperature sensor: the Kalman filter estimates the room from its
+    neighbours, it is simulated and fitted like the others but never compared with a measurement),
     floor (0 = ground), envelope (W/K to outdoors, from U·A), solar / internal (shares of the gains),
     emitter (W/K radiator capacity), neighbours (ids of rooms that exchange heat with this one; one side is
     enough). Rooms on the top floor exchange heat with the attic/roof boundary (T_att).
 
     Controlled zones must come first: index 0..NC-1 are the zones with a setpoint, NC..NZ-1 the uncontrolled
     rooms. Setpoints, emitter heat and capacities (UA) have NC columns; temperatures and states have NZ."""
-    global ZONES, NZ, NC, CTRL, ATTIC, FLOOR, FLOOR_LEVELS, NF, TOP, NEIGH, NEIGH_V, H_AIR_PRIOR, H_FLOOR_PRIOR, INT_SHARE, SOL_PRIOR, NX, \
+    global PASSIVE, MEASURED, ZONES, NZ, NC, CTRL, ATTIC, FLOOR, FLOOR_LEVELS, NF, TOP, NEIGH, NEIGH_V, H_AIR_PRIOR, H_FLOOR_PRIOR, INT_SHARE, SOL_PRIOR, NX, \
         PARAM_SPEC
     b = dict(DEFAULT_BUILDING, **(building or {}))
     zs = list(b["zones"])
@@ -94,6 +98,11 @@ def configure(building=None):
     INT_SHARE, SOL_PRIOR = shares("internal"), shares("solar")
     NX = NZ + NF
     DEFAULT_PLANT["UA"] = [float(z.get("emitter", 50.0)) for z in zs[:NC]]
+    PASSIVE = np.array([0.0] * NC + [float(z.get("emitter") or 0.0) for z in zs[NC:]])
+    DEFAULT_PLANT["UA_p"] = [float(v) for v in PASSIVE[NC:]]
+    MEASURED = np.array([z.get("measured", True) is not False for z in zs])
+    if (~MEASURED[:NC]).any():
+        raise ValueError("a controlled zone needs a temperature (its thermostat)")
     PARAM_SPEC = [
         ("Cz", NZ, 1.2e6, "log", 0.8),
         ("Cm", NF, 2.5e7 * 2 / max(NF, 1), "log", 0.8),
@@ -336,6 +345,24 @@ def water_temp(plant, sup_sp, t_out):
     return c0 + c1 * np.asarray(sup_sp) + c2 * np.asarray(t_out)
 
 
+def passive_ua(plant):
+    """Passive radiator capacity per uncontrolled room (W/K), NZ-NC long (zeros = no radiator)."""
+    ua = plant.get("UA_p")
+    if ua is None or len(ua) != NZ - NC:
+        ua = PASSIVE[NC:]
+    return np.asarray(ua, float)
+
+
+def passive_heat(plant, tw, tz_unc, flowing):
+    """Heat of the passive radiators (W, shape (..., NZ-NC)): UA_p · max(T_w − T_room, 0) while water flows."""
+    ua = passive_ua(plant)
+    if not ua.any():
+        return np.zeros(np.shape(tz_unc))
+    tw = np.asarray(tw, float)
+    q = ua * np.maximum(tw[..., None] - np.asarray(tz_unc, float), 0.0)
+    return q * np.asarray(flowing, float)[..., None]
+
+
 def cop(plant, tw, t_out):
     """Heat pump COP as a fraction ``eta`` of the Carnot COP, with a fixed temperature lift.
 
@@ -398,7 +425,8 @@ def simulate(sys, p, plant, x0, d0, inp, sp, sup, tau_d=6 * 3600.0):
         tau_d: Fade-out time constant of the disturbance (s).
 
     Returns:
-        dict with T (N+1, NX) node temperatures (all rooms, then mass), Q (N, NC) emitter heat (W), P (N,) electric power (W)
+        dict with T (N+1, NX) node temperatures (all rooms, then mass), Q (N, NC) emitter heat (W),
+        Qp (N, NZ-NC) heat of the passive radiators in uncontrolled rooms (W), P (N,) electric power (W)
         and Tw (N,) water temperature (°C).
     """
     Ad, Bd = sys
@@ -432,6 +460,11 @@ def simulate(sys, p, plant, x0, d0, inp, sp, sup, tau_d=6 * 3600.0):
     # share of each step the heat pump is free for space heating: the boiler (tap water) has priority
     avail = np.ones(N) if inp.get("hp_avail") is None else np.clip(np.asarray(inp["hp_avail"], float)[:N], 0.0, 1.0)
     leak = float(plant.get("leak", 0.0))
+    upa = passive_ua(plant)                                # passive radiators of uncontrolled rooms
+    has_p = bool(upa.any())
+    Bp = Bq[:, NC:]
+    zp = np.zeros(NZ - NC)
+    Qp = np.zeros((N, NZ - NC))
     for k in range(N):
         xz = x[:NZ]
         free = Ad @ x + ext[k] + Bq @ (hv[k] * (T_o[k] - xz))
@@ -443,16 +476,19 @@ def simulate(sys, p, plant, x0, d0, inp, sp, sup, tau_d=6 * 3600.0):
             # heat (convector fan off, valve not tight): they still give off a part of their capacity
             qz = np.maximum(qz, leak * qmax)
             tot = qz.sum()
+        qp = upa * np.maximum(Tw[k] - xz[NC:], 0.0) if (has_p and tot > 1.0) else zp
         cap_k = qcap * avail[k]
-        if tot > cap_k:
-            qz *= cap_k / tot if tot > 0 else 0.0
-        x = free + Bc @ qz
+        if tot + qp.sum() > cap_k:
+            f = cap_k / (tot + qp.sum()) if tot + qp.sum() > 0 else 0.0
+            qz, qp = qz * f, qp * f
+        x = free + Bc @ qz + (Bp @ qp if has_p else 0.0)
         T[k + 1] = x
         Q[k] = qz
-    tot = Q.sum(axis=1)
+        Qp[k] = qp
+    tot = Q.sum(axis=1) + Qp.sum(axis=1)
     q_hp = tot + np.where(tot > 1, plant["q_loss"], 0.0)
     P = q_hp / cop(plant, Tw, T_o) + plant["standby"]
-    return {"T": T, "Q": Q, "P": P, "Tw": Tw}
+    return {"T": T, "Q": Q, "Qp": Qp, "P": P, "Tw": Tw}
 
 
 def co2_sim(C0, E, Qv, qinf=45.0, V=268.0, cout=420.0):
@@ -902,6 +938,21 @@ def calibrate_emitters(p, plant, data, L=4 * 24, factors=(0.5, 0.7, 1.0, 1.4, 2.
                     best, ua = c, trial
         factors = tuple(math.sqrt(f) for f in factors)        # finer second pass
     pl["UA"] = [round(float(v), 1) for v in ua]
+    # passive radiators of uncontrolled rooms: same closed-loop search (the measured rooms judge it;
+    # an unmeasured room's radiator is judged through its neighbours)
+    upa = passive_ua(plant).copy()
+    if upa.any():
+        base_err = closed_loop_score(p, pl, data, starts, L)
+        for j in np.flatnonzero(upa):
+            b0 = upa[j]
+            for f in (0.5, 0.7, 1.4, 2.0):
+                trial = upa.copy()
+                trial[j] = float(np.clip(b0 * f, 5.0, 600.0))
+                pl["UA_p"] = [float(v) for v in trial]
+                e = closed_loop_score(p, pl, data, starts, L)
+                if e < base_err - 1e-4:
+                    base_err, upa = e, trial
+        pl["UA_p"] = [round(float(v), 1) for v in upa]
     # passive emission of emitters in zones that do not call for heat while the heat pump runs (fan convectors,
     # leaky valves): the share of the capacity that still comes out, chosen by the same closed-loop error
     leak0 = float(plant.get("leak", 0.0))
@@ -918,7 +969,7 @@ def calibrate_emitters(p, plant, data, L=4 * 24, factors=(0.5, 0.7, 1.0, 1.4, 2.
     if log:
         log(f"emitters: {pl['UA']}, leak {best_leak:.2f} (closed-loop RMSE {before:.2f} -> {after:.2f} K)")
     return pl, {"emitter_cl_before": round(before, 3), "emitter_cl_after": round(after, 3), "UA": pl["UA"],
-                "leak": best_leak}
+                "leak": best_leak, **({"UA_p": pl["UA_p"]} if pl.get("UA_p") and any(pl["UA_p"]) else {})}
 
 
 def thermostat_offsets(data, min_steps=40):
@@ -982,6 +1033,16 @@ def measured_emitter_heat(plant, data):
     # heat delivered while no valve reports "heating" (buffer discharging, valve state lagging, or no valve
     # information at all) still ends up in the house: split it by emitter capacity instead of dropping it
     ua = np.asarray(plant["UA"], float)
+    upa = passive_ua(plant)
+    if upa.any():
+        # passive radiators (no valve) take their share whenever the heating water flows
+        tz_u = np.asarray(data["Tz"][:, NC:NZ], float)
+        fill = np.nanmean(np.asarray(data["Tz"][:, :NC], float), axis=1)
+        tz_u = np.where(np.isfinite(tz_u), tz_u, fill[:, None])
+        wp = np.nan_to_num(upa * np.maximum(Tw[:, None] - tz_u, 0))
+        w = np.concatenate([w, wp], axis=1)
+        ua = np.concatenate([ua, upa])
+        tot = w.sum(axis=1)
     frac = np.where(tot[:, None] > 0, np.divide(w, np.where(tot > 0, tot, 1.0)[:, None]), ua / ua.sum())
     return frac * usable[:, None]
 
@@ -1003,7 +1064,9 @@ class Estimator:
         self.set_model(p)
         self.x = None
         self.P = None
-        self.Qn = np.diag([q_temp ** 2] * NZ + [q_mass ** 2] * NF + [q_dist ** 2] * NZ)
+        # an unmeasured room's disturbance is not observable: no random walk for it (stays 0)
+        self.Qn = np.diag([q_temp ** 2] * NZ + [q_mass ** 2] * NF
+                          + [q_dist ** 2 if MEASURED[z] else 0.0 for z in range(NZ)])
         self.R = np.eye(NZ) * r_meas ** 2
 
     def set_model(self, p):
@@ -1031,7 +1094,8 @@ class Estimator:
             Tz = start_state(Tz[None, :], 0, 0)[:NZ]
         Tm = Tm if Tm is not None else [Tz[FLOOR == f].mean() - 0.3 for f in range(NF)]
         self.x = np.concatenate([Tz, Tm, np.zeros(NZ)])
-        self.P = np.diag([0.1] * NZ + [1.0] * NF + [300.0 ** 2] * NZ)
+        self.P = np.diag([0.1 if MEASURED[z] else 1.0 for z in range(NZ)] + [1.0] * NF
+                         + [300.0 ** 2 if MEASURED[z] else 0.0 for z in range(NZ)])
 
     def step(self, u_To, u_Tatt, q_known, y):
         """Predict with known inputs, then update with measurement y (NaN entries skipped). Returns innovation."""
@@ -1364,6 +1428,7 @@ def optimise(sys, p, plant, x0, d0, inp, sp_base, sup_base, ctx, *,
             r = simulate(sys, p, plant, prev["T"][k0], np.asarray(d0) * math.exp(-k0 * DT / tau_d), ik,
                          a["sp"][k0:], a["sup"][k0:], tau_d)
             res = {"T": np.vstack([prev["T"][:k0], r["T"]]), "Q": np.vstack([prev["Q"][:k0], r["Q"]]),
+                   "Qp": np.vstack([prev["Qp"][:k0], r["Qp"]]),
                    "P": np.concatenate([prev["P"][:k0], r["P"]]), "Tw": np.concatenate([prev["Tw"][:k0], r["Tw"]])}
         else:
             res = simulate(sys, p, plant, x0, d0, ik, a["sp"], a["sup"], tau_d)

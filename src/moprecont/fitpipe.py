@@ -213,6 +213,9 @@ def plant_from_json(d, default, nc):
     ua = d.get("UA")
     if ua is not None and len(ua) != nc:
         return None
+    up = d.get("UA_p")
+    if up is not None and len(up) != len(default.get("UA_p") or []):
+        d = {k: v for k, v in d.items() if k != "UA_p"}           # rooms changed: back to the priors
     th = d.get("th_offset")
     if th is not None and len(th) != nc:
         d = {k: v for k, v in d.items() if k != "th_offset"}
