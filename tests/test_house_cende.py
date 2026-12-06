@@ -195,3 +195,24 @@ if __name__ == "__main__":
         if name.startswith("test_") and callable(fn):
             fn()
             print(f"  ok {name}")
+
+
+def test_learning_leaves_held_zones_alone():
+    """A zone the trust safety net put back on normal is not varied (or probed) by the learning mode."""
+    eng = CendeEngine(time.time())
+    eng.run_cycle()
+    zid = eng.house["zones"][1]["id"]
+    eng._track["holds"] = {zid: {"until": time.time() + 3600, "reason": "test"}}
+    captured = {}
+    import moprecont.learn as lm
+    orig = lm.apply
+    def spy(*a, **kw):
+        captured["fixed"] = list(a[5])
+        return orig(*a, **kw)
+    lm.apply = spy
+    try:
+        eng.run_cycle()
+    finally:
+        lm.apply = orig
+    assert "fixed" in captured, "learning was not applied in the cycle"
+    assert bool(captured["fixed"][1]) and not bool(captured["fixed"][0])
