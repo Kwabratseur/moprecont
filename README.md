@@ -21,6 +21,7 @@ pip install moprecont
 | `moprecont.price` | Ridge price model (wind, sun, hour, weekday) beyond the day-ahead prices |
 | `moprecont.heatflows`, `moprecont.network` | Heat balance per room, RC network for display |
 | `moprecont.cooling`, `moprecont.fan`, `moprecont.blinds`, `moprecont.dhw`, `moprecont.ev` | Cooling above the dew point, ventilation, blinds, hot water, EV |
+| `moprecont.water` | Whole-house water meter: draws, hot-water share from the tank drop, continuous and night-leak detection, measured DHW COP |
 | `moprecont.trust`, `moprecont.learn`, `moprecont.appliances` | Trust bookkeeping, learning cycles, appliance-to-room learning |
 | `moprecont.health`, `moprecont.cycles`, `moprecont.ring`, `moprecont.forecast`, `moprecont.house` | Health checks, compressor cycles, past ring buffer, forecast parsing, house description |
 | `moprecont.engine` | **`EngineCore`**: the whole cycle (read states → estimate → plan → decide fan/blinds/cooling/DHW/EV), outlook, fit bookkeeping, trust, presence, learning. A host subclasses it and supplies the I/O (see below) |

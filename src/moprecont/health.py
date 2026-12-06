@@ -322,6 +322,7 @@ def extra_checks(cfg, get_state, track=None, week=None, ring=None, summary=None,
     track = track or {}
     summary = summary or {}
     names = [z.get("name") for z in zones] + [u.get("name") for u in uncontrolled]
+    water_check(out, (act or {}).get("water_last"))
     # history coverage of the last week (AppDaemon 'availability')
     if week and "grid" in week:
         cov = {}
@@ -647,3 +648,24 @@ def price_timing(ring, now, hours=(24, 48)):
          "prijsgewicht (profiel 'Eigen') of meer voorverwarmen in goedkope uren helpt; een kort "
          "verschil tussen dure en goedkope uren laat weinig te winnen.")
     return out[0]
+
+
+def water_check(out, w):
+    """Water meter: leak (fail), meter unavailable (warn), else the 24 h figures (ok)."""
+    if not w or not w.get("configured"):
+        return
+    if not w.get("available"):
+        _chk(out, "water", "warn", "Watermeter niet beschikbaar",
+             "", "Controleer de watermeter-entiteit; lekdetectie en de COP-splitsing staan stil.")
+        return
+    lk = (w.get("leak") or {}).get("kind")
+    if lk:
+        _chk(out, "water", "fail", "Mogelijk waterlek", (w.get("leak") or {}).get("detail", ""),
+             "Controleer kranen, toiletspoeling en leidingen; sluit de hoofdkraan als je het niet vindt.")
+        return
+    parts = [f"{w.get('litres_24h', 0):.0f} L in 24 u, {w.get('draws_24h', 0)} tappingen"]
+    if w.get("hot_share") is not None:
+        parts.append(f"{100 * w['hot_share']:.0f} % warm water")
+    if w.get("cop_dhw") is not None:
+        parts.append(f"COP warm water {w['cop_dhw']:.1f}")
+    _chk(out, "water", "ok", "Watermeter: geen lek", ", ".join(parts))
