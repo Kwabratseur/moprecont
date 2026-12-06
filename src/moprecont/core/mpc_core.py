@@ -625,6 +625,8 @@ def residuals(theta, data, starts, L, theta0, sig, w_prior, h_target=None, w_h=0
     pred = segment_sim(sysd, p, data, starts, L)
     meas = data["Tz"][starts[:, None] + 1 + np.arange(L)[None, :]]
     r = pred - meas
+    if data.get("w") is not None:                       # per-step trust (fitdata.trust_weights)
+        r = r * np.asarray(data["w"], float)[starts[:, None] + 1 + np.arange(L)[None, :]][:, :, None]
     r = np.where(np.isnan(r), 0.0, r).ravel()
     extra = [w_prior * (theta - theta0) / sig]
     if h_target:

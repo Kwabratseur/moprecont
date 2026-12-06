@@ -96,6 +96,29 @@ def probe_zones(fit_last, fixed, nc, target=PROBE_TARGET):
     return {z for z in range(nc) if not fixed[z] and (z >= len(n) or (n[z] or 0) < target)}
 
 
+def price_factor(price, lo=0.2, hi=1.6):
+    """Amplitude factor per step from the price: cheap hours learn more, expensive hours less.
+
+    The rank of each step's price within the horizon maps linearly from ``hi`` (cheapest) to ``lo``
+    (dearest); a negative price always gets ``hi``. A flat or missing price gives 1 everywhere.
+    """
+    pr = np.asarray(price, float).ravel()
+    if pr.size == 0 or not np.isfinite(pr).any():
+        return np.ones(max(pr.size, 1))
+    pr = np.where(np.isfinite(pr), pr, np.nanmedian(pr))
+    if np.ptp(pr) < 1e-6:
+        return np.ones(pr.size)
+    rank = np.argsort(np.argsort(pr)) / max(pr.size - 1, 1)
+    f = hi - (hi - lo) * rank
+    return np.where(pr < 0, hi, f)
+
+
+def night(grid):
+    """Quiet night hours (local 1-6): probes and the master sweep run only then in auto mode."""
+    h = _local_hours(grid)
+    return (h >= 1) & (h < 6)
+
+
 # ------------------------------------------------------------------ excitation
 def _local_hours(grid):
     return np.array([_time.localtime(float(t)).tm_hour for t in grid])
@@ -103,13 +126,15 @@ def _local_hours(grid):
 
 def excitation(grid, sp_plan, sup_plan, ctx, fixed, *, nc, th_offset, default_offset, scale=1.0,
                T_pred=None, session=None, use_sup=True, supply_control=True, sup_limits=(28.0, 50.0),
-               probe=()):
+               probe=(), held=None, step_scale=None):
     """Deliberate variations on top of the plan for the whole horizon (AppDaemon excitation()).
 
     Supply -4/0/+4 K per 2 h block; zone setpoints -0.4/0/+0.4 K with a 2, 3 or 4 h rhythm per zone,
     kept inside the comfort band. Amplitudes are scaled per zone and step by the predicted room to the
     band (0.25 K kept free). In auto mode (no session) blocks count from the epoch and the pattern
-    shifts per calendar day. Thermostat probes only run in a session, in the night hours 1-6.
+    shifts per calendar day. Thermostat probes run in the night hours 1-6 (session and auto) for the
+    zones in ``probe``; ``held`` stores the probe setpoints (default: the session dict).
+    ``step_scale`` (N,) multiplies the amplitude per step (price-aware auto-learning).
 
     Returns:
         (setpoints (N, NC), supply (N,)).
@@ -129,7 +154,9 @@ def excitation(grid, sp_plan, sup_plan, ctx, fixed, *, nc, th_offset, default_of
     if quiet is None:
         h = _local_hours(grid)
         quiet = (h >= 1) & (h < 6)
-    held = L.setdefault("probe", {}) if L else {}
+    if held is None:
+        held = L.setdefault("probe", {}) if L else {}
+    fac = np.ones(len(grid)) if step_scale is None else np.asarray(step_scale, float)
     offs = list(th_offset or [default_offset] * nc)
     offs += [default_offset] * (nc - len(offs))
     free = np.asarray(fixed, bool)[:nc]
@@ -148,7 +175,7 @@ def excitation(grid, sp_plan, sup_plan, ctx, fixed, *, nc, th_offset, default_of
             down_amp = up_amp = np.ones(nc)
             m_down = m_up = 1.0
         if supply_control and use_sup:
-            ds = scale * level(seed, 99, b, (-4.0, 0.0, 4.0))
+            ds = scale * fac[k] * level(seed, 99, b, (-4.0, 0.0, 4.0))
             if not up_ok:
                 ds = min(ds, 0.0)
             ds *= m_down if ds < 0 else m_up
@@ -157,7 +184,7 @@ def excitation(grid, sp_plan, sup_plan, ctx, fixed, *, nc, th_offset, default_of
             if free[z]:
                 continue
             period = (2 + z % 3) * 3600
-            d = scale * level(seed, z, int((t - t_start) // period), (-0.4, 0.0, 0.4))
+            d = scale * fac[k] * level(seed, z, int((t - t_start) // period), (-0.4, 0.0, 0.4))
             if not up_ok:
                 d = min(d, 0.0)
             d *= float(down_amp[z] if d < 0 else up_amp[z])
@@ -165,7 +192,7 @@ def excitation(grid, sp_plan, sup_plan, ctx, fixed, *, nc, th_offset, default_of
             if cap is not None:
                 hi_z = min(hi_z, cap[k, z] + 0.4)
             sp[k, z] = float(np.clip(sp_plan[k, z] + d, lower[k, z] + default_offset, max(hi_z, sp_plan[k, z])))
-            if L and z in probe and bool(quiet[k]) and T_pred is not None:
+            if z in probe and bool(quiet[k]) and T_pred is not None:
                 pb = f"{z}:{int(t // PROBE_BLOCK)}"
                 if pb not in held:
                     bias = level(seed, 50 + z, int(t // PROBE_BLOCK), (0.0, 0.2, -0.1))
@@ -210,7 +237,11 @@ def apply(mc, opt, ctx, grid, inp, fixed, price, *, sysd, p, plant, x0, d0, trac
         return opt, {"state": "pauze", "text": f"Autoleermodus gepauzeerd: dagbudget € {budget:.2f} bereikt "
                                               f"(€ {float(acc.get('cost_eur', 0.0)):.2f} geleerd vandaag)"}, None
     nc = mc.NC
-    probe = probe_zones(track.get("fit_last"), fixed, nc) if L else set()
+    probe = probe_zones(track.get("fit_last"), fixed, nc)          # session and auto (night only)
+    held = L.setdefault("probe", {}) if L else acc.setdefault("probe", {})
+    N = len(grid)
+    pr = np.resize(np.asarray(price, float).ravel(), N) if np.size(price) else np.zeros(N)
+    step_scale = None if L else price_factor(pr)
     base_kh = float(opt["terms"].get("kh_onder", 0.0))
     base_warm = float(opt["terms"].get("kh_warm", 0.0))
     found = None
@@ -218,7 +249,8 @@ def apply(mc, opt, ctx, grid, inp, fixed, price, *, sysd, p, plant, x0, d0, trac
         sp, sup = excitation(grid, opt["sp"], opt["sup"], ctx, fixed, nc=nc, th_offset=plant.get("th_offset"),
                              default_offset=mc.THERMOSTAT_OFFSET, scale=amp * frac,
                              T_pred=np.asarray(opt["res"]["T"])[:-1], session=L, use_sup=use_sup,
-                             supply_control=supply_control, sup_limits=sup_limits, probe=probe)
+                             supply_control=supply_control, sup_limits=sup_limits, probe=probe,
+                             held=held, step_scale=step_scale)
         res, terms = mc.evaluate_plan(sysd, p, plant, x0, d0, inp, sp, sup, ctx)
         if terms["kh_onder"] <= base_kh + 0.5 and terms.get("kh_warm", 0.0) <= base_warm + 0.25:
             found = (sp, sup, res, terms, frac, use_sup)
@@ -237,8 +269,11 @@ def apply(mc, opt, ctx, grid, inp, fixed, price, *, sysd, p, plant, x0, d0, trac
     acc["kwh"] = round(float(acc.get("kwh", 0.0)) + dP * DT / 3.6e6, 3)
     acc["steps"] = int(acc.get("steps", 0)) + 1
     master_off = None
-    if L and has_master and (master_gate or {}).get("x90") is None:
-        master_off = level(L["seed"], 77, int((now - L["start"]) // BLOCK), MASTER_LEVELS)
+    if has_master and (master_gate or {}).get("x90") is None:
+        if L:
+            master_off = level(L["seed"], 77, int((now - L["start"]) // BLOCK), MASTER_LEVELS)
+        elif bool(night(np.array([now]))[0]):                     # auto: the sweep only at night
+            master_off = level(100003 + int(now // 86400), 77, int(now // BLOCK), MASTER_LEVELS)
     new = dict(opt, sp=sp, sup=sup, res=res, terms=terms)
     reason = "setpoint + aanvoer" if use_sup and supply_control else "alleen setpoints (aanvoer vast)"
     var = (f"aanvoer {sup[0] - opt['sup'][0]:+.0f} K, " if supply_control else "") + \
@@ -250,8 +285,12 @@ def apply(mc, opt, ctx, grid, inp, fixed, price, *, sysd, p, plant, x0, d0, trac
                 + (f"; thermostaatproef in zone {', '.join(str(z) for z in sorted(probe))}" if probe else ""))
         info = {"state": "actief", "scale": amp * frac, "text": text, "probe": sorted(probe)}
     else:
-        info = {"state": "auto", "scale": amp * frac,
-                "text": f"Autoleermodus ({reason}): {var}; vandaag € {float(acc['cost_eur']):.2f} van € {budget:.2f}"}
+        pf = float(step_scale[0]) if step_scale is not None else 1.0
+        night_probe = sorted(probe) if bool(night(np.array([now]))[0]) else []
+        info = {"state": "auto", "scale": amp * frac * pf, "price_factor": round(pf, 2), "probe": night_probe,
+                "text": f"Autoleermodus ({reason}, prijsfactor {pf:.1f}): {var}; vandaag € {float(acc['cost_eur']):.2f} van € {budget:.2f}"
+                        + (f", master thermostat-offset {master_off:.1f} K" if master_off else "")
+                        + (f"; thermostaatproef in zone {', '.join(str(z) for z in night_probe)}" if night_probe else "")}
     return new, info, master_off
 
 

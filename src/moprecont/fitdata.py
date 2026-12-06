@@ -109,6 +109,27 @@ def internal_check(series, cap):
             "max": round(float(a.max())), "over": round(float(np.mean(a > cap)), 3), "cap": round(float(cap))}
 
 
+SUSPECT_W = 0.3      # weight of a step whose inputs are known to be wrong (clipped internal gains)
+SUSPECT_TAIL = 8     # steps after it that still carry the error (2 h: the rooms react slowly)
+
+
+def trust_weights(I_raw, cap, n):
+    """Per-step weight (0..1) of the fit residuals: down-weight the steps where the internal-gains
+    sensor was above its cap (the true input is unknown, typically the heat pump or EV charger in the
+    sensor) and the 2 h after. Keeps the segments (no data lost) but stops them pulling the model.
+    """
+    w = np.ones(n)
+    if I_raw is None:
+        return w
+    a = np.asarray(I_raw, float)
+    if len(a) != n:
+        return w
+    bad = np.isfinite(a) & (a > cap)
+    for k in np.flatnonzero(bad):
+        w[k:k + SUSPECT_TAIL + 1] = np.minimum(w[k:k + SUSPECT_TAIL + 1], SUSPECT_W)
+    return w
+
+
 def interp(a, maxgap=8):
     """Linear interpolation over gaps of at most ``maxgap`` steps; longer gaps stay NaN."""
     a = np.array(a, float)
@@ -254,6 +275,7 @@ def build(week, cfg, house, mc, plant):
     d["S"] = np.nan_to_num(interp(d["S"]), nan=0.0)
     med_I = float(np.nanmedian(d["I"])) if np.isfinite(d["I"]).any() else 400.0
     d["I"] = np.where(np.isnan(d["I"]), med_I, d["I"])
+    d["w"] = trust_weights(I_raw, cap, n)
     med_v = float(np.nanmedian(d["Qv"])) if np.isfinite(d["Qv"]).any() else 60.0
     d["Qv"] = np.where(np.isnan(d["Qv"]), med_v, d["Qv"])
     if not house.get("attic_sensors"):
@@ -275,6 +297,8 @@ def build(week, cfg, house, mc, plant):
             pass
     d["avail"] = av
     d["internal"] = internal_check(I_raw, cap)
+    if d["internal"] is not None and d.get("w") is not None:
+        d["internal"]["down_weighted"] = round(float(np.mean(d["w"] < 1)), 3)
     d["heat_source"] = src
     d["caps"] = data_caps(cfg, week)
     return d
