@@ -976,8 +976,9 @@ class EngineCore:
             fixed = np.zeros(mc.NC, bool)
             skip = set(getattr(self, "_no_reading", []) or []) | set(getattr(self, "_no_pref", []) or [])
             ovr = self._act.get("overrides") or {}
+            held = self._track.get("holds") or {}         # zones the safety net put back on normal
             for i, z in enumerate(self.house.get("zones", [])[:mc.NC]):
-                fixed[i] = z["name"] in skip or z.get("id") in ovr
+                fixed[i] = z["name"] in skip or z.get("id") in ovr or z.get("id") in held
             price_s = (inp or {}).get("price")
             price_s = np.asarray(price_s, float) if price_s is not None else np.full(len(grid), float(price))
             new, info, moff = learn_mod.apply(
