@@ -323,6 +323,7 @@ def extra_checks(cfg, get_state, track=None, week=None, ring=None, summary=None,
     summary = summary or {}
     names = [z.get("name") for z in zones] + [u.get("name") for u in uncontrolled]
     water_check(out, (act or {}).get("water_last"))
+    kalman_check(out, (act or {}).get("kalman_in"), now)
     # history coverage of the last week (AppDaemon 'availability')
     if week and "grid" in week:
         cov = {}
@@ -670,3 +671,19 @@ def water_check(out, w):
     if w.get("cop_dhw") is not None:
         parts.append(f"COP warm water {w['cop_dhw']:.1f}")
     _chk(out, "water", "ok", "Watermeter: geen lek", ", ".join(parts))
+
+
+def kalman_check(out, k, now):
+    """The Kalman filter must get the known heat inputs every cycle (radiators, sun, internal, ventilation).
+    Without them the per-room disturbance absorbs that heat and the plan counts it twice."""
+    if not k:
+        return
+    if not k.get("ok"):
+        _chk(out, "kalman_inputs", "fail", "Kalmanfilter krijgt geen warmte-invoer",
+             k.get("error", ""), "Meld dit met het diagnostiekbestand: de voorspelling is zo minder goed.")
+    elif now - float(k.get("t") or 0) > 3600:
+        _chk(out, "kalman_inputs", "warn", "Kalmanfilter-invoer al een uur niet bijgewerkt", "", "")
+    else:
+        _chk(out, "kalman_inputs", "ok", "Kalmanfilter krijgt de bekende warmte",
+             f"radiatoren {k.get('radiators', 0):.0f} W, passief {k.get('passive', 0):.0f} W, "
+             f"zon/intern {k.get('known', 0):.0f} W, ventilatie {k.get('vent', 0):.0f} W")

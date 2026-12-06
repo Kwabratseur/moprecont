@@ -392,9 +392,16 @@ class EngineCore:
             first = lambda k, d=0.0: float(np.asarray(inp[k])[0]) if inp is not None and inp.get(k) is not None \
                 and len(inp[k]) else d
             known, hv = mc.zone_heat_inputs(self._p, first("S"), first("I"), first("Qv", 60.0), Tm)
-            return q + np.asarray(known, float).ravel()[:mc.NZ] + np.asarray(hv, float).ravel()[:mc.NZ] * (float(t_out) - Tm)
+            vent = np.asarray(hv, float).ravel()[:mc.NZ] * (float(t_out) - Tm)
+            known = np.asarray(known, float).ravel()[:mc.NZ]
+            self._act["kalman_in"] = {"t": int(time.time()), "ok": True,
+                                      "radiators": round(float(q[:mc.NC].sum()), 0),
+                                      "passive": round(float(q[mc.NC:].sum()), 0),
+                                      "known": round(float(known.sum()), 0), "vent": round(float(vent.sum()), 0)}
+            return q + known + vent
         except Exception as err:            # never let this break the cycle: fall back to no inputs
-            _LOGGER.debug("kalman inputs: %r", err)
+            _LOGGER.warning("Kalman inputs failed, filter runs without them this cycle: %r", err)
+            self._act["kalman_in"] = {"t": int(time.time()), "ok": False, "error": repr(err)[:200]}
             return None
     def _emitter_heat(self, get, temps, t_water):
         """Heat the radiators/floor loops give to the rooms now (W), or None without a water temperature.
