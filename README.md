@@ -12,7 +12,7 @@ pip install moprecont
 
 | Module | What it does |
 |---|---|
-| `moprecont.core.mpc_core` | Thermal RC network per room (rooms, floor masses, attic, outside), heat pump with COP and supply temperature, simulation, Kalman state estimation, the nightly fit (regularised Levenberg-Marquardt on 24 h free-run error) and the optimiser |
+| `moprecont.core.mpc_core` | Thermal RC network per room (rooms, floor masses, attic, outside; rooms without a sensor are estimated from their neighbours), heat pump with COP and supply temperature, passive radiators in uncontrolled rooms, simulation, Kalman state estimation, the nightly fit (regularised Levenberg-Marquardt on 24 h free-run error, per-step trust weights, posterior/prior spread per parameter group) and the optimiser |
 | `moprecont.core.mpc_trust` | Graded authority: how far the plan may deviate, from tracked prediction error |
 | `moprecont.core.mpc_learn` | Learning mode: deliberate setpoint/supply variations that make the fit identifiable |
 | `moprecont.plan` | One planning cycle (36 h, 15-min steps): context, optimiser, plan summary |
@@ -22,7 +22,8 @@ pip install moprecont
 | `moprecont.heatflows`, `moprecont.network` | Heat balance per room, RC network for display |
 | `moprecont.cooling`, `moprecont.fan`, `moprecont.blinds`, `moprecont.dhw`, `moprecont.ev` | Cooling above the dew point, ventilation, blinds, hot water, EV |
 | `moprecont.water` | Whole-house water meter: draws, hot-water share from the tank drop, continuous and night-leak detection, measured DHW COP |
-| `moprecont.trust`, `moprecont.learn`, `moprecont.appliances` | Trust bookkeeping, learning cycles, appliance-to-room learning |
+| `moprecont.learn` | Learning sessions and auto-learning: comfort-checked excitation, price-aware amplitude, channel weights from the fit's uncertainty, slow daily channel, night probes and master sweep, 7-day log, boost and learned status |
+| `moprecont.trust`, `moprecont.appliances` | Trust bookkeeping and the safety net, appliance-to-room learning |
 | `moprecont.health`, `moprecont.cycles`, `moprecont.ring`, `moprecont.forecast`, `moprecont.house` | Health checks, compressor cycles, past ring buffer, forecast parsing, house description |
 | `moprecont.engine` | **`EngineCore`**: the whole cycle (read states → estimate → plan → decide fan/blinds/cooling/DHW/EV), outlook, fit bookkeeping, trust, presence, learning. A host subclasses it and supplies the I/O (see below) |
 | `moprecont.series`, `moprecont.week` | History rows → grid series; the 8-day measured dataset |
