@@ -113,6 +113,32 @@ def price_factor(price, lo=0.2, hi=1.6):
     return np.where(pr < 0, hi, f)
 
 
+# which parameter groups each channel informs (mpc_core PARAM_SPEC names)
+CHANNEL_PARAMS = {
+    "supply": ("Hm", "Cm", "H_slab", "k_env"),        # heat path from the water into the mass
+    "setpoint": ("Cz", "K", "Kv", "b"),              # room air capacity, couplings between rooms
+    "slow": ("Cm", "Hm", "H_floor", "k_env"),        # heavy mass and the envelope (time constants of days)
+}
+W_MIN = 0.15                    # a learned channel keeps a little excitation (the house can change)
+SLOW_LEVELS = (-0.3, 0.0, 0.3)  # K, one level per zone per day
+
+
+def channel_weights(unc):
+    """Amplitude weight per channel from the last fit's learned ratio per parameter group.
+
+    ``unc`` is {param name: posterior/prior std} (mpc_core.learned_ratio): a channel whose parameters
+    are still prior-dominated keeps full amplitude, a well-determined one drops towards W_MIN. Without
+    fit information every channel gets 1 (the old behaviour).
+    """
+    if not unc:
+        return {c: 1.0 for c in CHANNEL_PARAMS}
+    out = {}
+    for c, names in CHANNEL_PARAMS.items():
+        v = [float(unc[n]) for n in names if unc.get(n) is not None]
+        out[c] = round(float(np.clip(max(v) if v else 1.0, W_MIN, 1.0)), 3)
+    return out
+
+
 def night(grid):
     """Quiet night hours (local 1-6): probes and the master sweep run only then in auto mode."""
     h = _local_hours(grid)
@@ -126,7 +152,7 @@ def _local_hours(grid):
 
 def excitation(grid, sp_plan, sup_plan, ctx, fixed, *, nc, th_offset, default_offset, scale=1.0,
                T_pred=None, session=None, use_sup=True, supply_control=True, sup_limits=(28.0, 50.0),
-               probe=(), held=None, step_scale=None):
+               probe=(), held=None, step_scale=None, weights=None):
     """Deliberate variations on top of the plan for the whole horizon (AppDaemon excitation()).
 
     Supply -4/0/+4 K per 2 h block; zone setpoints -0.4/0/+0.4 K with a 2, 3 or 4 h rhythm per zone,
@@ -135,6 +161,8 @@ def excitation(grid, sp_plan, sup_plan, ctx, fixed, *, nc, th_offset, default_of
     shifts per calendar day. Thermostat probes run in the night hours 1-6 (session and auto) for the
     zones in ``probe``; ``held`` stores the probe setpoints (default: the session dict).
     ``step_scale`` (N,) multiplies the amplitude per step (price-aware auto-learning).
+    ``weights`` {supply, setpoint, slow}: per-channel amplitude from :func:`channel_weights`.
+    The slow channel adds -0.3/0/+0.3 K per zone per day for the heavy mass (time constants of days).
 
     Returns:
         (setpoints (N, NC), supply (N,)).
@@ -157,6 +185,7 @@ def excitation(grid, sp_plan, sup_plan, ctx, fixed, *, nc, th_offset, default_of
     if held is None:
         held = L.setdefault("probe", {}) if L else {}
     fac = np.ones(len(grid)) if step_scale is None else np.asarray(step_scale, float)
+    wts = dict({c: 1.0 for c in CHANNEL_PARAMS}, **(weights or {}))
     offs = list(th_offset or [default_offset] * nc)
     offs += [default_offset] * (nc - len(offs))
     free = np.asarray(fixed, bool)[:nc]
@@ -175,7 +204,7 @@ def excitation(grid, sp_plan, sup_plan, ctx, fixed, *, nc, th_offset, default_of
             down_amp = up_amp = np.ones(nc)
             m_down = m_up = 1.0
         if supply_control and use_sup:
-            ds = scale * fac[k] * level(seed, 99, b, (-4.0, 0.0, 4.0))
+            ds = scale * fac[k] * wts["supply"] * level(seed, 99, b, (-4.0, 0.0, 4.0))
             if not up_ok:
                 ds = min(ds, 0.0)
             ds *= m_down if ds < 0 else m_up
@@ -184,7 +213,8 @@ def excitation(grid, sp_plan, sup_plan, ctx, fixed, *, nc, th_offset, default_of
             if free[z]:
                 continue
             period = (2 + z % 3) * 3600
-            d = scale * fac[k] * level(seed, z, int((t - t_start) // period), (-0.4, 0.0, 0.4))
+            d = scale * fac[k] * (wts["setpoint"] * level(seed, z, int((t - t_start) // period), (-0.4, 0.0, 0.4))
+                                  + wts["slow"] * level(seed, 200 + z, int((t - t_start) // 86400), SLOW_LEVELS))
             if not up_ok:
                 d = min(d, 0.0)
             d *= float(down_amp[z] if d < 0 else up_amp[z])
@@ -242,6 +272,7 @@ def apply(mc, opt, ctx, grid, inp, fixed, price, *, sysd, p, plant, x0, d0, trac
     N = len(grid)
     pr = np.resize(np.asarray(price, float).ravel(), N) if np.size(price) else np.zeros(N)
     step_scale = None if L else price_factor(pr)
+    weights = channel_weights(((track.get("fit_last") or {}).get("plant_info") or {}).get("unc"))
     base_kh = float(opt["terms"].get("kh_onder", 0.0))
     base_warm = float(opt["terms"].get("kh_warm", 0.0))
     found = None
@@ -250,7 +281,7 @@ def apply(mc, opt, ctx, grid, inp, fixed, price, *, sysd, p, plant, x0, d0, trac
                              default_offset=mc.THERMOSTAT_OFFSET, scale=amp * frac,
                              T_pred=np.asarray(opt["res"]["T"])[:-1], session=L, use_sup=use_sup,
                              supply_control=supply_control, sup_limits=sup_limits, probe=probe,
-                             held=held, step_scale=step_scale)
+                             held=held, step_scale=step_scale, weights=weights)
         res, terms = mc.evaluate_plan(sysd, p, plant, x0, d0, inp, sp, sup, ctx)
         if terms["kh_onder"] <= base_kh + 0.5 and terms.get("kh_warm", 0.0) <= base_warm + 0.25:
             found = (sp, sup, res, terms, frac, use_sup)
@@ -283,11 +314,12 @@ def apply(mc, opt, ctx, grid, inp, fixed, price, *, sysd, p, plant, x0, d0, trac
         text = (f"Leermodus actief, nog {left:.0f} u ({reason}): {var}"
                 + (f", master thermostat-offset {master_off:.1f} K" if master_off else "")
                 + (f"; thermostaatproef in zone {', '.join(str(z) for z in sorted(probe))}" if probe else ""))
-        info = {"state": "actief", "scale": amp * frac, "text": text, "probe": sorted(probe)}
+        info = {"state": "actief", "scale": amp * frac, "text": text, "probe": sorted(probe), "weights": weights}
     else:
         pf = float(step_scale[0]) if step_scale is not None else 1.0
         night_probe = sorted(probe) if bool(night(np.array([now]))[0]) else []
         info = {"state": "auto", "scale": amp * frac * pf, "price_factor": round(pf, 2), "probe": night_probe,
+                "weights": weights,
                 "text": f"Autoleermodus ({reason}, prijsfactor {pf:.1f}): {var}; vandaag € {float(acc['cost_eur']):.2f} van € {budget:.2f}"
                         + (f", master thermostat-offset {master_off:.1f} K" if master_off else "")
                         + (f"; thermostaatproef in zone {', '.join(str(z) for z in night_probe)}" if night_probe else "")}

@@ -42,3 +42,43 @@ def test_auto_probes_run_at_night_only():
     assert np.allclose(sp2[~night, 1], 20.0)                  # no probe outside 1-6 h (scale 0)
     assert not np.allclose(sp2[night, 1], 20.0)               # probe setpoint at night
     assert np.allclose(sp2[:, 0], 20.0)                       # zone 0 not probed
+
+
+def test_channel_weights_follow_uncertainty():
+    w = learn.channel_weights(None)
+    assert w == {"supply": 1.0, "setpoint": 1.0, "slow": 1.0}
+    unc = {"Hm": 0.05, "Cm": 0.06, "H_slab": 0.05, "k_env": 0.04,       # mass/heat path well known
+           "Cz": 0.9, "K": 0.7, "Kv": 0.8, "b": 0.3, "H_floor": 0.1}
+    w = learn.channel_weights(unc)
+    assert w["supply"] == learn.W_MIN and w["setpoint"] == 0.9 and w["slow"] == learn.W_MIN
+
+
+def test_slow_channel_holds_per_day():
+    t0 = time.mktime(time.strptime("2026-12-06 12:00", "%Y-%m-%d %H:%M"))
+    grid = t0 + 900 * np.arange(96)
+    N, nc = len(grid), 1
+    sp = np.full((N, nc), 20.0)
+    ctx = {"lower": np.full((N, nc), 18.0), "upper": np.full((N, nc), 23.0)}
+    sp2, _ = learn.excitation(grid, sp, np.full(N, 35.0), ctx, [False], nc=nc, th_offset=[0.3],
+                              default_offset=0.3, scale=1.0, session=None,
+                              weights={"supply": 1.0, "setpoint": 0.0, "slow": 1.0})
+    d = sp2[:, 0] - 20.0
+    day = (grid // 86400).astype(int)
+    for dd in set(day):
+        assert np.ptp(d[day == dd]) < 1e-9                    # one level per day
+    assert set(np.round(d, 3)) <= {-0.3, 0.0, 0.3}
+
+
+def test_learned_ratio_bounds():
+    from moprecont.core import mpc_core as mc
+    import moprecont.core.mpc_core as core
+    n = sum(s[1] for s in core.PARAM_SPEC) if core.PARAM_SPEC else 0
+    if not n:
+        return
+    sig = mc.prior_sigma()
+    w = 10.0
+    prior_only = np.diag((w / sig) ** 2)
+    r = mc.learned_ratio(prior_only, sig, w)
+    assert all(abs(v - 1.0) < 1e-6 for v in r.values())        # no data: fully prior-dominated
+    r2 = mc.learned_ratio(prior_only + np.eye(n) * 1e6, sig, w)
+    assert all(v < 0.5 for v in r2.values())

@@ -653,6 +653,7 @@ def fit_building(data, p_init=None, L=4 * 24, stride=4 * 12, iters=25, w_prior=N
     lam = 1e-2
     r = res(theta)
     cost = r @ r
+    JtJ = None
     for it in range(iters):
         J = np.empty((len(r), len(theta)))
         for i in range(len(theta)):
@@ -679,7 +680,30 @@ def fit_building(data, p_init=None, L=4 * 24, stride=4 * 12, iters=25, w_prior=N
             break
     lo, hi = bounds()
     p = unpack(np.clip(theta, lo, hi))
-    return p, score(p, data, starts, L)
+    sc = score(p, data, starts, L)
+    if JtJ is not None:
+        sc["unc"] = learned_ratio(JtJ, sig, w_prior)
+    return p, sc
+
+
+def learned_ratio(JtJ, sig, w_prior):
+    """How much each parameter group is still prior-dominated, from the fit's Gauss-Newton matrix.
+
+    Posterior standard deviation over prior standard deviation per element (1 = the data told nothing,
+    near 0 = well determined), averaged per PARAM_SPEC name. JtJ includes the prior rows, so the ratio
+    never exceeds 1.
+    """
+    try:
+        cov = np.linalg.inv(JtJ + 1e-12 * np.eye(len(JtJ)))
+    except np.linalg.LinAlgError:
+        return None
+    prior_var = (np.asarray(sig, float) / max(float(w_prior), 1e-9)) ** 2
+    ratio = np.sqrt(np.clip(np.diag(cov), 0, None) / prior_var)
+    out, i = {}, 0
+    for name, n, *_ in PARAM_SPEC:
+        out[name] = round(float(np.clip(np.mean(ratio[i:i + n]), 0.0, 1.0)), 3)
+        i += n
+    return out
 
 
 def score(p, data, starts=None, L=4 * 24, leads=(4, 24)):
