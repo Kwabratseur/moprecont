@@ -346,6 +346,24 @@ class EngineCore:
             res["emitters"] = None if delivered is None else round(delivered, 1)
             res["cv_buffer"] = None if delivered is None else round(hp_q - delivered, 1)   # + charging, − discharging
         return res
+    VENT_DECAY_S = 3600.0       # a boost (shower, cooking, fan's own logic) is assumed to fade with this
+
+    def ventilation_forecast(self, grid, now_qv):
+        """Planned ventilation (m³/h) per step: the current rate fading to the usual base rate.
+
+        Holding the current rate for the whole horizon made one shower boost (189 m³/h) look like a
+        36 h heat loss of ~0.8 kW. The base is last week's median ventilation; without a week the
+        current rate is kept (old behaviour).
+        """
+        grid = np.asarray(grid, float)
+        wk = self._week or {}
+        v = np.asarray(wk.get("Qv") if wk.get("Qv") is not None else [], float)
+        if not now_qv or v.size == 0 or not np.isfinite(v).any():
+            return np.full(len(grid), float(now_qv or 0.0))
+        base = float(np.nanmedian(v))
+        dt = grid - grid[0]
+        return base + (float(now_qv) - base) * np.exp(-dt / self.VENT_DECAY_S)
+
     def _kalman_inputs(self, temps, t_out, inp):
         """Known heat into each room over the last step (W, NZ), for the Kalman prediction.
 
@@ -664,6 +682,7 @@ class EngineCore:
         ventilation = _num(vent) or 0.0          # was _numv(State) -> always None -> 0 m³/h
         inp = fc.make_forecast_inputs(grid, t_out_series, price_series, solar_series,
                                       internal=internal, ventilation=ventilation)
+        inp["Qv"] = self.ventilation_forecast(grid, ventilation)
         try:
             self._apply_appliance_links(inp, grid)
         except Exception:
