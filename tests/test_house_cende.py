@@ -268,3 +268,42 @@ def test_kalman_gets_heat_inputs_every_cycle():
     assert abs(k["known"]) + abs(k["vent"]) + abs(k["radiators"]) > 0, k
     chk = [c for c in (out.get("health") or {}).get("checks") or [] if c.get("id") == "kalman_inputs"]
     assert chk and chk[0]["status"] == "ok", chk
+
+
+def test_ventilation_rate_reaches_plan_and_filter():
+    """Regression: the ventilation sensor was read as _numv(State) -> always 0 m³/h in the plan inputs."""
+    now = time.time()
+    data = dict(DATA, ventilation="sensor.ventilation_rate")
+
+    class E(CendeEngine):
+        def __init__(self, now):
+            EngineCore.__init__(self, effective_config(Entry(data)), location=(52.2, 6.9))
+            self.table = _states(now)
+            self.table["sensor.ventilation_rate"] = S("sensor.ventilation_rate", "189.1", unit_of_measurement="m³/h")
+            self.set_states(self.table)
+
+    eng = E(now)
+    eng.run_cycle()
+    inp, _grid = eng._forecast_inputs(4)
+    assert abs(float(inp["Qv"][0]) - 189.1) < 1e-6
+    eng.run_cycle()
+    assert eng._act["kalman_in"]["vent"] < 0                 # ventilation takes heat out of the rooms
+
+
+def test_unmeasured_room_is_not_fed_a_placeholder_temperature():
+    rooms = [dict(r) for r in DATA["rooms"]]
+    rooms.append({"name": "corridor", "floor": 0, "controlled": False, "neighbours": ["Living room"]})
+    data = dict(DATA, rooms=rooms)
+
+    class E(CendeEngine):
+        def __init__(self, now):
+            EngineCore.__init__(self, effective_config(Entry(data)), location=(52.2, 6.9))
+            self.table = _states(now)
+            self.set_states(self.table)
+
+    eng = E(time.time())
+    out = eng.run_cycle()
+    temps, _sps, names = eng._zone_readings()
+    t = temps[names.index("corridor")]
+    assert t != t                                            # NaN: no measurement for the filter
+    assert out.get("measured", {}).get("corridor") is None
