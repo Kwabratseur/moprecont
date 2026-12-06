@@ -91,6 +91,8 @@ def build_house(data):
             room["sensor"] = r.get("sensor")        # the engine's past ring reads rooms[*].sensor
             if not r.get("sensor"):
                 room["measured"] = False            # no sensor: estimated from its neighbours
+            if not r.get("passive"):
+                room.pop("emitter", None)           # only an explicit passive radiator gives heat
             uncontrolled.append({"id": rid, "name": room["name"], "sensor": r.get("sensor"),
                                  "floor": room["floor"], "measured": bool(r.get("sensor")),
                                  "passive": bool(room.get("emitter"))})

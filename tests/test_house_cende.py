@@ -224,8 +224,10 @@ def test_passive_bathroom_and_unmeasured_corridor():
     rooms = [dict(r) for r in DATA["rooms"]]
     for r in rooms:
         if r["name"] == "bathroom":
-            r["emitter"] = 30.0
-    rooms.append({"name": "corridor", "floor": 0, "controlled": False, "emitter": 25.0,
+            r.update(emitter=30.0, passive=True)
+        if r["name"] == "office":
+            r["emitter"] = 40.0                     # a stored form default, not a passive radiator
+    rooms.append({"name": "corridor", "floor": 0, "controlled": False, "emitter": 25.0, "passive": True,
                   "neighbours": ["Living room", "kitchen"]})
     data = dict(DATA, rooms=rooms)
 
@@ -242,6 +244,7 @@ def test_passive_bathroom_and_unmeasured_corridor():
     zi = {z: i for i, z in enumerate(mc.ZONES)}
     assert not mc.MEASURED[zi["corridor"]] and mc.MEASURED[zi["bathroom"]]
     assert mc.PASSIVE[zi["bathroom"]] == 30.0 and mc.PASSIVE[zi["corridor"]] == 25.0
+    assert mc.PASSIVE[zi["office"]] == 0.0
     out = eng.run_cycle()
     temps, _sps, names = eng._zone_readings()
     q = eng._kalman_inputs(temps, 4.0, None)
