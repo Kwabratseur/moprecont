@@ -1571,8 +1571,8 @@ class EngineCore:
         ens["seconds"] = round(time.time() - t_start, 1)
         # calibration: store today's forecasts per lead, compare finished days with what was measured
         today = _date.today()
-        if ens_mod.log_outlook(st, ens["daily"], today.isoformat()):
-            ens_mod.update_cal(st, week, today)
+        ens_mod.log_outlook(st, ens["daily"], today.isoformat())
+        ens_mod.update_cal(st, week, today)          # every run: picks up a day once its data are complete
         ens["cal"] = st.get("outlook_cal")
         prev = set(st.get("alerts") or [])
         for a in ens["alerts"]:

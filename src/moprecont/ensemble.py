@@ -220,8 +220,14 @@ def measured_heating_kwh(week, date_iso):
     return float(heat.sum() * DT / 3.6e6 * 96 / ok.sum())
 
 
+LOG_V = 2   # forecasts logged before moprecont 0.7 (Kalman without heat inputs) are not compared
+
+
 def log_outlook(state, daily, today_iso):
-    """Keep, per target day and lead, the forecast made at the first outlook of each day."""
+    """Keep, per target day and lead, the forecast made at the first outlook of each day.
+
+    Entry: [p10, p50, p90, LOG_V]; older 3-element entries are ignored by :func:`update_cal`.
+    """
     log = state.setdefault("outlook_log", {})
     made = state.setdefault("outlook_made", {})
     if made.get("date") == today_iso:
@@ -229,13 +235,18 @@ def log_outlook(state, daily, today_iso):
     made["date"] = today_iso
     for d in daily:
         if d["lead"] >= 1 and not d["partial"]:
-            log.setdefault(d["date"], {})[str(d["lead"])] = [d["heat_p10"], d["heat_p50"], d["heat_p90"]]
+            log.setdefault(d["date"], {})[str(d["lead"])] = [d["heat_p10"], d["heat_p50"], d["heat_p90"], LOG_V]
     return True
 
 
 def update_cal(state, week, today):
     """Compare stored daily forecasts with the measured heating kWh and update the band factor per
-    lead: RMS of the normalised errors over the last 14 comparisons, 0.7-3, used from 3 on."""
+    lead: RMS of the normalised errors over the last 14 comparisons, 0.7-3, used from 3 on.
+
+    Cheap and idempotent (recomputed from the log), so it runs on every outlook: a day whose
+    measurements were not complete yet (the week dataset refreshes every 6 h) is picked up later
+    the same day instead of a day later.
+    """
     log = state.get("outlook_log", {})
     errs, hist = {}, []
     for date_iso, leads in sorted(log.items()):
@@ -244,10 +255,16 @@ def update_cal(state, week, today):
         meas = measured_heating_kwh(week, date_iso)
         if meas is None:
             continue
-        for L, (p10, p50, p90) in leads.items():
+        fc = {}
+        for L, v in leads.items():
+            if len(v) < 4 or v[3] < LOG_V:
+                continue                          # made by an older model: not representative
+            p10, p50, p90 = v[:3]
             sd = max((p90 - p10) / 2.56, 0.05)
             errs.setdefault(L, []).append(((meas - p50) / sd, meas - p50))
-        hist.append({"date": date_iso, "measured": round(meas, 1), "fc": {L: v[1] for L, v in leads.items()}})
+            fc[L] = p50
+        if fc:
+            hist.append({"date": date_iso, "measured": round(meas, 1), "fc": fc})
     factor = {}
     for L, v in errs.items():
         if len(v) >= 3:
