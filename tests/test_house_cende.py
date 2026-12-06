@@ -249,7 +249,22 @@ def test_passive_bathroom_and_unmeasured_corridor():
     temps, _sps, names = eng._zone_readings()
     q = eng._kalman_inputs(temps, 4.0, None)
     assert q is not None and np.isfinite(q).all() and len(q) == mc.NZ
+    assert eng._act["kalman_in"]["ok"] and abs(q).sum() > 0             # inputs really reach the filter
     assert np.isfinite(eng._est.T[zi["corridor"]])                      # corridor estimated
     checks = (out.get("health") or {}).get("checks") or []
     stale = [c for c in checks if c.get("id") == "stale_rooms" and c.get("status") != "ok"]
     assert not any("corridor" in (c.get("detail") or "") for c in stale), stale   # no sensor: never "stale"
+
+
+
+def test_kalman_gets_heat_inputs_every_cycle():
+    """Regression (HACS port stepped the filter with zeros): after a cycle the filter has had non-zero inputs
+    and the health card says so."""
+    eng = CendeEngine(time.time())
+    eng.run_cycle()
+    out = eng.run_cycle()
+    k = eng._act.get("kalman_in")
+    assert k and k["ok"], k
+    assert abs(k["known"]) + abs(k["vent"]) + abs(k["radiators"]) > 0, k
+    chk = [c for c in (out.get("health") or {}).get("checks") or [] if c.get("id") == "kalman_inputs"]
+    assert chk and chk[0]["status"] == "ok", chk
