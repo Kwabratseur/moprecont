@@ -457,7 +457,10 @@ class EngineCore:
             t = chain[room["id"]][0]
             if t is None and room.get("controlled"):
                 self._no_reading.append(room["name"])
-            temps.append(t if t is not None else 20.0)
+            # a controlled zone without a reading is planned around a placeholder; an uncontrolled room
+            # without one (no sensor, or the sensor is down) is left to the Kalman filter (NaN = no
+            # measurement), never fed a made-up 20 °C
+            temps.append(t if t is not None else (20.0 if room.get("controlled") else float("nan")))
         sps = []
         for z in self.house["zones"]:
             st = self._st(z.get("climate")) if z.get("climate") else None
@@ -658,7 +661,7 @@ class EngineCore:
         except Exception:
             pass
         vent = self._st(cfg.get("ventilation")) if cfg.get("ventilation") else None
-        ventilation = (_numv(vent) if vent is not None else None) or 0.0
+        ventilation = _num(vent) or 0.0          # was _numv(State) -> always None -> 0 m³/h
         inp = fc.make_forecast_inputs(grid, t_out_series, price_series, solar_series,
                                       internal=internal, ventilation=ventilation)
         try:
@@ -778,7 +781,7 @@ class EngineCore:
             summary["no_reading"] = list(getattr(self, "_no_reading", []) or [])
             summary["no_pref"] = list(getattr(self, "_no_pref", []) or [])
             summary.update({"t_out": t_out, "price": price,
-                            "measured": {nm: (round(t, 2) if t is not None else None) for nm, t in zip(names, temps)},
+                            "measured": {nm: (round(t, 2) if t is not None and t == t else None) for nm, t in zip(names, temps)},
                             "setpoints": {z["name"]: (round(s, 2) if s is not None else None) for z, s in zip(self.house["zones"], sps)},
                             "fit": self.last_fit,
                             "presence": self._act.get("presence"),
