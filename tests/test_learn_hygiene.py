@@ -82,3 +82,29 @@ def test_learned_ratio_bounds():
     assert all(abs(v - 1.0) < 1e-6 for v in r.values())        # no data: fully prior-dominated
     r2 = mc.learned_ratio(prior_only + np.eye(n) * 1e6, sig, w)
     assert all(v < 0.5 for v in r2.values())
+
+
+def test_log_realised_and_boost():
+    track = {}
+    now = 1_800_000_000
+    opt = {"sp": np.full((4, 2), 20.0), "sup": np.full(4, 35.0)}
+    new = {"sp": opt["sp"] + 0.01, "sup": opt["sup"]}
+    for k in range(3 * 96):                                   # three days of almost-zero variation
+        learn.log_step(track, now - (3 * 96 - k) * 900, {"state": "auto", "result": "ok",
+                                                         "price_factor": 1.0}, opt, new)
+    r = learn.realised(track, now, 2)
+    assert r["applied"] == r["quarters"] == 192 and r["dz_mean"] == 0.01
+    assert learn.boost_factor(track, now) == learn.BOOST
+    new2 = {"sp": opt["sp"] + 0.3, "sup": opt["sup"] + 4}
+    for k in range(96):
+        learn.log_step(track, now + k * 900, {"state": "auto", "result": "ok"}, opt, new2)
+    assert learn.boost_factor(track, now + 96 * 900) == 1.0
+    # old entries fall off after 7 days
+    learn.log_step(track, now + 8 * 86400, {"state": "auto", "result": "drop"}, opt, opt)
+    assert all(r["t"] >= now + 86400 for r in track["learn_log"])
+
+
+def test_status_groups_and_thermostats():
+    st = learn.status({"Cz": 0.2, "g": 0.5, "Cm": 0.9}, [40, 5, 30])
+    by = {s["key"]: s["state"] for s in st}
+    assert by == {"Cz": "geleerd", "g": "leert", "Cm": "onbekend", "th0": "geleerd", "th1": "onbekend", "th2": "leert"}
