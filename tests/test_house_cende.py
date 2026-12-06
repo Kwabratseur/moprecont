@@ -158,6 +158,38 @@ def test_two_cycles_and_outlook_stay_consistent():
     assert "error" not in ol or ol["error"] == "nog geen plan/model", ol.get("error")
 
 
+
+def test_water_meter_is_sampled_and_checked():
+    """A cumulative water meter (m³): litres per cycle, a 24 h summary and an ok health check."""
+    now = time.time()
+    data = dict(DATA, water_meter="sensor.water_meter_total")
+
+    class E(CendeEngine):
+        def __init__(self, now):
+            EngineCore.__init__(self, effective_config(Entry(data)), location=(52.2, 6.9))
+            self.table = _states(now)
+            self.table["sensor.water_meter_total"] = S("sensor.water_meter_total", "123.400",
+                                                         unit_of_measurement="m³")
+            self.set_states(self.table)
+
+    eng = E(now)
+    eng.run_cycle()
+    eng._act["water_prev"][0] -= 300                       # pretend the last reading was 5 min ago
+    eng.table["sensor.water_meter_total"] = S("sensor.water_meter_total", "123.415", unit_of_measurement="m³")
+    out = eng.run_cycle()
+    w = eng._act.get("water_last")
+    assert w and w["available"] and w["kind"] == "cumulative", w
+    assert abs(w["litres_24h"] - 15.0) < 0.01, w
+    chk = [c for c in (out.get("health") or {}).get("checks") or [] if c.get("id") == "water"]
+    assert chk and chk[0]["status"] == "ok", chk
+
+
+def test_no_water_meter_no_water_block():
+    eng = CendeEngine(time.time())
+    eng.run_cycle()
+    assert "water_last" not in eng._act and eng.water_cfg() is None
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):

@@ -45,15 +45,20 @@ CONF_VENTILATION = "ventilation"                  # ventilation airflow sensor (
 CONF_SOLAR_GAIN = "solar_gain"                    # measured solar gain through the windows (W), optional
 CONF_INTERNAL_GAINS_MAX = "internal_gains_max"    # cap (W) for the internal-gains input (plausibility guard)
 CONF_SOLCAST_DAYS = "solcast_days"                # Solcast day sensors with detailedForecast p10/p50/p90 (7-day outlook)
+CONF_DHW_TANK = "dhw_tank"                        # hot-water tank temperature sensor (°C), optional
+CONF_WATER_METER = "water_meter"                  # whole-house cold-water meter (m³/L total, or L/min flow), optional
+CONF_WATER_TANK_L = "water_tank_l"                # hot-water tank volume (L) for the hot-share estimate
+CONF_WATER_COLD_C = "water_cold_c"                # inlet water temperature (°C)
 
 # entity keys of the "advanced" step, with the HA domains offered in the selector
 ADVANCED_ENTITIES = [CONF_T_OUT_FALLBACK, CONF_WEATHER, CONF_HP_CAPACITY_KW, CONF_HP_OUTLET,
                      CONF_HP_COMPRESSOR, CONF_SUPPLY_SETPOINT, CONF_SUPPLY_BASELINE, CONF_DHW,
                      CONF_SOLCAST_NOW, CONF_SOLAR_GAIN, CONF_VENTILATION, CONF_MASTER, CONF_BATTERY_SOC,
-                     CONF_PRICE_FALLBACK, CONF_PRESENCE, CONF_PRESENCE_OVERRIDE, CONF_WAKE_ENTITY, CONF_CV_FLOW]
+                     CONF_PRICE_FALLBACK, CONF_PRESENCE, CONF_PRESENCE_OVERRIDE, CONF_WAKE_ENTITY, CONF_CV_FLOW,
+                     CONF_DHW_TANK, CONF_WATER_METER]
 # entity keys that take several entities (stored as a list; an old single string is still accepted)
 ADVANCED_MULTI = [CONF_INTERNAL_GAINS, CONF_SOLCAST_DAYS, CONF_PRESENCE, CONF_T_OUT_FALLBACK, CONF_PRICE_FALLBACK]
-ADVANCED_NUMBERS = [CONF_INTERNAL_GAINS_MAX, CONF_BATTERY_CAPACITY_KWH, CONF_PRESENCE_AWAY_K, CONF_PRESENCE_AWAY_HOURS]
+ADVANCED_NUMBERS = [CONF_WATER_TANK_L, CONF_WATER_COLD_C, CONF_INTERNAL_GAINS_MAX, CONF_BATTERY_CAPACITY_KWH, CONF_PRESENCE_AWAY_K, CONF_PRESENCE_AWAY_HOURS]
 ADVANCED_BOOLS = [CONF_PRESENCE_PREDICT, CONF_WAKE_IN_SHADOW]
 ADVANCED_DOMAINS = {
     CONF_T_OUT_FALLBACK: ("sensor",),
@@ -76,6 +81,8 @@ ADVANCED_DOMAINS = {
     CONF_PRESENCE_OVERRIDE: ("input_boolean", "switch"),
     CONF_WAKE_ENTITY: ("number",),
     CONF_CV_FLOW: ("binary_sensor", "sensor", "switch", "input_boolean"),
+    CONF_DHW_TANK: ("sensor",),
+    CONF_WATER_METER: ("sensor",),
 }
 
 # per-room keys (wizard step "room")

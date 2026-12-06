@@ -16,6 +16,7 @@ from . import control
 from . import cooling as cool_mod
 from . import criteria as crit_mod
 from . import dhw as dhw_mod
+from . import water as water_mod
 from . import ev as ev_mod
 from . import fan as fan_mod
 from . import forecast as fc
@@ -1561,6 +1562,45 @@ class EngineCore:
             return st.attributes.get(attribute) if attribute else st.state
         return live_mod.build_live(cfg, self.house.get("zones", []), get_state, marker_on,
                                    next_cycle_in_s=next_cycle_in_s, track=self._track)
+    def water_cfg(self, cfg=None):
+        """Water-meter config: extras 'water' dict, or the flat keys water_meter / water_tank_l / water_cold_c."""
+        cfg = cfg if cfg is not None else self.cfg
+        w = dict((cfg.get("extras") or {}).get("water") or cfg.get("water") or {})
+        if cfg.get("water_meter") and not w.get("entity"):
+            w["entity"] = cfg["water_meter"]
+        for k, src in (("tank_l", "water_tank_l"), ("cold_c", "water_cold_c")):
+            if cfg.get(src) is not None and k not in w:
+                w[k] = float(cfg[src])
+        return water_mod.merge(w)
+    def _water_step(self, cfg, ex, act, now):
+        """Sample the water meter once per cycle and summarise (None without a meter)."""
+        wcfg = self.water_cfg(cfg)
+        if wcfg is None:
+            return None
+        st = self._st(wcfg["entity"])
+        if st is None or st.state in ("unavailable", "unknown", ""):
+            return {"configured": True, "available": False}
+        unit = st.attributes.get("unit_of_measurement") or wcfg.get("unit")
+        cur = _num(st)
+        prev = act.get("water_prev")             # [t, reading]
+        l = water_mod.litres(prev[1] if prev else None, cur, unit, (now - prev[0]) if prev else None)
+        act["water_prev"] = [now, cur]
+        boiler = ex.get("boiler") or cfg.get("boiler") or {}
+        tank = self._snum(wcfg.get("tank") or boiler.get("tank") or cfg.get("dhw_tank"))
+        hp_w = self._snum(cfg.get("hp_power"))
+        dflag = self._sstate(cfg.get("dhw")) == "on"
+        hist = act.setdefault("water_hist", [])
+        water_mod.add_sample(hist, now, l, tank, hp_w, dflag)
+        tzh = lambda t: time.localtime(t).tm_hour
+        summ = water_mod.summary(hist, wcfg, now, tz_hour=tzh, cycle_s=act.get("cycle_s") or 300)
+        summ.update({"configured": True, "available": True, "kind": water_mod.kind(unit), "unit": unit})
+        lk = summ["leak"]["kind"]
+        if lk and act.get("water_leak_kind") != lk:
+            self.event(f"Mogelijk waterlek ({lk}): {summ['leak']['detail']}")
+            act.setdefault("notify", []).append(["mpc_water_leak", "HeatMind: mogelijk waterlek", summ["leak"]["detail"]])
+        act["water_leak_kind"] = lk
+        act["water_last"] = summ
+        return summ
     def _snum(self, entity, attr=None):
         st = self._st(entity) if entity else None
         if st is None:
@@ -1700,6 +1740,12 @@ class EngineCore:
                     self.event(txt)
                     act.setdefault("notify", []).append([f"mpc_cooling_{key}", "HeatMind: koelen / CV-modus", txt])
 
+        try:
+            w = self._water_step(cfg, ex, act, now)
+            if w is not None:
+                out["water"] = w
+        except Exception as err:            # never let the water meter break the control step
+            out["water"] = {"error": repr(err)}
         bcfg2 = dhw_mod.merge_dhw(ex.get("boiler"))
         if bcfg2:
             tank = self._snum(bcfg2.get("tank"))
