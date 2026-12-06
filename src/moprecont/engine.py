@@ -346,6 +346,56 @@ class EngineCore:
             res["emitters"] = None if delivered is None else round(delivered, 1)
             res["cv_buffer"] = None if delivered is None else round(hp_q - delivered, 1)   # + charging, − discharging
         return res
+    def _kalman_inputs(self, temps, t_out, inp):
+        """Known heat into each room over the last step (W, NZ), for the Kalman prediction.
+
+        Radiators: UA · (T_water − T_room) per zone whose thermostat calls for heat, plus the passive
+        radiators of uncontrolled rooms while the heating water flows; sun, internal gains and
+        ventilation from the first step of the forecast inputs (AppDaemon fed the same to the filter).
+        None when the model or the estimator is not ready (the filter then predicts without inputs).
+        """
+        mc = plan_mod.mc
+        est = self._est
+        if est is None or est.x is None or self._p is None or self._plant is None or t_out is None:
+            return None
+        try:
+            get = lambda e, a=None: (self._st(e).attributes.get(a) if a else self._st(e).state) \
+                if e and self._st(e) is not None else None
+            cfg = self.cfg or {}
+            Tm = np.asarray(est.T, float)[:mc.NZ]
+            tz = np.array([v if v is not None else np.nan for v in list(temps)[:mc.NZ]], float)
+            tz = np.where(np.isfinite(tz), tz, Tm)
+            out_t = _num(self._st(cfg.get("hp_outlet"))) if cfg.get("hp_outlet") else None
+            sup = _num(self._st(cfg.get("supply_setpoint"))) if cfg.get("supply_setpoint") else None
+            if out_t is not None:
+                tw = out_t - 2.5
+            else:
+                tw = float(mc.water_temp(self._plant, np.array([sup if sup is not None else 35.0]),
+                                         np.array([float(t_out)]))[0])
+            flowing = True
+            fe = cfg.get("cv_flow")
+            if fe:
+                fv = get(fe)
+                flowing = not (fv == "off" or (_numv(fv) is not None and _numv(fv) <= 0))
+            comp = _num(self._st(cfg.get("hp_compressor"))) if cfg.get("hp_compressor") else None
+            ua = np.asarray(self._plant.get("UA") or [], float)
+            q = np.zeros(mc.NZ)
+            calling = False
+            for i, z in enumerate(self.house.get("zones", [])[:mc.NC]):
+                act = get(z.get("climate"), "hvac_action") if z.get("climate") else None
+                on = (act == "heating") if act is not None else (tw > tz[i])
+                calling = calling or on
+                if on and flowing and i < len(ua):
+                    q[i] = float(ua[i]) * max(tw - tz[i], 0.0)
+            water = flowing and (calling or (comp is not None and comp > 5))
+            q[mc.NC:] = mc.passive_heat(self._plant, np.array(tw), tz[mc.NC:], 1.0 if water else 0.0)
+            first = lambda k, d=0.0: float(np.asarray(inp[k])[0]) if inp is not None and inp.get(k) is not None \
+                and len(inp[k]) else d
+            known, hv = mc.zone_heat_inputs(self._p, first("S"), first("I"), first("Qv", 60.0), Tm)
+            return q + np.asarray(known, float).ravel()[:mc.NZ] + np.asarray(hv, float).ravel()[:mc.NZ] * (float(t_out) - Tm)
+        except Exception as err:            # never let this break the cycle: fall back to no inputs
+            _LOGGER.debug("kalman inputs: %r", err)
+            return None
     def _emitter_heat(self, get, temps, t_water):
         """Heat the radiators/floor loops give to the rooms now (W), or None without a water temperature.
         Mean water temperature ≈ supply − 2.5 K (half a typical 5 K spread); a zone counts while its
@@ -695,7 +745,8 @@ class EngineCore:
                                            d_slow=self._persistent_disturbance(names),
                                            init=init,
                                            supply_control=bool(cfg.get("supply_setpoint")),
-                                           ctx=ctx, weights=(cr or {}).get("w"))
+                                           ctx=ctx, weights=(cr or {}).get("w"),
+                                           q_known=self._kalman_inputs(temps, t_out, inp))
             self._criteria = cr
             self._est, self._p, self._plant = out["est"], out["p"], out["plant"]
             dec = (out.get("plan") or {}).get("decisions")

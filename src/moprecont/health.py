@@ -563,7 +563,8 @@ def extra_checks(cfg, get_state, track=None, week=None, ring=None, summary=None,
         _chk(out, "price_model", "ok" if (r2 is not None and r2h is not None and r2 > r2h) else "info",
              f"Prijsvoorspeller gefit (R² {r2:.2f})" if isinstance(r2, (int, float)) else "Prijsvoorspeller gefit",
              "" if r2h is None else f"alleen uur-van-de-dag: R² {r2h:.2f}")
-    out.extend(stale_rooms(ring, names, now))
+    out.extend(stale_rooms(ring, [z.get("name") for z in zones]
+                           + [u.get("name") for u in uncontrolled if u.get("measured", True)], now))
     pt = price_timing(ring, now)
     if pt:
         out.append(pt)
