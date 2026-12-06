@@ -307,3 +307,13 @@ def test_unmeasured_room_is_not_fed_a_placeholder_temperature():
     t = temps[names.index("corridor")]
     assert t != t                                            # NaN: no measurement for the filter
     assert out.get("measured", {}).get("corridor") is None
+
+
+def test_ventilation_boost_fades_to_base_in_the_plan():
+    eng = CendeEngine(time.time())
+    eng._week = {"Qv": np.full(96 * 7, 62.0)}
+    grid = time.time() + 900 * np.arange(144)
+    q = eng.ventilation_forecast(grid, 189.0)
+    assert abs(q[0] - 189.0) < 1e-6 and abs(q[-1] - 62.0) < 0.5 and q[8] < 85 and q[16] < 65
+    eng._week = None
+    assert (eng.ventilation_forecast(grid, 189.0) == 189.0).all()          # no week: old behaviour
