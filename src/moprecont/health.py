@@ -231,7 +231,7 @@ def checks(cfg, lv, week=None, track=None):
              "De nachtelijke fit (of mpc_heating.fit_now) draait nog niet of heeft te weinig data.",
              "Controleer t_out en de kamertemperaturen in de recorder; draai anders mpc_heating.fit_now.")
     else:
-        q = [v for v in ((track.get("fit_val") or {}).get("rmse_6h") or []) if v is not None]
+        q = [v for v in ((track.get("fit_val") or {}).get("rmse_6h") or []) if _finite(v)]
         if q:
             qm = sum(q) / len(q)
             _chk(out, "fit", "ok" if qm <= 1.5 else "warn",
@@ -323,6 +323,7 @@ def extra_checks(cfg, get_state, track=None, week=None, ring=None, summary=None,
     summary = summary or {}
     names = [z.get("name") for z in zones] + [u.get("name") for u in uncontrolled]
     water_check(out, (act or {}).get("water_last"))
+    cooling_check(out, cfg, get_state, act if act is not None else {}, now)
     kalman_check(out, (act or {}).get("kalman_in"), now)
     # history coverage of the last week (AppDaemon 'availability')
     if week and "grid" in week:
@@ -375,8 +376,8 @@ def extra_checks(cfg, get_state, track=None, week=None, ring=None, summary=None,
     # validation per zone (fit_quality / fit_uncontrolled)
     val = (track.get("fit_val") or {}).get("rmse_6h") or []
     nc = len(zones)
-    ctl = [v for v in val[:nc] if v is not None]
-    unc = [v for v in val[nc:] if v is not None]
+    ctl = [v for v in val[:nc] if _finite(v)]
+    unc = [v for v in val[nc:] if _finite(v)]      # a room without a sensor has no error (NaN)
     if ctl:
         m6 = float(_np.mean(ctl))
         worst = max(range(len(ctl)), key=lambda i: ctl[i])
@@ -686,4 +687,51 @@ def kalman_check(out, k, now):
     else:
         _chk(out, "kalman_inputs", "ok", "Kalmanfilter krijgt de bekende warmte",
              f"radiatoren {k.get('radiators', 0):.0f} W, passief {k.get('passive', 0):.0f} W, "
-             f"zon/intern {k.get('known', 0):.0f} W, ventilatie {k.get('vent', 0):.0f} W")
+             f"zon/intern {k.get('known', 0):.0f} W, ventilatie {k.get('vent', 0):.0f} W"
+             + (f", douche {k['shower']:.0f} W" if k.get("shower") else ""))
+
+
+def _finite(v):
+    import math
+    try:
+        return v is not None and math.isfinite(float(v))
+    except (TypeError, ValueError):
+        return False
+
+
+COOL_UNAVAIL_WARN_S = 6 * 3600
+
+
+def cooling_check(out, cfg, get_state, act, now):
+    """Cooling entities (climate / work-mode of the heat pump, extras 'cooling').
+
+    Some heat pumps' climate entity drops out now and then (Tuya); in winter that has no effect,
+    because heating does not go through it. So: unavailable for more than 6 h = warn, and fail only
+    when cooling is in season (summer mode on). The first moment an entity was seen unavailable is
+    kept in ``act['unavail_since']``.
+    """
+    ex = (cfg or {}).get("extras") or {}
+    c = ex.get("cooling") or (cfg or {}).get("cooling") or {}
+    if not c or not c.get("enabled"):
+        return
+    since = act.setdefault("unavail_since", {})
+    ents = [e for e in (c.get("climate"), c.get("work_mode")) if e]
+    if not ents:
+        return
+    bad = []
+    for e in ents:
+        if _available(get_state, e):
+            since.pop(e, None)
+            continue
+        t0 = since.setdefault(e, float(now))
+        if now - t0 > COOL_UNAVAIL_WARN_S:
+            bad.append(f"{e} ({(now - t0) / 3600:.0f} u)")
+    if not bad:
+        _chk(out, "cooling_entities", "ok", "Koel-entiteiten beschikbaar")
+        return
+    summer = bool(act.get("cool_summer"))
+    _chk(out, "cooling_entities", "fail" if summer else "warn",
+         "Koel-entiteit al lang niet beschikbaar" + ("" if summer else " (winter: geen gevolg)"),
+         ", ".join(bad),
+         "Herstart of herlaad de warmtepomp-integratie." + ("" if summer else
+                                                            " In de winter loopt verwarmen er niet via; koelen wel."))

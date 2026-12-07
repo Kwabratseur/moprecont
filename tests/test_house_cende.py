@@ -317,3 +317,47 @@ def test_ventilation_boost_fades_to_base_in_the_plan():
     assert abs(q[0] - 189.0) < 1e-6 and abs(q[-1] - 62.0) < 0.5 and q[8] < 85 and q[16] < 65
     eng._week = None
     assert (eng.ventilation_forecast(grid, 189.0) == 189.0).all()          # no week: old behaviour
+
+
+def test_fit_checks_ignore_rooms_without_a_sensor():
+    """A room without a sensor has a NaN validation error; the health checks must not average it in."""
+    from moprecont import health
+    track = {"fitted": True, "fit_val": {"rmse_6h": [0.3, 0.2, 0.5, float("nan")], "score": 1}}
+    eng = CendeEngine(time.time())
+    out = eng.run_cycle()
+    eng._track.update(track)
+    out = eng.run_cycle()
+    txt = " ".join(c.get("title", "") for c in (out.get("health") or {}).get("checks") or [])
+    assert "nan" not in txt.lower(), txt
+    assert health._finite(0.3) and not health._finite(float("nan")) and not health._finite(None)
+
+
+def test_shower_room_on_the_cende_layout():
+    """Bathroom = shower room: a fast tank drop with rising humidity reaches the Kalman inputs; the plan
+    gets last week's showering profile; the model has the shower gain."""
+    now = time.time()
+    rooms = [dict(r) for r in DATA["rooms"]]
+    for r in rooms:
+        if r["name"] == "bathroom":
+            r.update(shower=True, humidity="sensor.bath_rh")
+    data = dict(DATA, rooms=rooms, dhw_tank="sensor.tank")
+
+    class E(CendeEngine):
+        def __init__(self, now):
+            EngineCore.__init__(self, effective_config(Entry(data)), location=(52.2, 6.9))
+            self.table = _states(now)
+            self.table["sensor.tank"] = S("sensor.tank", "55.0", unit_of_measurement="°C")
+            self.table["sensor.bath_rh"] = S("sensor.bath_rh", "60", unit_of_measurement="%")
+            self.set_states(self.table)
+
+    eng = E(now)
+    eng.run_cycle()
+    from moprecont.plan import mc
+    assert mc.ZONES[mc.SHOWER] == "bathroom"
+    eng._act["shower_prev"] = [time.time() - 300, 55.0, 60.0]       # 5 min ago
+    eng.table["sensor.tank"] = S("sensor.tank", "53.5", unit_of_measurement="°C")   # 18 K/h: a shower
+    eng.table["sensor.bath_rh"] = S("sensor.bath_rh", "68", unit_of_measurement="%")
+    assert eng._shower_now() > 1000
+    eng._week = {"grid": now - 900 * np.arange(96 * 2)[::-1], "tank": np.r_[np.full(96 * 2 - 3, 55.0), 53.0, 51.0, 51.0]}
+    sh = eng.shower_forecast(now + 900 * np.arange(8))
+    assert sh is not None and len(sh) == 8

@@ -63,7 +63,7 @@ def configure(building=None):
 
     Controlled zones must come first: index 0..NC-1 are the zones with a setpoint, NC..NZ-1 the uncontrolled
     rooms. Setpoints, emitter heat and capacities (UA) have NC columns; temperatures and states have NZ."""
-    global PASSIVE, MEASURED, ZONES, NZ, NC, CTRL, ATTIC, FLOOR, FLOOR_LEVELS, NF, TOP, NEIGH, NEIGH_V, H_AIR_PRIOR, H_FLOOR_PRIOR, INT_SHARE, SOL_PRIOR, NX, \
+    global SHOWER, PASSIVE, MEASURED, ZONES, NZ, NC, CTRL, ATTIC, FLOOR, FLOOR_LEVELS, NF, TOP, NEIGH, NEIGH_V, H_AIR_PRIOR, H_FLOOR_PRIOR, INT_SHARE, SOL_PRIOR, NX, \
         PARAM_SPEC
     b = dict(DEFAULT_BUILDING, **(building or {}))
     zs = list(b["zones"])
@@ -101,6 +101,7 @@ def configure(building=None):
     PASSIVE = np.array([0.0] * NC + [float(z.get("emitter") or 0.0) for z in zs[NC:]])
     DEFAULT_PLANT["UA_p"] = [float(v) for v in PASSIVE[NC:]]
     MEASURED = np.array([z.get("measured", True) is not False for z in zs])
+    SHOWER = next((i for i, z in enumerate(zs) if z.get("shower")), -1)   # room with the shower (or -1)
     if (~MEASURED[:NC]).any():
         raise ValueError("a controlled zone needs a temperature (its thermostat)")
     PARAM_SPEC = [
@@ -116,6 +117,7 @@ def configure(building=None):
         ("g", NZ, None, "log", 0.4),
         ("kI", 1, 0.8, "log", 0.3),
         ("b", NZ, 0.0, "lin", 200.0),
+        ("kS", 1, 0.15, "log", 0.6),       # share of the hot water drawn that warms the shower room
     ]
     return {"zones": NC, "uncontrolled": NZ - NC, "floors": NF, "neighbours": len(NEIGH), "vertical": len(NEIGH_V)}
 
@@ -208,9 +210,22 @@ def unpack(theta):
     return p
 
 
+SHOWER_B_SIGMA = 500.0   # W: the shower room's constant gain (pipes, hot-water cupboard) may be large
+
+
 def prior_sigma():
-    """Prior standard deviation per element of the fit vector (log units for log parameters)."""
-    return np.concatenate([np.full(n, s) for _, n, _, _, s in PARAM_SPEC])
+    """Prior standard deviation per element of the fit vector (log units for log parameters).
+
+    The shower room's constant gain ``b`` gets a wider prior: hot-water pipes or a cupboard can
+    give it a steady few hundred watts that should not end up as a 'disturbance'.
+    """
+    parts = []
+    for name, n, _, _, s in PARAM_SPEC:
+        a = np.full(n, float(s))
+        if name == "b" and 0 <= SHOWER < n:
+            a[SHOWER] = SHOWER_B_SIGMA
+        parts.append(a)
+    return np.concatenate(parts)
 
 
 def params_to_json(p):
@@ -378,7 +393,17 @@ def cop(plant, tw, t_out):
     return np.clip(plant["eta"] * (np.asarray(tw) + 273.15) / lift, 1.3, 8.0)
 
 
-def zone_heat_inputs(p, S, I, Qv, Tz, Iz=None):
+def shower_gain(p, Sh):
+    """Heat into the shower room (W, NZ wide) from the hot-water power drawn ``Sh`` (W)."""
+    Sh = np.asarray(Sh, float)
+    out = np.zeros(np.shape(Sh) + (NZ,)) if np.ndim(Sh) else np.zeros(NZ)
+    if SHOWER < 0 or "kS" not in p:
+        return out
+    out[..., SHOWER] = float(np.atleast_1d(p["kS"])[0]) * np.nan_to_num(Sh)
+    return out
+
+
+def zone_heat_inputs(p, S, I, Qv, Tz, Iz=None, Sh=None):
     """Known heat inputs (W) per zone except emitters: ventilation, sun, internal gains, bias.
 
     ``Iz`` (NZ,) zijn per-zone warmtegiften van geaccepteerde apparaat-koppelingen (fase 3):
@@ -389,6 +414,9 @@ def zone_heat_inputs(p, S, I, Qv, Tz, Iz=None):
     known = p["g"] * S + p["kI"][0] * INT_SHARE * I + p["b"]
     if Iz is not None:
         known = known + np.asarray(Iz, float)
+    if Sh is not None and SHOWER >= 0:
+        sh = np.ravel(np.asarray(Sh, float))
+        known = known + shower_gain(p, sh[0] if sh.size == 1 else sh)
     return known, vent
 
 
@@ -449,6 +477,8 @@ def simulate(sys, p, plant, x0, d0, inp, sp, sup, tau_d=6 * 3600.0):
     known = p["g"] * S + p["kI"][0] * INT_SHARE * np.asarray(inp["I"][:N], float)[:, None] + p["b"]
     if inp.get("Iz") is not None:            # per-zone apparaat-giften (fase 3), (N, NZ) W
         known = known + np.asarray(inp["Iz"][:N], float)
+    if inp.get("Sh") is not None:            # hot water drawn in the shower room (W)
+        known = known + shower_gain(p, np.asarray(inp["Sh"][:N], float))
     known = known + np.outer(dec ** np.arange(N), np.asarray(d0, float))        # disturbance fades out
     # heat-loss coefficient per zone that is not in the matrix: ventilation (+), closed blinds (-)
     hv = np.repeat((RHO_C * np.asarray(inp["Qv"][:N], float) / NZ)[:, None], NZ, axis=1)
@@ -604,6 +634,8 @@ def segment_sim(sys, p, data, starts, L):
     for k in range(L):
         idx = starts + k
         known, hv = zone_heat_inputs(p, data["S"][idx][:, None], data["I"][idx][:, None], data["Qv"][idx][:, None], x[:, :NZ])
+        if data.get("Sh") is not None:
+            known = known + shower_gain(p, np.asarray(data["Sh"], float)[idx])
         q = Qrad[idx] + known + hv * (data["T_o"][idx][:, None] - x[:, :NZ])
         x = x @ Ad.T + np.outer(data["T_o"][idx], Bd[:, 0]) + np.outer(data["T_att"][idx], Bd[:, 1]) + q @ Bq.T
         out[:, k] = x[:, :NZ]
@@ -950,7 +982,7 @@ def calibrate_emitters(p, plant, data, L=4 * 24, factors=(0.5, 0.7, 1.0, 1.4, 2.
                 trial[j] = float(np.clip(b0 * f, 5.0, 600.0))
                 pl["UA_p"] = [float(v) for v in trial]
                 e = closed_loop_score(p, pl, data, starts, L)
-                if e < base_err - 1e-4:
+                if e < base_err - 0.005:            # a real improvement, not noise (it drifted 0.5x a night)
                     base_err, upa = e, trial
         pl["UA_p"] = [round(float(v), 1) for v in upa]
     # passive emission of emitters in zones that do not call for heat while the heat pump runs (fan convectors,
