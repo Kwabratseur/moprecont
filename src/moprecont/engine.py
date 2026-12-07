@@ -354,6 +354,24 @@ class EngineCore:
     SHOWER_ALPHA = 0.1            # daily weight of a new day in the showering profile (~3 weeks memory)
     SHOWER_LOG_DAYS = 60
 
+    def shower_payload(self):
+        """Shower block for the dashboard: today's tally, recent events, the daily log, the learned
+        profile and parameters. None without a shower room."""
+        room = self.shower_room()
+        if room is None:
+            return None
+        from .plan import mc
+        day = dict(self._act.get("shower_day") or {})
+        day.pop("q", None), day.pop("qn", None)
+        return {"room": room.get("name"), "humidity": room.get("humidity"),
+                "source": "tank" + (" + humidity" if room.get("humidity") else ""),
+                "today": day, "events": list(self._act.get("shower_events") or [])[-40:],
+                "log": list(self._act.get("shower_log") or [])[-30:],
+                "profile": self._act.get("shower_profile"),
+                "kS": None if self._p is None or "kS" not in self._p else round(float(np.atleast_1d(self._p["kS"])[0]), 3),
+                "b": self._act.get("shower_b"),
+                "zone": mc.ZONES[mc.SHOWER] if mc.SHOWER >= 0 else None}
+
     def _home_now(self):
         h = self._act.get("presence_hist") or []
         return None if not h else h[-1].get("present")
@@ -431,6 +449,13 @@ class EngineCore:
         on = sh_w > 0
         if on and not cur.get("on"):
             cur["events"] += 1
+            ev = act.setdefault("shower_events", [])
+            ev.append([int(now), 0.0])
+            cut = now - 7 * 86400
+            while ev and ev[0][0] < cut:
+                ev.pop(0)
+        if on and act.get("shower_events"):
+            act["shower_events"][-1][1] = round(act["shower_events"][-1][1] + float(sh_w) * dt_s / 3.6e6, 2)
         cur["on"] = on
 
     def _shower_now(self):
@@ -952,6 +977,14 @@ class EngineCore:
                     "sol_ratio_h": (self._plant or {}).get("sol_ratio_h")}
             except Exception:
                 pass
+            try:
+                summary["learning"]["shower"] = self.shower_payload()
+                summary["learning"]["learned"] = learn_mod.learned_overview(
+                    self._track, self._plant, self._p, self._act, self.house.get("rooms"), self.house.get("zones"),
+                    self._track.get("price_model"), self.appliance_links() if hasattr(self, "appliance_links") else None,
+                    ((self._track.get("outlook_state") or {}).get("outlook_cal")) or None)
+            except Exception as err:
+                _LOGGER.debug("learned overview: %r", err)
             summary["learning"]["master_margin"] = learn_mod.master_margin(
                 self._track.get("master_gate"), float(cfg.get("master_offset", 0.8)))
             summary["master_learn"] = {
