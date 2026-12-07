@@ -466,3 +466,111 @@ def payload(track, info, auto_cfg, active, plant=None, prev_model_time=None):
             "status": status((fl.get("plant_info") or {}).get("unc"), (fl.get("plant_info") or {}).get("th_offset_n")),
             "fits": [{k: f.get(k) for k in ("t", "accepted", "val_new", "val_old", "reason")}
                      for f in (track.get("refits") or [])[-14:]]}
+
+
+# ------------------------------------------------------------------ what has been learned (UI)
+def _ts(t):
+    try:
+        import time as _t
+        return _t.strftime("%Y-%m-%dT%H:%M", _t.localtime(float(t)))
+    except (TypeError, ValueError):
+        return t
+
+
+def learned_overview(track, plant=None, p=None, act=None, rooms=None, zones=None, price_model=None,
+                     links=None, cal=None):
+    """One row per thing HeatMind learns: what, the value, learned from which data, when, how much
+    data, and a state (learned / learning / unknown / off). For the Learning tab.
+
+    Every argument is optional; a module without data gives a row with state 'unknown' (or none
+    when the feature is not configured), so users see what is still missing.
+    """
+    track, plant, act = track or {}, plant or {}, act or {}
+    fl = track.get("fit_last") or {}
+    pi = fl.get("plant_info") or {}
+    fit_t = fl.get("time") or (track.get("refits") or [{}])[-1].get("t")
+    unc = pi.get("unc") or {}
+    rows = []
+
+    def row(module, what, value, src, when, n=None, state=None, ratio=None):
+        if state is None:
+            state = ("geleerd" if ratio < LEARNED else "leert" if ratio < LEARNING else "onbekend") \
+                if ratio is not None else ("geleerd" if value not in (None, "", "–") else "onbekend")
+        rows.append({"module": module, "what": what, "value": value, "from": src, "when": _ts(when) if when else None,
+                     "n": n, "state": state, "ratio": ratio})
+
+    zn = [z.get("name") for z in zones or []]
+    rn = [r.get("name") for r in rooms or []]
+    val = (track.get("fit_val") or {}).get("rmse_6h") or []
+    fin = [v for v in val if v is not None and v == v]
+    row("Huismodel", "warmtecapaciteit, schil, koppelingen tussen kamers",
+        f"validatie 6 u {sum(fin) / len(fin):.2f} K" if fin else None,
+        "8 dagen kamertemperaturen, buiten, warmtepompwarmte, zon, ventilatie (nachtelijke fit)",
+        fit_t, pi.get("usable") or pi.get("steps"),
+        ratio=max([v for k, v in unc.items() if k in ("Cz", "Cm", "Hm", "K", "Kv", "k_env")] or [None]) if unc else None)
+    if plant.get("UA"):
+        row("Radiatoren", "afgifte per kamer (W/K)", ", ".join(f"{n} {v:.0f}" for n, v in zip(zn, plant["UA"])),
+            "gemeten warmte × kamer die om warmte vraagt (closed-loop zoekactie)", fit_t, pi.get("emitter_n"),
+            state="geleerd" if pi.get("emitter_used") else "leert")
+    up = plant.get("UA_p") or []
+    passive = [r for r in (rooms or []) if not r.get("controlled", True) and r.get("passive")]
+    if passive:
+        row("Radiatoren zonder thermostaat", "afgifte (W/K)",
+            ", ".join(f"{r.get('name')} {v:.0f}" for r, v in zip(passive, [v for v in up if v] or up)),
+            "gemeten warmte terwijl het CV-water stroomt, beoordeeld op de kamer en haar buren", fit_t, None,
+            state="leert")
+    if pi.get("cop_median") is not None or pi.get("stooklijn_n"):
+        row("Warmtepomp", "COP en stooklijn",
+            f"COP mediaan {pi['cop_median']:.1f}" if pi.get("cop_median") is not None else None,
+            f"warmtepompvermogen + aanvoer ({pi.get('heat_source') or '?'}), buitentemperatuur", fit_t,
+            pi.get("stooklijn_n"))
+    th, thn = plant.get("th_offset") or [], pi.get("th_offset_n") or track.get("th_offset_n") or []
+    for i, n in enumerate(zn):
+        cnt = thn[i] if i < len(thn) else None
+        row("Thermostaten", f"schakelpunt {n}", f"{th[i]:.2f} K onder setpoint" if i < len(th) else None,
+            "kwartieren waarin de thermostaat schakelt (nachtproeven)", fit_t, cnt,
+            ratio=1.0 if cnt is None else max(0.0, 1 - float(cnt) / PROBE_TARGET))
+    if p is not None and p.get("g") is not None:
+        g = p["g"]
+        row("Zon", "zonnewinst per kamer", ", ".join(f"{n} {100 * float(v):.0f} %" for n, v in zip(rn, g)),
+            "zonnestraling / PV als maat voor de zon, per kamer gefit", fit_t, None, ratio=unc.get("g"))
+    if p is not None and p.get("kI") is not None:
+        row("Interne warmte", "deel van het apparatenvermogen dat de kamers verwarmt",
+            f"{100 * float(p['kI'][0]):.0f} %", "interne-winstsensor (afgekapte kwartieren tellen voor 30 %)", fit_t,
+            None, ratio=unc.get("kI"))
+    if p is not None and p.get("b") is not None and rn:
+        row("Restwarmte", "constante warmte per kamer (W)",
+            ", ".join(f"{n} {float(v):+.0f}" for n, v in zip(rn, p["b"])), "wat de rest van het model niet verklaart",
+            fit_t, None, ratio=unc.get("b"))
+    fc = pi.get("fan_curve") or {}
+    if fc:
+        row("Ventilatie", "ventilatorstand → luchtdebiet", f"R² {fc.get('r2', 0):.2f}",
+            "ventilatorstand en ventilatiedebiet-sensor", fit_t, fc.get("n"),
+            state="geleerd" if (fc.get("r2") or 0) > 0.6 else "leert")
+    mg = track.get("master_gate") or {}
+    if mg:
+        row("Master-thermostaat", "wanneer hij de warmtepomp vrijgeeft",
+            f"50 % bij {mg['x50']:+.1f} K, 90 % bij {mg['x90']:+.1f} K" if mg.get("x90") is not None else None,
+            "offset-sweep (nacht) en schakelmomenten", None, mg.get("n"),
+            state="geleerd" if mg.get("x90") is not None else "leert")
+    sh = act.get("shower_log")
+    if act.get("shower_day") is not None or sh:
+        home = [d for d in sh or [] if d.get("home")]
+        row("Douche", "aandeel warm water dat de doucheruimte verwarmt, douchetijden",
+            f"{100 * float(np.atleast_1d(p['kS'])[0]):.0f} %" if p is not None and p.get("kS") is not None else None,
+            "daling boilervattemperatuur + stijging vocht in de doucheruimte", fit_t, len(home),
+            state="geleerd" if len(home) >= 14 else ("leert" if home or act.get("shower_profile") else "onbekend"))
+    if price_model:
+        row("Prijsvoorspeller", "prijs na de bekende uren", f"R² {price_model.get('r2', 0):.2f}",
+            "prijshistorie per uur en dag", price_model.get("t"), price_model.get("n"),
+            state="geleerd" if (price_model.get("r2") or 0) > 0.3 else "leert")
+    if links is not None:
+        row("Apparaten", "apparaat → kamer koppelingen", f"{len(links)} gekoppeld" if links else None,
+            "stroomverbruik per apparaat × temperatuurreactie per kamer", None, len(links) if links else 0,
+            state="geleerd" if links else "onbekend")
+    if cal is not None:
+        n = cal.get("n") or {}
+        row("Vooruitblik", "betrouwbaarheid per vooruitkijkdag", ", ".join(f"{k} d: {v}×" for k, v in sorted(n.items()))
+            or None, "voorspelde vs gemeten warmte per dag", None, sum(n.values()) if n else 0,
+            state="geleerd" if n and min(n.values()) >= 3 else ("leert" if n else "onbekend"))
+    return rows

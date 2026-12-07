@@ -366,3 +366,30 @@ def test_shower_room_on_the_cende_layout():
     eng._week = {"grid": now - 900 * np.arange(96 * 2)[::-1], "tank": np.r_[np.full(96 * 2 - 3, 55.0), 53.0, 51.0, 51.0]}
     sh = eng.shower_forecast(now + 900 * np.arange(8))
     assert sh is not None and len(sh) == 8
+
+
+def test_learning_payload_has_learned_overview_and_shower():
+    rooms = [dict(r) for r in DATA["rooms"]]
+    for r in rooms:
+        if r["name"] == "bathroom":
+            r.update(shower=True, humidity="sensor.bath_ah")
+    data = dict(DATA, rooms=rooms, dhw_tank="sensor.tank")
+
+    class E(CendeEngine):
+        def __init__(self, now):
+            EngineCore.__init__(self, effective_config(Entry(data)), location=(52.2, 6.9))
+            self.table = _states(now)
+            self.table["sensor.tank"] = S("sensor.tank", "52", unit_of_measurement="°C")
+            self.table["sensor.bath_ah"] = S("sensor.bath_ah", "10.3", unit_of_measurement="g/m³")
+            self.set_states(self.table)
+
+    eng = E(time.time())
+    eng.run_cycle()
+    out = eng.run_cycle()
+    lr = out.get("learning") or {}
+    rows = lr.get("learned") or []
+    mods = {r["module"] for r in rows}
+    assert {"Huismodel", "Thermostaten", "Douche"} <= mods, mods
+    assert all({"what", "value", "from", "when", "state"} <= set(r) for r in rows)
+    sh = lr.get("shower") or {}
+    assert sh.get("room") == "bathroom" and "today" in sh and "q" not in sh["today"]
