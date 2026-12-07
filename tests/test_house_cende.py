@@ -104,8 +104,8 @@ def _states(now):
 
 
 class CendeEngine(EngineCore):
-    def __init__(self, now):
-        super().__init__(effective_config(Entry(DATA)), location=(52.2, 6.9))
+    def __init__(self, now, data=None):
+        super().__init__(effective_config(Entry(data or DATA)), location=(52.2, 6.9))
         self.table = _states(now)
         self.set_states(self.table)
 
@@ -393,3 +393,21 @@ def test_learning_payload_has_learned_overview_and_shower():
     assert all({"what", "value", "from", "when", "state"} <= set(r) for r in rows)
     sh = lr.get("shower") or {}
     assert sh.get("room") == "bathroom" and "today" in sh and "q" not in sh["today"]
+
+
+def test_plant_room_gets_standing_loss_of_tank():
+    """A plant room (option plant_room) is flagged, and the tank's excess temperature over 20 °C warms
+    exactly that room through kP in the known heat inputs and the forecast."""
+    from moprecont.house import build_house
+    from moprecont.core import mpc_core as mc
+    data = dict(DATA, plant_room="office", dhw_tank="sensor.heat_pump_tank_temperature")
+    rooms = build_house(data)["rooms"]
+    assert [r["name"] for r in rooms if r.get("plant")] == ["office"]
+    assert mc.plant_excess(None) is None
+    assert float(mc.plant_excess(55.0, float("nan"), 15.0)) == 35.0
+    eng = CendeEngine(time.time(), data=data)
+    out = eng.run_cycle()
+    assert "error" not in out, out.get("error")
+    assert mc.ZONES[mc.PLANT] == "office"
+    g = mc.plant_gain(eng._p or {"kP": [2.0]}, 30.0)
+    assert g[mc.PLANT] > 0 and np.count_nonzero(g) == 1

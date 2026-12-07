@@ -63,7 +63,7 @@ def configure(building=None):
 
     Controlled zones must come first: index 0..NC-1 are the zones with a setpoint, NC..NZ-1 the uncontrolled
     rooms. Setpoints, emitter heat and capacities (UA) have NC columns; temperatures and states have NZ."""
-    global SHOWER, PASSIVE, MEASURED, ZONES, NZ, NC, CTRL, ATTIC, FLOOR, FLOOR_LEVELS, NF, TOP, NEIGH, NEIGH_V, H_AIR_PRIOR, H_FLOOR_PRIOR, INT_SHARE, SOL_PRIOR, NX, \
+    global SHOWER, PLANT, PASSIVE, MEASURED, ZONES, NZ, NC, CTRL, ATTIC, FLOOR, FLOOR_LEVELS, NF, TOP, NEIGH, NEIGH_V, H_AIR_PRIOR, H_FLOOR_PRIOR, INT_SHARE, SOL_PRIOR, NX, \
         PARAM_SPEC
     b = dict(DEFAULT_BUILDING, **(building or {}))
     zs = list(b["zones"])
@@ -102,6 +102,7 @@ def configure(building=None):
     DEFAULT_PLANT["UA_p"] = [float(v) for v in PASSIVE[NC:]]
     MEASURED = np.array([z.get("measured", True) is not False for z in zs])
     SHOWER = next((i for i, z in enumerate(zs) if z.get("shower")), -1)   # room with the shower (or -1)
+    PLANT = next((i for i, z in enumerate(zs) if z.get("plant")), -1)     # room with the tank / buffer (or -1)
     if (~MEASURED[:NC]).any():
         raise ValueError("a controlled zone needs a temperature (its thermostat)")
     PARAM_SPEC = [
@@ -118,6 +119,7 @@ def configure(building=None):
         ("kI", 1, 0.8, "log", 0.3),
         ("b", NZ, 0.0, "lin", 200.0),
         ("kS", 1, 0.15, "log", 0.6),       # share of the hot water drawn that warms the shower room
+        ("kP", 1, 2.0, "log", 0.6),        # standing loss of tank + buffer into the plant room (W/K over 20 °C)
     ]
     return {"zones": NC, "uncontrolled": NZ - NC, "floors": NF, "neighbours": len(NEIGH), "vertical": len(NEIGH_V)}
 
@@ -403,7 +405,31 @@ def shower_gain(p, Sh):
     return out
 
 
-def zone_heat_inputs(p, S, I, Qv, Tz, Iz=None, Sh=None):
+PLANT_REF_C = 20.0     # the standing loss is counted from this temperature up (≈ the plant room)
+
+
+def plant_excess(*temps):
+    """Summed excess temperature (K) of the tank / buffer over PLANT_REF_C; unknown counts as 0."""
+    out = None
+    for t in temps:
+        if t is None:
+            continue
+        v = np.clip(np.nan_to_num(np.asarray(t, float) - PLANT_REF_C, nan=0.0), 0.0, None)
+        out = v if out is None else out + v
+    return out
+
+
+def plant_gain(p, Tp):
+    """Heat into the plant room (W, NZ wide) from the excess temperature ``Tp`` (K) of tank + buffer."""
+    Tp = np.asarray(Tp, float)
+    out = np.zeros(np.shape(Tp) + (NZ,)) if np.ndim(Tp) else np.zeros(NZ)
+    if PLANT < 0 or "kP" not in p:
+        return out
+    out[..., PLANT] = float(np.atleast_1d(p["kP"])[0]) * np.nan_to_num(Tp)
+    return out
+
+
+def zone_heat_inputs(p, S, I, Qv, Tz, Iz=None, Sh=None, Tp=None):
     """Known heat inputs (W) per zone except emitters: ventilation, sun, internal gains, bias.
 
     ``Iz`` (NZ,) zijn per-zone warmtegiften van geaccepteerde apparaat-koppelingen (fase 3):
@@ -417,6 +443,9 @@ def zone_heat_inputs(p, S, I, Qv, Tz, Iz=None, Sh=None):
     if Sh is not None and SHOWER >= 0:
         sh = np.ravel(np.asarray(Sh, float))
         known = known + shower_gain(p, sh[0] if sh.size == 1 else sh)
+    if Tp is not None and PLANT >= 0:
+        tp = np.ravel(np.asarray(Tp, float))
+        known = known + plant_gain(p, tp[0] if tp.size == 1 else tp)
     return known, vent
 
 
@@ -479,6 +508,8 @@ def simulate(sys, p, plant, x0, d0, inp, sp, sup, tau_d=6 * 3600.0):
         known = known + np.asarray(inp["Iz"][:N], float)
     if inp.get("Sh") is not None:            # hot water drawn in the shower room (W)
         known = known + shower_gain(p, np.asarray(inp["Sh"][:N], float))
+    if inp.get("Tp") is not None:            # tank / buffer standing loss into the plant room
+        known = known + plant_gain(p, np.asarray(inp["Tp"][:N], float))
     known = known + np.outer(dec ** np.arange(N), np.asarray(d0, float))        # disturbance fades out
     # heat-loss coefficient per zone that is not in the matrix: ventilation (+), closed blinds (-)
     hv = np.repeat((RHO_C * np.asarray(inp["Qv"][:N], float) / NZ)[:, None], NZ, axis=1)
@@ -636,6 +667,8 @@ def segment_sim(sys, p, data, starts, L):
         known, hv = zone_heat_inputs(p, data["S"][idx][:, None], data["I"][idx][:, None], data["Qv"][idx][:, None], x[:, :NZ])
         if data.get("Sh") is not None:
             known = known + shower_gain(p, np.asarray(data["Sh"], float)[idx])
+        if data.get("Tp") is not None:
+            known = known + plant_gain(p, np.asarray(data["Tp"], float)[idx])
         q = Qrad[idx] + known + hv * (data["T_o"][idx][:, None] - x[:, :NZ])
         x = x @ Ad.T + np.outer(data["T_o"][idx], Bd[:, 0]) + np.outer(data["T_att"][idx], Bd[:, 1]) + q @ Bq.T
         out[:, k] = x[:, :NZ]

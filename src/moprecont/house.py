@@ -83,6 +83,8 @@ def build_house(data):
                 room[k] = float(r[k])
         if r.get("shower"):
             room["shower"] = True                   # hot water drawn here warms the room (shower)
+        if r.get("plant") or (data.get("plant_room") and slug(data["plant_room"]) == rid):
+            room["plant"] = True                    # tank / buffer stand here: their standing loss warms it
         if ctrl:
             room["climate"] = r.get("climate")
             zone = {"id": rid, "name": room["name"], "climate": r.get("climate"),

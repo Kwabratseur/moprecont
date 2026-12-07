@@ -291,6 +291,10 @@ def build(week, cfg, house, mc, plant):
         d["Sh"] = shower_power(col("tank"), col("rh_shower") if week.get("rh_shower") is not None else None,
                                float((cfg or {}).get("water_tank_l") or 200.0),
                                float((cfg or {}).get("water_cold_c") or 10.0), reheat=d["dhw"])
+    if week.get("tank") is not None and (any((r or {}).get("plant") for r in (cfg or {}).get("rooms") or [])
+                                         or (cfg or {}).get("plant_room")):
+        from .core import mpc_core as _mc
+        d["Tp"] = _mc.plant_excess(col("tank"), col("buffer") if week.get("buffer") is not None else None)
     if "fan" in week:
         d["fan"] = col("fan")
         d["Qv_raw"] = d["Qv"].copy()
