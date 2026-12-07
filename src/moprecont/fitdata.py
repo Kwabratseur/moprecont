@@ -109,6 +109,37 @@ def internal_check(series, cap):
             "max": round(float(a.max())), "over": round(float(np.mean(a > cap)), 3), "cap": round(float(cap))}
 
 
+SHOWER_DROP_KH = 1.2   # tank temperature falling faster than this (K/h) while not heating = a draw
+SHOWER_RH_RISE = 3.0   # %RH per quarter in the shower room that confirms a shower (when measured)
+
+
+def shower_power(tank, rh=None, tank_l=200.0, cold_c=10.0, reheat=None):
+    """Hot-water power drawn (W per quarter) from the tank temperature drop.
+
+    A draw cools the tank by V_drawn·(T_tank − T_cold)/V_tank, so the drawn heat per quarter is
+    V_tank · ρc · drop. Standing losses are slow (~0.1–0.3 K/h): only drops faster than
+    SHOWER_DROP_KH count, and never while the tank is being reheated. With the shower room's
+    humidity, a draw counts only when the humidity rises within the same or next quarter (a tap in
+    the kitchen is not a shower). Missing data = 0.
+    """
+    t = np.asarray(tank, float) if tank is not None else None
+    if t is None or t.size < 2:
+        return np.zeros(0 if t is None else t.size)
+    drop = np.concatenate([[0.0], -np.diff(t)])                      # K per quarter, + = cooling
+    drop = np.where(np.isfinite(drop), drop, 0.0)
+    q = np.where(drop * 4.0 > SHOWER_DROP_KH, drop, 0.0)
+    if reheat is not None:
+        q = np.where(np.asarray(reheat, float) > 0.5, 0.0, q)
+    if rh is not None:
+        r = np.asarray(rh, float)
+        rise = np.concatenate([[0.0], np.diff(r)])
+        rise = np.where(np.isfinite(rise), rise, np.nan)
+        conf = (rise > SHOWER_RH_RISE) | (np.roll(rise, -1) > SHOWER_RH_RISE)
+        if np.isfinite(rise).mean() > 0.5:
+            q = np.where(conf, q, 0.0)
+    return q * float(tank_l) * 4.186 * 1000.0 / 900.0               # kJ/L/K -> W
+
+
 SUSPECT_W = 0.3      # weight of a step whose inputs are known to be wrong (clipped internal gains)
 SUSPECT_TAIL = 8     # steps after it that still carry the error (2 h: the rooms react slowly)
 
@@ -243,6 +274,10 @@ def build(week, cfg, house, mc, plant):
          "Tw_meas": np.where(comp > 5, outlet, np.nan), "sup_sp": sup_sp,
          "S": col("S"), "I": cap_internal(I_raw, cap), "Qv": col("Qv"),
          "solcast": week.get("solcast"), "price": col("price")}
+    if week.get("tank") is not None and any((r or {}).get("shower") for r in (cfg or {}).get("rooms") or []):
+        d["Sh"] = shower_power(col("tank"), col("rh_shower") if week.get("rh_shower") is not None else None,
+                               float((cfg or {}).get("water_tank_l") or 200.0),
+                               float((cfg or {}).get("water_cold_c") or 10.0), reheat=d["dhw"])
     if "fan" in week:
         d["fan"] = col("fan")
         d["Qv_raw"] = d["Qv"].copy()

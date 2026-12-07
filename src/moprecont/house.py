@@ -81,6 +81,8 @@ def build_house(data):
         for k in ROOM_PRIORS:
             if r.get(k) is not None:
                 room[k] = float(r[k])
+        if r.get("shower"):
+            room["shower"] = True                   # hot water drawn here warms the room (shower)
         if ctrl:
             room["climate"] = r.get("climate")
             zone = {"id": rid, "name": room["name"], "climate": r.get("climate"),

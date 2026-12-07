@@ -346,6 +346,55 @@ class EngineCore:
             res["emitters"] = None if delivered is None else round(delivered, 1)
             res["cv_buffer"] = None if delivered is None else round(hp_q - delivered, 1)   # + charging, − discharging
         return res
+    def shower_room(self, cfg=None):
+        cfg = cfg if cfg is not None else (self.cfg or {})
+        return next((r for r in cfg.get("rooms") or [] if r.get("shower")), None)
+
+    def shower_forecast(self, grid):
+        """Expected hot water drawn in the shower room (W) per step: last week's average per quarter of
+        the day (showering habits), from the tank-drop series. None without a shower room or a tank."""
+        if self.shower_room() is None:
+            return None
+        wk = self._week or {}
+        if wk.get("tank") is None or wk.get("grid") is None:
+            return None
+        cfg = self.cfg or {}
+        sh = fitdata_mod.shower_power(wk["tank"], wk.get("rh_shower"), float(cfg.get("water_tank_l") or 200.0),
+                                      float(cfg.get("water_cold_c") or 10.0))
+        g = np.asarray(wk["grid"], float)
+        if sh.size != g.size or sh.size == 0:
+            return None
+        qod = lambda t: (np.asarray(t, float) // 900 + 0) % 96
+        prof = np.zeros(96)
+        cnt = np.zeros(96)
+        np.add.at(prof, qod(g).astype(int), sh)
+        np.add.at(cnt, qod(g).astype(int), 1)
+        prof = np.where(cnt > 0, prof / np.maximum(cnt, 1), 0.0)
+        return prof[qod(grid).astype(int)]
+
+    def _shower_now(self):
+        """Hot water drawn now (W): tank falling faster than a standing loss, confirmed by the shower
+        room's humidity when it has a sensor. 0 without a shower room or tank."""
+        room = self.shower_room()
+        cfg = self.cfg or {}
+        tank_e = cfg.get("dhw_tank") or ((cfg.get("extras") or {}).get("boiler") or {}).get("tank")
+        if room is None or not tank_e:
+            return 0.0
+        now = time.time()
+        tank = _num(self._st(tank_e))
+        rh = _num(self._st(room.get("humidity"))) if room.get("humidity") else None
+        prev = self._act.get("shower_prev")
+        self._act["shower_prev"] = [now, tank, rh]
+        if tank is None or not prev or prev[1] is None or now - prev[0] < 60:
+            return 0.0
+        dt_h = (now - prev[0]) / 3600.0
+        rate = (prev[1] - tank) / dt_h                       # K/h, + = cooling
+        if rate <= fitdata_mod.SHOWER_DROP_KH:
+            return 0.0
+        if rh is not None and prev[2] is not None and (rh - prev[2]) < fitdata_mod.SHOWER_RH_RISE / 3.0:
+            return 0.0
+        return rate * float(cfg.get("water_tank_l") or 200.0) * 4.186 * 1000.0 / 3600.0
+
     VENT_DECAY_S = 3600.0       # a boost (shower, cooking, fan's own logic) is assumed to fade with this
 
     def ventilation_forecast(self, grid, now_qv):
@@ -409,13 +458,15 @@ class EngineCore:
             q[mc.NC:] = mc.passive_heat(self._plant, np.array(tw), tz[mc.NC:], 1.0 if water else 0.0)
             first = lambda k, d=0.0: float(np.asarray(inp[k])[0]) if inp is not None and inp.get(k) is not None \
                 and len(inp[k]) else d
-            known, hv = mc.zone_heat_inputs(self._p, first("S"), first("I"), first("Qv", 60.0), Tm)
+            sh_now = self._shower_now()
+            known, hv = mc.zone_heat_inputs(self._p, first("S"), first("I"), first("Qv", 60.0), Tm, Sh=sh_now)
             vent = np.asarray(hv, float).ravel()[:mc.NZ] * (float(t_out) - Tm)
             known = np.asarray(known, float).ravel()[:mc.NZ]
             self._act["kalman_in"] = {"t": int(time.time()), "ok": True,
                                       "radiators": round(float(q[:mc.NC].sum()), 0),
                                       "passive": round(float(q[mc.NC:].sum()), 0),
-                                      "known": round(float(known.sum()), 0), "vent": round(float(vent.sum()), 0)}
+                                      "known": round(float(known.sum()), 0), "vent": round(float(vent.sum()), 0),
+                                      "shower": round(float(sh_now), 0)}
             return q + known + vent
         except Exception as err:            # never let this break the cycle: fall back to no inputs
             _LOGGER.warning("Kalman inputs failed, filter runs without them this cycle: %r", err)
@@ -683,6 +734,9 @@ class EngineCore:
         inp = fc.make_forecast_inputs(grid, t_out_series, price_series, solar_series,
                                       internal=internal, ventilation=ventilation)
         inp["Qv"] = self.ventilation_forecast(grid, ventilation)
+        sh = self.shower_forecast(grid)
+        if sh is not None:
+            inp["Sh"] = sh
         try:
             self._apply_appliance_links(inp, grid)
         except Exception:
