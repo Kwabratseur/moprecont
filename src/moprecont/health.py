@@ -231,7 +231,7 @@ def checks(cfg, lv, week=None, track=None):
              "De nachtelijke fit (of mpc_heating.fit_now) draait nog niet of heeft te weinig data.",
              "Controleer t_out en de kamertemperaturen in de recorder; draai anders mpc_heating.fit_now.")
     else:
-        q = [v for v in ((track.get("fit_val") or {}).get("rmse_6h") or []) if v is not None]
+        q = [v for v in ((track.get("fit_val") or {}).get("rmse_6h") or []) if _finite(v)]
         if q:
             qm = sum(q) / len(q)
             _chk(out, "fit", "ok" if qm <= 1.5 else "warn",
@@ -375,8 +375,8 @@ def extra_checks(cfg, get_state, track=None, week=None, ring=None, summary=None,
     # validation per zone (fit_quality / fit_uncontrolled)
     val = (track.get("fit_val") or {}).get("rmse_6h") or []
     nc = len(zones)
-    ctl = [v for v in val[:nc] if v is not None]
-    unc = [v for v in val[nc:] if v is not None]
+    ctl = [v for v in val[:nc] if _finite(v)]
+    unc = [v for v in val[nc:] if _finite(v)]      # a room without a sensor has no error (NaN)
     if ctl:
         m6 = float(_np.mean(ctl))
         worst = max(range(len(ctl)), key=lambda i: ctl[i])
@@ -687,3 +687,11 @@ def kalman_check(out, k, now):
         _chk(out, "kalman_inputs", "ok", "Kalmanfilter krijgt de bekende warmte",
              f"radiatoren {k.get('radiators', 0):.0f} W, passief {k.get('passive', 0):.0f} W, "
              f"zon/intern {k.get('known', 0):.0f} W, ventilatie {k.get('vent', 0):.0f} W")
+
+
+def _finite(v):
+    import math
+    try:
+        return v is not None and math.isfinite(float(v))
+    except (TypeError, ValueError):
+        return False

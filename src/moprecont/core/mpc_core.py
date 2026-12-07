@@ -950,7 +950,7 @@ def calibrate_emitters(p, plant, data, L=4 * 24, factors=(0.5, 0.7, 1.0, 1.4, 2.
                 trial[j] = float(np.clip(b0 * f, 5.0, 600.0))
                 pl["UA_p"] = [float(v) for v in trial]
                 e = closed_loop_score(p, pl, data, starts, L)
-                if e < base_err - 1e-4:
+                if e < base_err - 0.005:            # a real improvement, not noise (it drifted 0.5x a night)
                     base_err, upa = e, trial
         pl["UA_p"] = [round(float(v), 1) for v in upa]
     # passive emission of emitters in zones that do not call for heat while the heat pump runs (fan convectors,

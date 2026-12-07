@@ -317,3 +317,16 @@ def test_ventilation_boost_fades_to_base_in_the_plan():
     assert abs(q[0] - 189.0) < 1e-6 and abs(q[-1] - 62.0) < 0.5 and q[8] < 85 and q[16] < 65
     eng._week = None
     assert (eng.ventilation_forecast(grid, 189.0) == 189.0).all()          # no week: old behaviour
+
+
+def test_fit_checks_ignore_rooms_without_a_sensor():
+    """A room without a sensor has a NaN validation error; the health checks must not average it in."""
+    from moprecont import health
+    track = {"fitted": True, "fit_val": {"rmse_6h": [0.3, 0.2, 0.5, float("nan")], "score": 1}}
+    eng = CendeEngine(time.time())
+    out = eng.run_cycle()
+    eng._track.update(track)
+    out = eng.run_cycle()
+    txt = " ".join(c.get("title", "") for c in (out.get("health") or {}).get("checks") or [])
+    assert "nan" not in txt.lower(), txt
+    assert health._finite(0.3) and not health._finite(float("nan")) and not health._finite(None)
