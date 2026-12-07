@@ -324,6 +324,7 @@ def extra_checks(cfg, get_state, track=None, week=None, ring=None, summary=None,
     names = [z.get("name") for z in zones] + [u.get("name") for u in uncontrolled]
     water_check(out, (act or {}).get("water_last"))
     cooling_check(out, cfg, get_state, act if act is not None else {}, now)
+    shower_check(out, act or {})
     kalman_check(out, (act or {}).get("kalman_in"), now)
     # history coverage of the last week (AppDaemon 'availability')
     if week and "grid" in week:
@@ -735,3 +736,29 @@ def cooling_check(out, cfg, get_state, act, now):
          ", ".join(bad),
          "Herstart of herlaad de warmtepomp-integratie." + ("" if summer else
                                                             " In de winter loopt verwarmen er niet via; koelen wel."))
+
+
+SHOWER_B_FLAG_W = 400.0
+
+
+def shower_check(out, act):
+    """Shower room: what was detected today, and a flag when its learned constant gain grows large.
+
+    The shower room's constant gain may be a few hundred watts (pipes, a hot-water cupboard); above
+    SHOWER_B_FLAG_W it would hide a real fault (heating left on, a leaking pipe), so it is shown.
+    """
+    day = act.get("shower_day")
+    b = act.get("shower_b")
+    if day is None and b is None:
+        return
+    log = act.get("shower_log") or []
+    det = f"vandaag {day.get('events', 0)} douchebeurt(en), ≈ {day.get('kwh', 0.0):.1f} kWh warm water" if day else ""
+    if log:
+        wk = log[-7:]
+        det += f"; 7 dagen gemiddeld {sum(d['events'] for d in wk) / len(wk):.1f} per dag"
+    if b is not None and b > SHOWER_B_FLAG_W:
+        _chk(out, "shower", "warn", f"Doucheruimte: constante warmte {b:.0f} W",
+             det, "Boven 400 W: kijk of er verwarming aan staat of een leiding lekt; de storingsmelder ziet dit "
+                  "anders niet meer.")
+    else:
+        _chk(out, "shower", "ok", "Doucheruimte" + (f": constante warmte {b:.0f} W" if b is not None else ""), det)
