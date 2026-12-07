@@ -198,6 +198,8 @@ class EngineCore:
             src["tank"] = (boiler["tank"], None)
         if boiler.get("entity"):
             src["tank_sp"] = (boiler["entity"], None)
+        if cfg.get("buffer_temp") or ex.get("buffer_temp"):
+            src["buffer"] = (cfg.get("buffer_temp") or ex.get("buffer_temp"), None)
         ev = ex.get("ev") or {}
         if ev.get("entity") or ev.get("plan"):
             src["ev"] = (ev.get("entity") or ev.get("plan"), None)
@@ -458,6 +460,20 @@ class EngineCore:
             act["shower_events"][-1][1] = round(act["shower_events"][-1][1] + float(sh_w) * dt_s / 3.6e6, 2)
         cur["on"] = on
 
+    def _plant_now(self):
+        """Excess temperature (K) of tank + buffer over 20 °C now, for the plant room's standing loss;
+        None without a plant room."""
+        mc = plan_mod.mc
+        if mc.PLANT < 0:
+            return None
+        cfg = self.cfg or {}
+        ex = cfg.get("extras") or {}
+        tank_e = cfg.get("dhw_tank") or (ex.get("boiler") or {}).get("tank")
+        buf_e = cfg.get("buffer_temp") or ex.get("buffer_temp")
+        vals = [_num(self._st(e)) for e in (tank_e, buf_e) if e]
+        v = mc.plant_excess(*[x for x in vals if x is not None])
+        return None if v is None else float(v)
+
     def _shower_now(self):
         """Hot water drawn now (W), from the tank's drop over the last quarter (a short history of
         readings is kept, so a 1 K quantisation step of the standing loss never counts), confirmed by
@@ -564,7 +580,8 @@ class EngineCore:
             sh_now = self._shower_now()
             if mc.SHOWER >= 0 and self._p is not None:
                 self._act["shower_b"] = round(float(np.atleast_1d(self._p["b"])[mc.SHOWER]), 0)
-            known, hv = mc.zone_heat_inputs(self._p, first("S"), first("I"), first("Qv", 60.0), Tm, Sh=sh_now)
+            tp_now = self._plant_now()
+            known, hv = mc.zone_heat_inputs(self._p, first("S"), first("I"), first("Qv", 60.0), Tm, Sh=sh_now, Tp=tp_now)
             vent = np.asarray(hv, float).ravel()[:mc.NZ] * (float(t_out) - Tm)
             known = np.asarray(known, float).ravel()[:mc.NZ]
             self._act["kalman_in"] = {"t": int(time.time()), "ok": True,
@@ -842,6 +859,9 @@ class EngineCore:
         sh = self.shower_forecast(grid)
         if sh is not None:
             inp["Sh"] = sh
+        tp = self._plant_now()
+        if tp is not None:
+            inp["Tp"] = np.full(len(grid), tp)     # tank and buffer hold their temperature roughly
         try:
             self._apply_appliance_links(inp, grid)
         except Exception:

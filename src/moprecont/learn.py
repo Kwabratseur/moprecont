@@ -560,6 +560,13 @@ def learned_overview(track, plant=None, p=None, act=None, rooms=None, zones=None
             f"{100 * float(np.atleast_1d(p['kS'])[0]):.0f} %" if p is not None and p.get("kS") is not None else None,
             "daling boilervattemperatuur + stijging vocht in de doucheruimte", fit_t, len(home),
             state="geleerd" if len(home) >= 14 else ("leert" if home or act.get("shower_profile") else "onbekend"))
+    pr = next((r for r in rooms or [] if (r or {}).get("plant")), None)
+    if pr is not None:
+        kp = float(np.atleast_1d(p["kP"])[0]) if p is not None and p.get("kP") is not None else None
+        row("Installatieruimte", f"warmte van boilervat en buffer in {pr.get('name') or pr.get('id')}",
+            f"{kp:.1f} W/K (≈ {kp * 60:.0f} W bij een vat van 80 °C)" if kp is not None else None,
+            "temperatuur boilervat/buffer × temperatuur van de installatieruimte en buren (nachtelijke fit)",
+            fit_t, None, state="geleerd" if fit_t and kp is not None else "onbekend")
     if price_model:
         row("Prijsvoorspeller", "prijs na de bekende uren", f"R² {price_model.get('r2', 0):.2f}",
             "prijshistorie per uur en dag", price_model.get("t"), price_model.get("n"),
