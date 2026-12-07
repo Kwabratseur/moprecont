@@ -5,16 +5,20 @@ from moprecont import fitdata, health
 
 
 def test_shower_power_from_tank_drop():
-    tank = [55.0, 55.0, 52.5, 51.0, 51.0, 50.97]          # a shower in quarters 2-3, then standing loss
+    tank = [55.0, 55.0, 52.0, 48.0, 48.0, 47.0, 47.0]    # a shower in quarters 2-3, then a 1 K quantisation step
     sh = fitdata.shower_power(tank, tank_l=200)
-    assert sh[0] == 0 and sh[5] == 0                        # 0.03 K/quarter is standing loss
-    assert abs(sh[2] - 2.5 * 200 * 4186 / 900) < 1          # ≈ 2.3 kW drawn
-    assert sh[3] > 0
-    assert (fitdata.shower_power(tank, reheat=[0, 0, 1, 1, 0, 0]) [2:4] == 0).all()   # reheating: not a draw
-    rh = [60, 60, 60, 60, 60, 60]                           # no humidity rise: a kitchen tap, not a shower
-    assert (fitdata.shower_power(tank, rh=rh) == 0).all()
-    rh = [60, 60, 70, 75, 74, 73]
+    assert sh[0] == 0 and sh[5] == 0                       # a single 1 K step is standing loss, never a shower
+    assert abs(sh[2] - 3.0 * 200 * 4186 / 900) < 1 and sh[3] > 0
+    assert (fitdata.shower_power(tank, reheat=[0, 0, 1, 1, 0, 0, 0])[2:4] == 0).all()   # reheating: not a draw
+    two = fitdata.shower_power([50, 50, 48.5, 47, 47], tank_l=200)                    # 1.5 K twice: a draw
+    assert two[2] > 0 and two[3] > 0
+    ah = [10.3, 10.3, 10.3, 10.3, 10.3, 10.3, 10.3]       # no humidity rise: a kitchen tap, not a shower
+    assert (fitdata.shower_power(tank, rh=ah) == 0).all()
+    ah = [10.3, 10.3, 12.0, 14.0, 14.5, 14.0, 13.5]
+    assert fitdata.shower_power(tank, rh=ah)[2] > 0
+    rh = [57, 57, 63, 70, 72, 71, 70]                      # relative humidity works too (higher threshold)
     assert fitdata.shower_power(tank, rh=rh)[2] > 0
+    assert fitdata.humidity_is_absolute(ah) and not fitdata.humidity_is_absolute(rh)
 
 
 def _mc():

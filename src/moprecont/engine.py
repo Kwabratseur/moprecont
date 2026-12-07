@@ -6,6 +6,7 @@ A host subclasses EngineCore and provides the hooks: `_effective_cfg()` (the liv
 (lat, lon) and the async I/O (storage, history, services). HeatMind's ShadowEngine is that host.
 """
 import logging
+import datetime as _dt
 import time
 
 import numpy as np
@@ -350,31 +351,92 @@ class EngineCore:
         cfg = cfg if cfg is not None else (self.cfg or {})
         return next((r for r in cfg.get("rooms") or [] if r.get("shower")), None)
 
+    SHOWER_ALPHA = 0.1            # daily weight of a new day in the showering profile (~3 weeks memory)
+    SHOWER_LOG_DAYS = 60
+
+    def _home_now(self):
+        h = self._act.get("presence_hist") or []
+        return None if not h else h[-1].get("present")
+
     def shower_forecast(self, grid):
-        """Expected hot water drawn in the shower room (W) per step: last week's average per quarter of
-        the day (showering habits), from the tank-drop series. None without a shower room or a tank."""
+        """Expected hot water drawn in the shower room (W) per step.
+
+        The learned profile per quarter of the day (exponential, ~3 weeks, only days someone was
+        home), seeded from last week's tank-drop series. Zero for hours the presence forecast says
+        nobody is home. None without a shower room or a tank.
+        """
         if self.shower_room() is None:
             return None
+        prof = self._act.get("shower_profile")
+        if prof is None:
+            prof = self._seed_shower_profile()
+            if prof is None:
+                return None
+            self._act["shower_profile"] = [round(float(v), 1) for v in prof]
+        prof = np.asarray(prof, float)
+        grid = np.asarray(grid, float)
+        out = prof[((grid // 900) % 96).astype(int)]
+        try:
+            pf = self._presence_forecast(float(grid[0]), hours=int(len(grid) * 900 / 3600) + 2)
+            base = grid[0] - grid[0] % 3600
+            away = np.array([pf[int((t - base) // 3600)] is False for t in grid])
+            out = np.where(away, 0.0, out)
+        except Exception:
+            pass
+        return out
+
+    def _seed_shower_profile(self):
         wk = self._week or {}
         if wk.get("tank") is None or wk.get("grid") is None:
             return None
         cfg = self.cfg or {}
         sh = fitdata_mod.shower_power(wk["tank"], wk.get("rh_shower"), float(cfg.get("water_tank_l") or 200.0),
-                                      float(cfg.get("water_cold_c") or 10.0))
+                                      float(cfg.get("water_cold_c") or 10.0), reheat=None)
         g = np.asarray(wk["grid"], float)
         if sh.size != g.size or sh.size == 0:
             return None
-        qod = lambda t: (np.asarray(t, float) // 900 + 0) % 96
-        prof = np.zeros(96)
-        cnt = np.zeros(96)
-        np.add.at(prof, qod(g).astype(int), sh)
-        np.add.at(cnt, qod(g).astype(int), 1)
-        prof = np.where(cnt > 0, prof / np.maximum(cnt, 1), 0.0)
-        return prof[qod(grid).astype(int)]
+        q = ((g // 900) % 96).astype(int)
+        prof, cnt = np.zeros(96), np.zeros(96)
+        np.add.at(prof, q, sh)
+        np.add.at(cnt, q, 1)
+        return np.where(cnt > 0, prof / np.maximum(cnt, 1), 0.0)
+
+    def _shower_day(self, now, sh_w, dt_s):
+        """Accumulate today's detections per quarter; at the day change fold the day into the profile
+        (only when someone was home most of it) and append it to the shower log (estimate kWh, count)."""
+        act = self._act
+        day = _dt.date.fromtimestamp(now).isoformat()
+        cur = act.get("shower_day")
+        if cur and cur.get("date") != day:
+            home = cur.get("home_n", 0) >= 0.5 * max(cur.get("n", 1), 1)
+            if home and act.get("shower_profile") is not None:
+                prof = np.asarray(act["shower_profile"], float)
+                new = np.asarray(cur["q"], float) / np.maximum(np.asarray(cur["qn"], float), 1)
+                act["shower_profile"] = [round(float(v), 1) for v in (1 - self.SHOWER_ALPHA) * prof
+                                         + self.SHOWER_ALPHA * new]
+            log = act.setdefault("shower_log", [])
+            log.append({"date": cur["date"], "events": cur.get("events", 0), "kwh": round(cur.get("kwh", 0.0), 2),
+                        "home": bool(home), "source": "tank"})
+            del log[:-self.SHOWER_LOG_DAYS]
+            cur = None
+        if cur is None:
+            cur = act["shower_day"] = {"date": day, "q": [0.0] * 96, "qn": [0] * 96, "kwh": 0.0, "events": 0,
+                                       "n": 0, "home_n": 0, "on": False}
+        k = int((now // 900) % 96)
+        cur["q"][k] += float(sh_w)
+        cur["qn"][k] += 1
+        cur["n"] += 1
+        cur["home_n"] += 1 if self._home_now() is not False else 0
+        cur["kwh"] += float(sh_w) * dt_s / 3.6e6
+        on = sh_w > 0
+        if on and not cur.get("on"):
+            cur["events"] += 1
+        cur["on"] = on
 
     def _shower_now(self):
-        """Hot water drawn now (W): tank falling faster than a standing loss, confirmed by the shower
-        room's humidity when it has a sensor. 0 without a shower room or tank."""
+        """Hot water drawn now (W), from the tank's drop over the last quarter (a short history of
+        readings is kept, so a 1 K quantisation step of the standing loss never counts), confirmed by
+        the shower room's humidity rise when it has a sensor. 0 without a shower room or tank."""
         room = self.shower_room()
         cfg = self.cfg or {}
         tank_e = cfg.get("dhw_tank") or ((cfg.get("extras") or {}).get("boiler") or {}).get("tank")
@@ -382,18 +444,34 @@ class EngineCore:
             return 0.0
         now = time.time()
         tank = _num(self._st(tank_e))
-        rh = _num(self._st(room.get("humidity"))) if room.get("humidity") else None
-        prev = self._act.get("shower_prev")
-        self._act["shower_prev"] = [now, tank, rh]
-        if tank is None or not prev or prev[1] is None or now - prev[0] < 60:
+        hum_st = self._st(room.get("humidity")) if room.get("humidity") else None
+        hum = _num(hum_st)
+        unit = (hum_st.attributes.get("unit_of_measurement") if hum_st is not None else "") or ""
+        hist = [h for h in self._act.get("shower_hist") or [] if now - h[0] <= 1800]
+        prev_t = hist[-1][0] if hist else None
+        hist.append([now, tank, hum])
+        self._act["shower_hist"] = hist
+        if tank is None:
             return 0.0
-        dt_h = (now - prev[0]) / 3600.0
-        rate = (prev[1] - tank) / dt_h                       # K/h, + = cooling
-        if rate <= fitdata_mod.SHOWER_DROP_KH:
-            return 0.0
-        if rh is not None and prev[2] is not None and (rh - prev[2]) < fitdata_mod.SHOWER_RH_RISE / 3.0:
-            return 0.0
-        return rate * float(cfg.get("water_tank_l") or 200.0) * 4.186 * 1000.0 / 3600.0
+        win = [h for h in hist if now - h[0] <= 960 and h[1] is not None]
+        if len(win) < 2 or now - win[0][0] < 240:
+            sh = 0.0
+        else:
+            drop = max(h[1] for h in win) - tank                    # K over the last quarter
+            sh = 0.0
+            if drop >= fitdata_mod.SHOWER_DROP_K:
+                sh = drop * float(cfg.get("water_tank_l") or 200.0) * 4.186 * 1000.0 / 900.0
+                hums = [h[2] for h in win if h[2] is not None]
+                if hum is not None and len(hums) >= 2:
+                    absolute = "g/m" in unit or (unit == "" and hum < 28)
+                    thr = fitdata_mod.SHOWER_AH_RISE if absolute else fitdata_mod.SHOWER_RH_RISE
+                    if hum - min(hums) < thr:
+                        sh = 0.0
+        try:
+            self._shower_day(now, sh, (now - prev_t) if prev_t else 0.0)
+        except Exception as err:
+            _LOGGER.debug("shower day: %r", err)
+        return sh
 
     VENT_DECAY_S = 3600.0       # a boost (shower, cooking, fan's own logic) is assumed to fade with this
 
@@ -459,6 +537,8 @@ class EngineCore:
             first = lambda k, d=0.0: float(np.asarray(inp[k])[0]) if inp is not None and inp.get(k) is not None \
                 and len(inp[k]) else d
             sh_now = self._shower_now()
+            if mc.SHOWER >= 0 and self._p is not None:
+                self._act["shower_b"] = round(float(np.atleast_1d(self._p["b"])[mc.SHOWER]), 0)
             known, hv = mc.zone_heat_inputs(self._p, first("S"), first("I"), first("Qv", 60.0), Tm, Sh=sh_now)
             vent = np.asarray(hv, float).ravel()[:mc.NZ] * (float(t_out) - Tm)
             known = np.asarray(known, float).ravel()[:mc.NZ]

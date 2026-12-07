@@ -109,32 +109,45 @@ def internal_check(series, cap):
             "max": round(float(a.max())), "over": round(float(np.mean(a > cap)), 3), "cap": round(float(cap))}
 
 
-SHOWER_DROP_KH = 1.2   # tank temperature falling faster than this (K/h) while not heating = a draw
-SHOWER_RH_RISE = 3.0   # %RH per quarter in the shower room that confirms a shower (when measured)
+SHOWER_DROP_K = 3.0      # tank drop within one quarter that counts as a draw (sensors resolve ~1 K:
+                         # a single quantisation step of the standing loss must never look like a shower)
+SHOWER_DROP_2Q = 1.0     # ... or this much in each of two consecutive quarters
+SHOWER_RH_RISE = 3.0     # %RH per quarter that confirms a shower (relative humidity)
+SHOWER_AH_RISE = 0.8     # g/m³ per quarter that confirms a shower (absolute humidity, preferred)
+
+
+def humidity_is_absolute(h):
+    """Absolute humidity (g/m³) runs ~3-25, relative (%) ~30-100: judged on the median."""
+    a = np.asarray(h, float)
+    a = a[np.isfinite(a)]
+    return bool(a.size) and float(np.median(a)) < 28.0
 
 
 def shower_power(tank, rh=None, tank_l=200.0, cold_c=10.0, reheat=None):
     """Hot-water power drawn (W per quarter) from the tank temperature drop.
 
     A draw cools the tank by V_drawn·(T_tank − T_cold)/V_tank, so the drawn heat per quarter is
-    V_tank · ρc · drop. Standing losses are slow (~0.1–0.3 K/h): only drops faster than
-    SHOWER_DROP_KH count, and never while the tank is being reheated. With the shower room's
-    humidity, a draw counts only when the humidity rises within the same or next quarter (a tap in
-    the kitchen is not a shower). Missing data = 0.
+    V_tank · ρc · drop. A quarter counts as a draw when the tank falls at least SHOWER_DROP_K in it,
+    or at least SHOWER_DROP_2Q in it and in the next or previous quarter, and never while the tank
+    is reheated. With the shower room's humidity (absolute g/m³ preferred, relative % also works) a
+    draw only counts when the humidity rises in the same or the next quarter: a kitchen tap is not
+    a shower. Missing data = 0.
     """
     t = np.asarray(tank, float) if tank is not None else None
     if t is None or t.size < 2:
         return np.zeros(0 if t is None else t.size)
     drop = np.concatenate([[0.0], -np.diff(t)])                      # K per quarter, + = cooling
     drop = np.where(np.isfinite(drop), drop, 0.0)
-    q = np.where(drop * 4.0 > SHOWER_DROP_KH, drop, 0.0)
+    two = (drop >= SHOWER_DROP_2Q) & ((np.roll(drop, -1) >= SHOWER_DROP_2Q) | (np.roll(drop, 1) >= SHOWER_DROP_2Q))
+    q = np.where((drop >= SHOWER_DROP_K) | two, drop, 0.0)
     if reheat is not None:
         q = np.where(np.asarray(reheat, float) > 0.5, 0.0, q)
     if rh is not None:
         r = np.asarray(rh, float)
+        thr = SHOWER_AH_RISE if humidity_is_absolute(r) else SHOWER_RH_RISE
         rise = np.concatenate([[0.0], np.diff(r)])
         rise = np.where(np.isfinite(rise), rise, np.nan)
-        conf = (rise > SHOWER_RH_RISE) | (np.roll(rise, -1) > SHOWER_RH_RISE)
+        conf = (rise > thr) | (np.roll(rise, -1) > thr)
         if np.isfinite(rise).mean() > 0.5:
             q = np.where(conf, q, 0.0)
     return q * float(tank_l) * 4.186 * 1000.0 / 900.0               # kJ/L/K -> W

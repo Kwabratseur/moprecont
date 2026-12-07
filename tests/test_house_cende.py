@@ -354,10 +354,15 @@ def test_shower_room_on_the_cende_layout():
     eng.run_cycle()
     from moprecont.plan import mc
     assert mc.ZONES[mc.SHOWER] == "bathroom"
-    eng._act["shower_prev"] = [time.time() - 300, 55.0, 60.0]       # 5 min ago
-    eng.table["sensor.tank"] = S("sensor.tank", "53.5", unit_of_measurement="°C")   # 18 K/h: a shower
-    eng.table["sensor.bath_rh"] = S("sensor.bath_rh", "68", unit_of_measurement="%")
+    t = time.time()
+    eng._act["shower_hist"] = [[t - 600, 55.0, 60.0], [t - 300, 52.0, 64.0]]      # readings of the last 10 min
+    eng.table["sensor.tank"] = S("sensor.tank", "48.0", unit_of_measurement="°C")   # 7 K in 10 min: a shower
+    eng.table["sensor.bath_rh"] = S("sensor.bath_rh", "70", unit_of_measurement="%")
     assert eng._shower_now() > 1000
+    assert eng._act["shower_day"]["events"] == 1
+    eng._act["shower_hist"] = [[t - 600, 55.0, 60.0], [t - 300, 55.0, 60.0]]
+    eng.table["sensor.tank"] = S("sensor.tank", "54.0", unit_of_measurement="°C")   # 1 K step: standing loss
+    assert eng._shower_now() == 0
     eng._week = {"grid": now - 900 * np.arange(96 * 2)[::-1], "tank": np.r_[np.full(96 * 2 - 3, 55.0), 53.0, 51.0, 51.0]}
     sh = eng.shower_forecast(now + 900 * np.arange(8))
     assert sh is not None and len(sh) == 8
