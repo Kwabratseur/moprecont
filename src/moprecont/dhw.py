@@ -242,7 +242,7 @@ def demand_steps(grid, t_ready, t_until, total_k, profile=None):
     return total_k * w / w.sum()
 
 
-def simulate(grid, tank_now, sp_steps, prof, demand_k=None, boost=1.0):
+def simulate(grid, tank_now, sp_steps, prof, demand_k=None, boost=1.0, cold_c=10.0):
     """Tank temperature per step with explicit shower draws: standing loss (the quiet hours of the
     learned profile), the draws in ``demand_k``, and the heat pump reloading at the learned rise
     once the tank falls ``hyst`` below the setpoint. The standing loss scales with the tank's excess
@@ -259,6 +259,7 @@ def simulate(grid, tank_now, sp_steps, prof, demand_k=None, boost=1.0):
         sp = float(sp_steps[min(k, len(sp_steps) - 1)])
         # standing loss grows with the tank's excess over the room (learned at ~50 °C)
         T -= loss_q * max(T - 20.0, 0.0) / 30.0 + (float(demand_k[k]) if demand_k is not None else 0.0)
+        T = max(T, float(cold_c))            # an empty tank holds cold inlet water, not less
         if not loading and T < sp - hyst:
             loading = True
         add = 0.0
@@ -339,7 +340,11 @@ def deadline_plan(grid, price, tank_now, prof, demand, cfg, base_sp, now=None, m
                 # heat still in the tank after the window is not lost: credit it at the average price,
                 # so a plan that simply ends the evening colder does not look cheaper
                 cost -= max(float(sim[-1]) - floor, 0.0) * p_avg / cop0
-                key = (short > 0.05, round(short, 1), round(cost, 4), Tw, Tp or 0)
+                # feasible: cheapest, then coolest. Not feasible: smallest shortfall, then reheat as
+                # hard as allowed (the hottest window setpoint), cost last
+                infeasible = short > 0.05
+                key = ((True, round(short, 1), -Tw, -(Tp or 0), round(cost, 4)) if infeasible
+                       else (False, 0.0, round(cost, 4), Tw, Tp or 0))
                 if best is None or key < best[0]:
                     best = (key, Tp, s, Tw, sp, sim, loaded, short, cost)
     _, Tp, s, Tw, sp, sim, loaded, short, cost = best
