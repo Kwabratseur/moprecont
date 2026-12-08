@@ -411,3 +411,24 @@ def test_plant_room_gets_standing_loss_of_tank():
     assert mc.ZONES[mc.PLANT] == "office"
     g = mc.plant_gain(eng._p or {"kP": [2.0]}, 30.0)
     assert g[mc.PLANT] > 0 and np.count_nonzero(g) == 1
+
+
+def test_outlook_calibration_survives_idle_power_gaps():
+    """A heat-pump power sensor only records changes: hours at the same standby watts must not make a
+    finished day 'incomplete' for the band calibration (the week keeps P for 6 h, the check needs 18 h)."""
+    from datetime import date, datetime, timedelta
+    from moprecont import ensemble as E
+    from moprecont.series import series_from_rows
+    from moprecont import week as W
+    st, d0 = {}, date(2026, 12, 1)
+    for k in range(5):
+        today = d0 + timedelta(days=k)
+        daily = [{"date": (today + timedelta(days=L)).isoformat(), "lead": L, "partial": L == 0,
+                  "heat_p10": 8, "heat_p50": 10, "heat_p90": 13} for L in range(7)]
+        E.log_outlook(st, daily, today.isoformat())
+        end = datetime.combine(today, datetime.min.time()).timestamp()
+        g = np.arange(end - 8 * 86400, end, 900.0)
+        rows = [(t, "1200" if (t // 3600) % 24 in (6, 7, 18) else "50") for t in g[::16]]   # 4-hourly rows
+        P = series_from_rows(rows, g, max_age=W.SLOW_MAX_AGE)
+        cal = E.update_cal(st, {"grid": g, "P": P, "dhw": np.zeros(len(g))}, today)
+    assert cal["history"] and cal["n"].get("1", 0) >= 3 and not cal["waiting"]

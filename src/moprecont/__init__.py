@@ -4,4 +4,4 @@ The thermal RC model, its nightly fit, the 36 h optimiser, the 7-day ensemble ou
 supporting pieces (price model, heat flows, cooling, learning, trust, health checks) behind the
 HeatMind Home Assistant integration, as a plain Python library (numpy only).
 """
-__version__ = "0.10.0"
+__version__ = "0.10.1"

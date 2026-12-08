@@ -214,7 +214,7 @@ def measured_heating_kwh(week, date_iso):
     P = week["P"][sel]
     dhw = week["dhw"][sel] if "dhw" in week else np.zeros(sel.sum())
     ok = np.isfinite(P)
-    if ok.sum() < 88:
+    if ok.sum() < 72:                     # 18 of 24 h known: scaled up to the full day below
         return None
     heat = P[ok] * (1 - np.nan_to_num(dhw[ok]))
     return float(heat.sum() * DT / 3.6e6 * 96 / ok.sum())
@@ -248,12 +248,13 @@ def update_cal(state, week, today):
     the same day instead of a day later.
     """
     log = state.get("outlook_log", {})
-    errs, hist = {}, []
+    errs, hist, waiting = {}, [], []
     for date_iso, leads in sorted(log.items()):
         if datetime.fromisoformat(date_iso).date() >= today:
             continue
         meas = measured_heating_kwh(week, date_iso)
         if meas is None:
+            waiting.append(date_iso)              # shown in the UI: why a finished day is not compared
             continue
         fc = {}
         for L, v in leads.items():
@@ -272,7 +273,8 @@ def update_cal(state, week, today):
             factor[L] = round(float(np.clip(np.sqrt(np.mean(z ** 2)), 0.7, 3.0)), 2)
     state["outlook_cal"] = {"factor": factor, "n": {L: len(v) for L, v in errs.items()},
                             "bias": {L: round(float(np.mean([b for _, b in v[-14:]])), 2) for L, v in errs.items()},
-                            "history": hist[-10:]}
+                            "history": hist[-10:], "waiting": waiting[-7:],
+                            "logged": sorted(k for k in log if k < today.isoformat())[-7:]}
     cut = (today - timedelta(days=8)).isoformat()
     state["outlook_log"] = {k: v for k, v in log.items() if k >= cut}
     return state["outlook_cal"]
