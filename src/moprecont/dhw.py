@@ -206,7 +206,7 @@ def window_hours(cfg, weekday):
     r = _hm(cfg.get("ready_by_we") if we and cfg.get("ready_by_we") else cfg.get("ready_by"), "18:30")
     u = _hm(cfg.get("until_we") if we and cfg.get("until_we") else cfg.get("until"), "21:30")
     if u <= r:
-        u = r + 3.0
+        u += 24.0                     # the window runs past midnight (22:00 - 00:30)
     return r, u
 
 
@@ -214,7 +214,7 @@ def next_window(now, cfg):
     """(t_ready, t_until) epoch of the coming evening window: today's while it has not ended yet
     (t_ready may lie in the past while it runs), else tomorrow's."""
     import datetime as _dt
-    for d in (0, 1, 2):
+    for d in (-1, 0, 1, 2):            # -1: yesterday's window may still run past midnight
         day = _dt.datetime.fromtimestamp(now).replace(hour=0, minute=0, second=0, microsecond=0) + _dt.timedelta(days=d)
         r, u = window_hours(cfg, day.weekday())
         t_r = (day + _dt.timedelta(hours=r)).timestamp()
@@ -319,7 +319,7 @@ def deadline_plan(grid, price, tank_now, prof, demand, cfg, base_sp, now=None, m
     else:
         starts = [k for k in range(0, len(grid), 2) if t_ready - lead <= grid[k] < t_ready] or [0]
     lo = int(np.ceil(min_c))
-    hi = int(np.floor(max_c))
+    hi = max(lo, int(np.floor(max_c)))          # a maximum below the boiler's minimum: plan at the minimum
     pre_opts = [None] if in_window_now else list(range(lo, hi + 1))
     win_opts = sorted(set(int(np.ceil(v)) for v in np.arange(max(lo, floor + hyst), hi + 1, 1.0)) | {lo})
     cop0, cpk = float(cfg["cop"]), float(cfg["cop_per_k"])

@@ -1961,8 +1961,13 @@ class EngineCore:
             import datetime as _dt
             t_r, _t_u = dhw_mod.next_window(now, dcfg)
             window = dhw_mod.window_hours(dcfg, _dt.datetime.fromtimestamp(t_r or now).weekday())
+        weekend = None
+        if dhw_mod.window_hours(dcfg, 0) != dhw_mod.window_hours(dcfg, 5):   # only when the weekend differs
+            import datetime as _dt
+            t_r, _t_u = dhw_mod.next_window(now, dcfg)
+            weekend = _dt.datetime.fromtimestamp(t_r or now).weekday() >= 5
         stt = sh_mod.stats(self._act.get("showers") or {}, self._showers_cfg(cfg), now=now, window=window,
-                           manual_n=man_n, manual_min=man_min)
+                           manual_n=man_n, manual_min=man_min, weekend=weekend)
         stt["window"] = [round(window[0], 2), round(window[1], 2)]
         return stt
 
@@ -2194,6 +2199,8 @@ class EngineCore:
                 urgent = bool(lifted) and lifted[0][1] > plan[0][1] + 0.4
                 plan = lifted
             cur = self._snum(bcfg2["entity"])
+            if cur is None and str(bcfg2["entity"]).startswith("water_heater."):
+                cur = self._snum(bcfg2["entity"], "temperature")     # its state is the operation mode
             sp, why, allowed = dhw_mod.boiler_write(
                 plan, bcfg2, now=now, last_write=act.get("dhw_last_write", 0.0),
                 comfort_until_ts=until, cur=cur, urgent=urgent)
@@ -2210,15 +2217,16 @@ class EngineCore:
             if dl:
                 out["boiler"]["deadline"] = {k: v for k, v in dl.items() if k not in ("sp_steps", "tank_pred")}
                 out["boiler"]["deadline"]["tank_pred"] = [round(float(v), 1) for v in dl["tank_pred"]]
+            # boost: the actuator turns it on when asked and only ever turns off a boost HeatMind
+            # itself turned on (act["dhw_boost_on"], cleared by the actuator once it is really off),
+            # so a family's own boost automation is left alone
             if dl and dl.get("boost") is not None:
                 out["boiler"]["boost"] = dl["boost"]
-                act["dhw_boost_on"] = bool(dl["boost"]["on"])
             elif act.get("dhw_boost_on") and bcfg2.get("boost"):
-                # the plan was switched off while HeatMind had the boost on: hand it back once (off),
-                # never touch it again after that (the user's own automation may drive it)
-                out["boiler"]["boost"] = {"entity": bcfg2["boost"], "on": False, "reason": "tapwaterplan uit",
+                out["boiler"]["boost"] = {"entity": bcfg2["boost"], "on": False,
+                                          "reason": "tapwaterplan uit" if not self._dhw_settings(cfg, bcfg2)[0]
+                                          else "geen tapwaterplan deze cyclus",
                                           "on_option": bcfg2.get("boost_on"), "off_option": bcfg2.get("boost_off")}
-                act["dhw_boost_on"] = False
             # setpoint per step (hourly plan, then held) and the expected tank temperature
             try:
                 sp_steps = np.full(len(grid), float(sp if sp is not None else (cur or bcfg2["min"])))

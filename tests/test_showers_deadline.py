@@ -181,3 +181,62 @@ def test_boost_only_inside_the_window_and_only_when_short():
     assert not on, why
     q = dhw.deadline_plan(_grid(), _price(), 50.0, PROF, _demand(4, 8.0), cfg, np.full(144, 45.0), now=NOW)
     assert not dhw.boost_decision(q, 43.0, PROF, 30.0, NOW, cfg)[0]       # 12:00: not in the window
+
+
+# ------------------------------------------------------------------ found in review (Dec 2026)
+def test_slowly_drying_bathroom_is_not_a_second_shower():
+    """After a shower the humidity decays slowly; a small uptick while it is still damp used to
+    restart detection from the old baseline and log a phantom shower with the same drop."""
+    cfg, st = showers.merge(), showers.new_state()
+    t0, tank, rh, evs = DAY0 + 18 * 3600, 55.0, 60.0, []
+    for m in range(120):
+        if 30 <= m < 38:
+            tank -= 1
+            rh = min(98, rh + 2.5)
+        elif m in (50, 51):
+            rh += 0.3
+        elif m > 38:
+            rh = max(60, rh - 0.3)
+        showers.add_sample(st, t0 + m * 60, round(tank * 2) / 2, round(rh, 1), None, False, cfg)
+        ev = showers.step(st, cfg)
+        if ev:
+            evs.append(ev)
+    assert len(evs) == 1 and abs(evs[0]["min"] - 8) <= 1.5, evs
+
+
+def test_window_past_midnight():
+    cfg = dhw.merge_deadline({"ready_by": "22:00", "until": "00:30"})
+    tue_0015 = DAY0 + 2 * 86400 + 15 * 60                 # Wednesday 00:15, inside Tuesday's window
+    r, u = dhw.next_window(tue_0015, cfg)
+    assert dt.datetime.fromtimestamp(r).strftime("%a %H:%M") == "Tue 22:00", dt.datetime.fromtimestamp(r)
+    assert dt.datetime.fromtimestamp(u).strftime("%a %H:%M") == "Wed 00:30", dt.datetime.fromtimestamp(u)
+    assert showers.in_window(tue_0015, dhw.window_hours(cfg, 1))
+    # a shower at 00:10 belongs to the evening before
+    win = dhw.window_hours(cfg, 1)
+    assert showers._evening_date(tue_0015, win) == dt.date.fromtimestamp(DAY0 + 1 * 86400)
+    assert showers._evening_date(DAY0 + 1 * 86400 + 22.5 * 3600, win) == dt.date.fromtimestamp(DAY0 + 1 * 86400)
+
+
+def test_weekend_demand_comes_from_weekends_only():
+    """Saturday morning showers must not be averaged with weekday mornings without any."""
+    st = showers.new_state()
+    evs = []
+    for d in range(21):
+        day = DAY0 + d * 86400
+        showers.mark_day(st, day + 12 * 3600)
+        if dt.datetime.fromtimestamp(day).weekday() >= 5:
+            evs += [{"t": int(day + 9.5 * 3600 + i * 1800), "end": 0, "min": 9, "drop_k": 9.0, "kwh": 2.1,
+                     "litres": 70, "src": "humidity", "partial": False} for i in range(3)]
+    st["events"] = evs
+    now = DAY0 + 21 * 86400 + 7 * 3600
+    we = showers.stats(st, now=now, window=(9.0, 11.0), weekend=True)
+    mixed = showers.stats(st, now=now, window=(9.0, 11.0))
+    assert we["n_evening_hi"] == 3 and we["drop_evening_hi_k"] >= 27, we
+    assert mixed["n_evening"] == 0 and we["n_evening"] == 3, (mixed, we)   # weekdays without showers drag it down
+
+
+def test_maximum_below_the_boiler_minimum_does_not_crash():
+    cfg = dhw.merge_deadline({})
+    p = dhw.deadline_plan(_grid(), _price(), 47.0, PROF, _demand(2, 5.0), cfg, np.full(144, 45.0), now=NOW,
+                          min_c=45.0, max_c=40.0)
+    assert p is not None and p["target"] == 45.0, p

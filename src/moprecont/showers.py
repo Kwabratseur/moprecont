@@ -101,15 +101,15 @@ def step(state, cfg=None):
     if not on:
         started = False
         src = None
+        # never look back past the end of the previous shower: its drop / humidity is not a new one
+        since = max(t - 600, float(state.get("last_end") or 0.0))
         if has_hum and hum is not None:
-            base = _window(s, t - 1200, t - 60, 2)
+            base = _window(s, max(t - 1200, float(state.get("last_end") or 0.0)), t - 60, 2)
             if base:
                 rise = cfg["ah_rise"] if _is_absolute(hum) else cfg["rh_rise"]
                 prev = [x[2] for x in s[-3:-1] if x[2] is not None]
                 if hum - min(base) >= rise and prev and hum > prev[-1]:
                     started, src = True, "humidity"
-        # never look back past the end of the previous shower: its drop is not a new one
-        since = max(t - 600, float(state.get("last_end") or 0.0))
         if not started and not has_hum and tank is not None:
             recent = _window(s, since, t, 1)
             loading = any(x[4] for x in s if since <= x[0] <= t)
@@ -123,9 +123,10 @@ def step(state, cfg=None):
             # the shower began when the signal started to move, a few samples back
             t0 = t
             if src == "humidity":
-                base_min = min(_window(s, t - 1200, t - 60, 2))
+                lo_t = max(t - 1200, float(state.get("last_end") or 0.0))
+                base_min = min(_window(s, lo_t, t - 60, 2))
                 for x in reversed(s[:-1]):
-                    if x[2] is None or x[2] <= base_min + 0.5:
+                    if x[0] <= lo_t or x[2] is None or x[2] <= base_min + 0.5:
                         t0 = x[0]
                         break
                     t0 = x[0]
@@ -215,14 +216,27 @@ def in_window(t, window):
     lt = _time.localtime(t)
     h = lt.tm_hour + lt.tm_min / 60.0
     a, b = window
+    if b > 24.0:                                   # a window running past midnight, e.g. (22, 24.5)
+        return h >= a or h < b - 24.0
     return a <= h < b if a <= b else (h >= a or h < b)
 
 
-def stats(state, cfg=None, now=None, window=None, manual_n=None, manual_min=None):
+def _evening_date(t, window):
+    """The evening an event belongs to: after midnight inside a window that started the day before,
+    that previous day."""
+    d = _dt.datetime.fromtimestamp(t)
+    if window and window[1] > 24.0 and d.hour + d.minute / 60.0 < window[1] - 24.0:
+        d -= _dt.timedelta(days=1)
+    return d.date()
+
+
+def stats(state, cfg=None, now=None, window=None, manual_n=None, manual_min=None, weekend=None):
     """What the family uses, from the measured showers (defaults until enough were measured).
 
     window: (start_h, end_h) local hours of the evening the plan covers (e.g. (18.5, 21.5)).
     manual_n / manual_min: the Goals-page overrides (0/None = learn).
+    weekend: True/False counts only Saturdays-Sundays / weekdays for the evening figures (the
+    weekend window differs), None counts every day.
 
     Returns per shower (minutes, drop K, litres, kWh, K per minute), per evening (showers and drop
     at the median and at the ``pct`` percentile), the number of measured showers, and the source.
@@ -254,13 +268,15 @@ def stats(state, cfg=None, now=None, window=None, manual_n=None, manual_min=None
         drop = kpm * minutes
         litres = litres / max(float(np.median([e["min"] for e in evs])) if learned else float(cfg["default_min"]), 1.0) * minutes
     # per evening: count and drop on the days the detector ran
+    same = (lambda iso: True) if weekend is None else \
+        (lambda iso: (_dt.date.fromisoformat(iso).weekday() >= 5) == bool(weekend))
     days = sorted(d for d in (state.get("days") or {}) if d >= _dt.date.fromtimestamp(cut).isoformat()
-                  and d < _dt.date.fromtimestamp(now).isoformat())
+                  and d < _dt.date.fromtimestamp(now).isoformat() and same(d))
     per_day = {d: [0, 0.0] for d in days}
     for e in evs:
         if not in_window(e["t"], window):
             continue
-        d = _dt.date.fromtimestamp(e["t"]).isoformat()
+        d = _evening_date(e["t"], window).isoformat()
         if d in per_day:
             per_day[d][0] += 1
             per_day[d][1] += e["drop_k"] if e.get("drop_k") is not None else drop
