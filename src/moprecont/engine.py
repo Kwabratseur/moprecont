@@ -792,7 +792,10 @@ class EngineCore:
         now = time.time()
         grid = np.arange(now, now + n * plan_mod.mc.DT, plan_mod.mc.DT, dtype=float)
         wf_attrs = self._weather_attrs(cfg)
-        t_out_series = fc.weather_to_t_out(wf_attrs, grid)
+        t_meas = _num(self._st(cfg.get("t_out")))
+        if t_meas is None and cfg.get("t_out_fallback"):
+            t_meas = _num(self._st(cfg.get("t_out_fallback")))
+        t_out_series = fc.weather_to_t_out(wf_attrs, grid, measured=t_meas)
         pst = self._st(cfg.get("price")) if cfg.get("price") else None
         price_series = fc.price_to_series(pst.attributes if pst else {}, grid, default=0.30)
         model = (self._track.get("price_model") or {})

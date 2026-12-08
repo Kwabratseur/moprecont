@@ -64,6 +64,28 @@ def _available(get_state, e):
     return s is not None and s not in ("unavailable", "unknown")
 
 
+NUMERIC_DOMAINS = ("sensor.", "number.", "input_number.")
+PRICE_FORECAST_MISSING = "prijsverwachting (forecast-attribuut op de prijssensor)"
+
+
+def _status(get_state, e):
+    """Health status of one entity: ontbreekt (does not exist), unavailable (unavailable/unknown),
+    geen getal (a sensor/number whose state is text such as a device fault code: it exists, but the
+    engine falls back to a default as if it were missing), else ok."""
+    if not _exists(get_state, e):
+        return "ontbreekt"
+    if not _available(get_state, e):
+        return "unavailable"
+    if str(e).startswith(NUMERIC_DOMAINS):
+        try:
+            v = float(get_state(e))
+        except (TypeError, ValueError):
+            return "geen getal"
+        if v != v:
+            return "geen getal"
+    return "ok"
+
+
 def detect(cfg, zones, uncontrolled=(), get_state=None):
     """Capabilities and level from what exists in Home Assistant right now.
 
@@ -144,6 +166,9 @@ def detect(cfg, zones, uncontrolled=(), get_state=None):
                 missing_next.append(role)
         if nxt == 0 and caps["zones"] == 0:
             missing_next.append("minstens één thermostaat (climate)")
+        if nxt == 4 and caps["price"] and not caps["price_forecast"]:
+            # the price sensor exists, so the role loop above skips it, but level 4 needs its forecast
+            missing_next.append(PRICE_FORECAST_MISSING)
         if nxt == 2:
             if caps["zones"] < 2:
                 missing_next.append("tweede kamer met thermostaat")
@@ -152,14 +177,13 @@ def detect(cfg, zones, uncontrolled=(), get_state=None):
     entities = []
     for role, key, lv, crit in ROLES:
         for e in ents(key) or [None]:
-            st = "niet ingesteld" if not e else ("ontbreekt" if not _exists(get_state, e) else
-                                                  "ok" if _available(get_state, e) else "unavailable")
+            st = "niet ingesteld" if not e else _status(get_state, e)
             entities.append({"role": role, "entity": e, "status": st, "level": lv, "critical": crit})
     for z in zones:
         st = "ontbreekt" if not _exists(get_state, z["climate"]) else ("ok" if _available(get_state, z["climate"]) else "unavailable")
         entities.append({"role": f"Thermostaat {z['name']}", "entity": z["climate"], "status": st, "level": 0, "critical": True})
     for r in uncontrolled or []:
-        st = "ontbreekt" if not _exists(get_state, r.get("sensor")) else ("ok" if _available(get_state, r.get("sensor")) else "unavailable")
+        st = _status(get_state, r.get("sensor"))
         entities.append({"role": f"Ongestuurde kamer {r['name']}", "entity": r.get("sensor"), "status": st, "level": None,
                          "critical": False})
     return {"level": level, "caps": caps, "next": missing_next, "entities": entities,
