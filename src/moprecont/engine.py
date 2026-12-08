@@ -792,7 +792,10 @@ class EngineCore:
         now = time.time()
         grid = np.arange(now, now + n * plan_mod.mc.DT, plan_mod.mc.DT, dtype=float)
         wf_attrs = self._weather_attrs(cfg)
-        t_out_series = fc.weather_to_t_out(wf_attrs, grid)
+        t_meas = _num(self._st(cfg.get("t_out")))
+        if t_meas is None and cfg.get("t_out_fallback"):
+            t_meas = _num(self._st(cfg.get("t_out_fallback")))
+        t_out_series = fc.weather_to_t_out(wf_attrs, grid, measured=t_meas)
         pst = self._st(cfg.get("price")) if cfg.get("price") else None
         price_series = fc.price_to_series(pst.attributes if pst else {}, grid, default=0.30)
         model = (self._track.get("price_model") or {})
@@ -1869,6 +1872,153 @@ class EngineCore:
         act["water_leak_kind"] = lk
         act["water_last"] = summ
         return summ
+    # ------------------------------------------------------------------ showers and hot water ready-by
+    def _showers_cfg(self, cfg=None):
+        from . import showers as sh_mod
+        cfg = cfg if cfg is not None else (self.cfg or {})
+        return sh_mod.merge({"tank_l": float(cfg.get("water_tank_l") or 200.0),
+                             "cold_c": float(cfg.get("water_cold_c") or 10.0)})
+
+    def _meter_litres(self, cfg):
+        """Whole-house water meter as a cumulative litre count (None for flow-rate meters)."""
+        wcfg = self.water_cfg(cfg)
+        if wcfg is None:
+            return None
+        st = self._st(wcfg["entity"])
+        v = _num(st)
+        if v is None:
+            return None
+        unit = (st.attributes.get("unit_of_measurement") or wcfg.get("unit") or "").strip()
+        if water_mod.kind(unit) != "cumulative":
+            return None
+        return v * water_mod._CUM.get(unit, water_mod._CUM.get(unit.lower(), 1.0))
+
+    def sample_hot_water(self, now=None):
+        """One fast sample for the shower detector: the host calls this on its ~60 s live tick (the
+        15-min cycle is too coarse to time a shower); the cycle itself samples too when no tick did
+        for two minutes. Returns a finished shower event, or None."""
+        from . import showers as sh_mod
+        now = time.time() if now is None else float(now)
+        cfg = self.cfg or {}
+        ex = cfg.get("extras") or {}
+        tank_e = cfg.get("dhw_tank") or (ex.get("boiler") or {}).get("tank")
+        room = self.shower_room()
+        if not tank_e:
+            return None
+        st = self._act.get("showers")
+        if not isinstance(st, dict) or "samples" not in st:
+            st = self._act["showers"] = sh_mod.new_state()
+        samples = st["samples"]
+        if samples and now - samples[-1][0] < 30:
+            return None
+        tank = _num(self._st(tank_e))
+        hum = _num(self._st(room.get("humidity"))) if room and room.get("humidity") else None
+        meter = self._meter_litres(cfg)
+        loading = bool(cfg.get("dhw")) and self._sstate(cfg.get("dhw")) == "on"
+        if not loading and samples and tank is not None and samples[-1][1] is not None:
+            loading = tank - samples[-1][1] >= 0.4            # rising: the heat pump is loading the tank
+        scfg = self._showers_cfg(cfg)
+        sh_mod.add_sample(st, now, tank, hum, meter, loading, scfg)
+        sh_mod.mark_day(st, now)
+        ev = sh_mod.step(st, scfg)
+        if ev:
+            txt = f"Douche gemeten: {ev['min']:.0f} min"
+            if ev.get("drop_k") is not None:
+                txt += f", tank {ev['drop_k']:.1f} K lager"
+            if ev.get("litres") is not None:
+                txt += f", ~{ev['litres']:.0f} L"
+            self.event(txt, now)
+        self._dirty = True
+        return ev
+
+    def _dhw_settings(self, cfg, bcfg):
+        """The deadline settings: the Goals-page entities when they exist, else the boiler block."""
+        from .const import (ENT_DHW_FLOOR, ENT_DHW_MAX, ENT_DHW_MINUTES, ENT_DHW_PLAN, ENT_DHW_READY,
+                            ENT_DHW_READY_WE, ENT_DHW_SHOWERS, ENT_DHW_UNTIL, ENT_DHW_UNTIL_WE)
+        st = lambda e: self._state(e)
+        sw = st(ENT_DHW_PLAN)
+        enabled = (sw == "on") if sw is not None else bool(bcfg.get("deadline"))
+        t = lambda e, k: (str(st(e))[:5] if st(e) not in (None, "unknown", "unavailable", "") else bcfg.get(k))
+        n = lambda e, k: (_numv(st(e)) if _numv(st(e)) is not None else bcfg.get(k))
+        dcfg = dhw_mod.merge_deadline({
+            "ready_by": t(ENT_DHW_READY, "ready_by"), "until": t(ENT_DHW_UNTIL, "until"),
+            "ready_by_we": t(ENT_DHW_READY_WE, "ready_by_we"), "until_we": t(ENT_DHW_UNTIL_WE, "until_we"),
+            "floor_c": n(ENT_DHW_FLOOR, "floor_c"), "hp_max_c": bcfg.get("hp_max_c"), "lead_h": bcfg.get("lead_h")})
+        max_c = n(ENT_DHW_MAX, "max")
+        max_c = float(bcfg["max"]) if max_c is None else float(max_c)
+        # never plan above what the boiler entity itself accepts (number: max, water_heater: max_temp)
+        bst = self._st(bcfg.get("entity"))
+        if bst is not None:
+            emax = _numv(bst.attributes.get("max", bst.attributes.get("max_temp")))
+            if emax is not None:
+                max_c = min(max_c, float(emax))
+        return enabled, dcfg, max_c, (n(ENT_DHW_SHOWERS, "showers") or None), (n(ENT_DHW_MINUTES, "minutes") or None)
+
+    def _shower_stats(self, cfg, bcfg, now, window=None):
+        from . import showers as sh_mod
+        _en, dcfg, _mx, man_n, man_min = self._dhw_settings(cfg, bcfg)
+        if window is None:
+            import datetime as _dt
+            t_r, _t_u = dhw_mod.next_window(now, dcfg)
+            window = dhw_mod.window_hours(dcfg, _dt.datetime.fromtimestamp(t_r or now).weekday())
+        weekend = None
+        if dhw_mod.window_hours(dcfg, 0) != dhw_mod.window_hours(dcfg, 5):   # only when the weekend differs
+            import datetime as _dt
+            t_r, _t_u = dhw_mod.next_window(now, dcfg)
+            weekend = _dt.datetime.fromtimestamp(t_r or now).weekday() >= 5
+        stt = sh_mod.stats(self._act.get("showers") or {}, self._showers_cfg(cfg), now=now, window=window,
+                           manual_n=man_n, manual_min=man_min, weekend=weekend)
+        stt["window"] = [round(window[0], 2), round(window[1], 2)]
+        return stt
+
+    def _dhw_deadline(self, cfg, bcfg, grid, price, tank, plan, prof, now):
+        """Deadline plan for this cycle (None when switched off or without a tank reading)."""
+        import datetime as _dt
+        enabled, dcfg, max_c, _n, _m = self._dhw_settings(cfg, bcfg)
+        if not enabled or tank is None or not plan:
+            return None
+        # the fast samples normally come from the host's live tick; sample here when none did
+        st = self._act.get("showers") or {}
+        if not st.get("samples") or now - st["samples"][-1][0] > 120:
+            self.sample_hot_water(now)
+        t_r, t_u = dhw_mod.next_window(now, dcfg)
+        if t_r is None:
+            return None
+        window = dhw_mod.window_hours(dcfg, _dt.datetime.fromtimestamp(t_r).weekday())
+        demand = self._shower_stats(cfg, bcfg, now, window)
+        demand["profile"] = self._act.get("shower_profile")
+        grid = np.asarray(grid, float)
+        base = np.full(len(grid), float(plan[0][1]))
+        for t, s_, _r in plan:
+            base[grid >= t] = s_
+        dl = dhw_mod.deadline_plan(grid, price, tank, prof, demand, dcfg, base, now=now,
+                                   min_c=float(bcfg["min"]), max_c=max_c,
+                                   tank_l=float(cfg.get("water_tank_l") or 200.0))
+        if dl is None:
+            return None
+        dl["max_c"] = max_c
+        dl["band_now"] = float(plan[0][1])
+        hhmm = lambda x: time.strftime("%H:%M", time.localtime(x)) if x else "?"
+        if dl["in_window"]:
+            dl["why"] = f"douchevenster tot {hhmm(dl['t_until'])}: bijwarmen tot {dl['window_c']:.0f} °C"
+        else:
+            dl["why"] = (f"warm water klaar om {hhmm(dl['t_ready'])}: voorladen tot {dl['target']:.0f} °C"
+                         f" ({hhmm(dl['load_from'])}–{hhmm(dl['load_to'])})" if dl.get("load_from") else
+                         f"warm water klaar om {hhmm(dl['t_ready'])}")
+        # boost ('powerful') only inside the window and only when the normal reheat cannot keep up
+        boost_e = bcfg.get("boost")
+        if boost_e:
+            drawn = sum(float(e.get("drop_k") or demand["drop_k"]) for e in (self._act.get("showers") or {}).get("events") or []
+                        if dl["t_ready"] <= e["t"] < dl["t_until"])
+            left = max(0.0, float(demand["drop_evening_hi_k"]) - drawn)
+            if (self._act.get("showers") or {}).get("on"):
+                left = max(left, float(demand["drop_k"]))
+            on, why = dhw_mod.boost_decision(dl, tank, prof, left, now, dcfg)
+            dl["boost"] = {"entity": boost_e, "on": bool(on), "reason": why,
+                           "on_option": bcfg.get("boost_on"), "off_option": bcfg.get("boost_off")}
+        dl["demand"] = {k: v for k, v in demand.items() if k != "profile"}
+        return dl
+
     def _snum(self, entity, attr=None):
         st = self._st(entity) if entity else None
         if st is None:
@@ -2030,22 +2180,59 @@ class EngineCore:
                 _p = self._snum(cfg.get("price"))
                 price_series = np.full(len(grid), 0.30 if _p is None else _p)
             plan = dhw_mod.boiler_plan(grid, price_series, bcfg2, until)
+            prof = dhw_mod.tank_profile(self._week)
+            # hot water ready for the evening showers: lift the price-band plan where the deadline
+            # plan needs more (preload in the cheapest hours before ready_by, reheat in the window)
+            dl, dl_err, urgent = None, None, False
+            try:
+                dl = self._dhw_deadline(cfg, bcfg2, grid, price_series, tank, plan, prof, now)
+            except Exception as err:          # never let the deadline plan break the boiler step
+                dl_err = repr(err)
+            if dl and dl.get("sp_steps") is not None:
+                sps_dl = np.asarray(dl["sp_steps"], float)
+                cap = float(dl.get("max_c") or bcfg2["max"])
+                lifted = []
+                for i, (t, s_, r) in enumerate(plan):
+                    seg = sps_dl[4 * i:4 * i + 4]
+                    lift = float(np.max(seg)) if len(seg) else s_
+                    lifted.append((t, round(min(max(s_, lift), cap), 1), r))
+                urgent = bool(lifted) and lifted[0][1] > plan[0][1] + 0.4
+                plan = lifted
             cur = self._snum(bcfg2["entity"])
+            if cur is None and str(bcfg2["entity"]).startswith("water_heater."):
+                cur = self._snum(bcfg2["entity"], "temperature")     # its state is the operation mode
             sp, why, allowed = dhw_mod.boiler_write(
                 plan, bcfg2, now=now, last_write=act.get("dhw_last_write", 0.0),
-                comfort_until_ts=until, cur=cur)
+                comfort_until_ts=until, cur=cur, urgent=urgent)
+            if dl and sp is not None and plan and sp == plan[0][1] and sp > dl.get("band_now", sp) + 0.4:
+                why = dl["why"]
             if allowed and sp is not None:
                 act["dhw_last_write"] = now
             out["boiler"] = {"sp": sp, "reason": why, "allowed": allowed, "current": cur,
                              "tank": tank, "comfort_until": until, "drop": drop,
                              "plan": [{"t": int(t), "sp": s, "rank": r} for t, s, r in plan[:8]]}
+            out["boiler"]["showers"] = self._shower_stats(cfg, bcfg2, now)
+            if dl_err:
+                out["boiler"]["deadline_error"] = dl_err
+            if dl:
+                out["boiler"]["deadline"] = {k: v for k, v in dl.items() if k not in ("sp_steps", "tank_pred")}
+                out["boiler"]["deadline"]["tank_pred"] = [round(float(v), 1) for v in dl["tank_pred"]]
+            # boost: the actuator turns it on when asked and only ever turns off a boost HeatMind
+            # itself turned on (act["dhw_boost_on"], cleared by the actuator once it is really off),
+            # so a family's own boost automation is left alone
+            if dl and dl.get("boost") is not None:
+                out["boiler"]["boost"] = dl["boost"]
+            elif act.get("dhw_boost_on") and bcfg2.get("boost"):
+                out["boiler"]["boost"] = {"entity": bcfg2["boost"], "on": False,
+                                          "reason": "tapwaterplan uit" if not self._dhw_settings(cfg, bcfg2)[0]
+                                          else "geen tapwaterplan deze cyclus",
+                                          "on_option": bcfg2.get("boost_on"), "off_option": bcfg2.get("boost_off")}
             # setpoint per step (hourly plan, then held) and the expected tank temperature
             try:
                 sp_steps = np.full(len(grid), float(sp if sp is not None else (cur or bcfg2["min"])))
                 for t, s_, _r in plan:
                     sp_steps[grid >= t] = s_
                 out["boiler"]["sp_series"] = [round(float(v), 1) for v in sp_steps]
-                prof = dhw_mod.tank_profile(self._week)
                 out["boiler"]["tank_pred"] = dhw_mod.tank_forecast(grid, tank, sp_steps, prof)
                 out["boiler"]["tank_model"] = {k: prof[k] for k in ("rise", "hyst", "n")}
             except Exception:

@@ -136,6 +136,17 @@ ENT_W_AIR = "number.mpc_heating_w_air"
 ENT_W_PRICE = "number.mpc_heating_w_price"
 ENT_W_CALM = "number.mpc_heating_w_calm"
 ENT_W_SUN = "number.mpc_heating_w_sun"
+# hot water ready for the evening showers (Goals page; dhw.deadline_plan, showers.stats)
+ENT_DHW_PLAN = "switch.mpc_heating_tapwater_plan"            # on: plan the boiler around the shower window
+ENT_DHW_READY = "time.mpc_heating_tapwater_klaar"            # hot water ready at (weekdays)
+ENT_DHW_UNTIL = "time.mpc_heating_tapwater_tot"              # ... and enough of it until
+ENT_DHW_READY_WE = "time.mpc_heating_tapwater_klaar_weekend"
+ENT_DHW_UNTIL_WE = "time.mpc_heating_tapwater_tot_weekend"
+ENT_DHW_SHOWERS = "number.mpc_heating_tapwater_douches"      # showers per evening, 0 = learn
+ENT_DHW_MINUTES = "number.mpc_heating_tapwater_minuten"      # minutes per shower, 0 = learn
+ENT_DHW_MAX = "number.mpc_heating_tapwater_max"              # hottest the plan may make the tank (°C)
+ENT_DHW_FLOOR = "number.mpc_heating_tapwater_grens"          # tank below this: the shower turns lukewarm (°C)
+ENT_DHW_STATUS = "sensor.mpc_heating_tapwater"               # expected tank at ready + learned showers
 
 # options step "outlook" (7-day outlook / week planning): plain numbers and switches with their
 # defaults (AppDaemon DEFAULTS); everything here is optional and falls back to the default

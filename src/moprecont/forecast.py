@@ -23,8 +23,12 @@ def _series_from_points(points, grid, default):
     return arr
 
 
-def weather_to_t_out(attrs, grid):
-    """HA weather entity attributes -> outdoor temperature per grid step."""
+def weather_to_t_out(attrs, grid, measured=None):
+    """HA weather entity attributes -> outdoor temperature per grid step.
+
+    Without forecast points the series is flat at the entity's current temperature, else at the
+    measured outdoor temperature (``measured``), and only without either at 10 °C. Houses without a
+    weather entity used to be planned at 10 °C whatever the outdoor sensor said."""
     fc = (attrs or {}).get("forecast") or []
     pts = []
     for f in fc:
@@ -39,7 +43,15 @@ def weather_to_t_out(attrs, grid):
             ts = _dt.datetime.fromisoformat(ts).timestamp()
         pts.append((float(ts), float(t)))
     base = (attrs or {}).get("temperature")
-    return _series_from_points(pts, grid, base if base is not None else 10.0)
+    if base is None:
+        base = measured
+    try:
+        base = float(base)
+    except (TypeError, ValueError):
+        base = None
+    if base is None or base != base:
+        base = 10.0
+    return _series_from_points(pts, grid, base)
 
 
 def price_to_series(attrs, grid, default=0.30):
