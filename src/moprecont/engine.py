@@ -1538,12 +1538,16 @@ class EngineCore:
                 present = any(st.state not in ("not_home", "off", "away") for st in known)
         if present is None and not ent and persons:
             present = any((self._st(p) or None) and self._st(p).state == "home" for p in persons)
-        predict_on = bool(cfg.get("presence_predict", True))
+        # the Goals-page controls: the number entities when they exist (a host without them uses the
+        # config), the prediction switch from the engine state (set by the presence_control service)
+        from .const import ENT_AWAY_HOURS, ENT_AWAY_K
+        predict_on = bool(self._act.get("presence_predict", cfg.get("presence_predict", True)))
         predicted = self._predict_presence(now) if predict_on else None
         if present is None and predicted is not None:
             present = predicted
-        away_k = float(cfg.get("presence_away_k") or 2.0)
-        away_hours = float(cfg.get("presence_away_hours") or 8.0)
+        ek, eh = _numv(self._state(ENT_AWAY_K)), _numv(self._state(ENT_AWAY_HOURS))
+        away_k = float(ek if ek is not None else (cfg.get("presence_away_k") or 2.0))
+        away_hours = float(eh if eh is not None and eh > 0 else (cfg.get("presence_away_hours") or 8.0))
         mass = sum(float(z.get("emitter") or 40.0) for z in self.house.get("zones", []))
         factor = 1.0 if mass <= 200.0 else max(0.25, 200.0 / mass)
         drop = away_k * factor if present is False else 0.0
