@@ -109,7 +109,9 @@ def build_week(rows_by_entity, cfg, house, end, days=8):
         rows = rows_by_entity.get(ent)
         if not rows:
             continue
-        slow = "|" in key or key.startswith("master")
+        # climate entities and power meters only report on change: an idle heat pump can sit at the
+        # same standby watts for hours, and a 2 h hold turned whole nights into gaps
+        slow = "|" in key or key.startswith("master") or key in ("P", "Qhp")
         arr = hist.series_from_rows(rows, grid, mapper=mapper, max_age=SLOW_MAX_AGE if slow else MAX_AGE)
         if np.isfinite(arr).any():
             out[key] = arr
