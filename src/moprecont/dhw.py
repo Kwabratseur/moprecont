@@ -83,11 +83,12 @@ def boiler_plan(grid, price, cfg, comfort_until_ts=0.0):
     return out
 
 
-def boiler_write(plan, cfg, *, now, last_write=0.0, comfort_until_ts=0.0, cur=None):
+def boiler_write(plan, cfg, *, now, last_write=0.0, comfort_until_ts=0.0, cur=None, urgent=False):
     """Decide the boiler write for this cycle.
 
     Returns (sp|None, reason, allowed). No write when the change is < 0.5 K; at most one
-    write per min_move_minutes — except the comfort floor, which may write immediately.
+    write per min_move_minutes — except the comfort floor and an ``urgent`` raise (the hot-water
+    deadline starts its preload), which may write immediately.
     """
     if not plan:
         return None, "geen plan", False
@@ -95,7 +96,8 @@ def boiler_write(plan, cfg, *, now, last_write=0.0, comfort_until_ts=0.0, cur=No
     if cur is not None and abs(float(cur) - sp) < 0.5:
         return None, "verschil < 0.5 K", False
     comfort = comfort_until_ts > now
-    if not comfort and now - float(last_write) < float(cfg["min_move_minutes"]) * 60:
+    raise_now = bool(urgent) and (cur is None or sp > float(cur))
+    if not comfort and not raise_now and now - float(last_write) < float(cfg["min_move_minutes"]) * 60:
         return None, "min_move_minutes", False
     price_why = (f"nu goedkoper dan {round((1 - rank) * 100)}% van de komende "
                  f"{int(float(cfg['window_h']))}u" if rank < 0.5 else
@@ -168,3 +170,214 @@ def tank_forecast(grid, tank_now, sp_series, prof):
             T -= prof["drop"][_t.localtime(float(t)).tm_hour]
         out.append(round(T, 1))
     return out
+
+
+# ------------------------------------------------------------------ deadline plan (hot water ready by)
+DEADLINE_DEFAULTS = {
+    "ready_by": "18:30",        # hot water ready for the evening showers at
+    "until": "21:30",           # ... and enough of it until
+    "ready_by_we": None,        # Saturday/Sunday (None: same as weekdays)
+    "until_we": None,
+    "floor_c": 42.0,            # tank sensor below this: the shower turns lukewarm
+    "hp_max_c": 55.0,           # hottest the heat pump makes the tank without its electric element
+    "lead_h": 10.0,             # start loading at the earliest this long before ready_by
+    "cop": 3.0,                 # heat pump COP for DHW at 45 °C (relative cost only)
+    "cop_per_k": 0.025,         # COP loss per K above 45 °C
+}
+
+
+def merge_deadline(user):
+    cfg = dict(DEADLINE_DEFAULTS, **{k: v for k, v in (user or {}).items() if v is not None})
+    return cfg
+
+
+def _hm(s, default):
+    try:
+        h, m = str(s or default)[:5].split(":")
+        return int(h) + int(m) / 60.0
+    except (TypeError, ValueError):
+        h, m = default.split(":")
+        return int(h) + int(m) / 60.0
+
+
+def window_hours(cfg, weekday):
+    """(ready_h, until_h) in local hours for a weekday (0 = Monday)."""
+    we = weekday >= 5
+    r = _hm(cfg.get("ready_by_we") if we and cfg.get("ready_by_we") else cfg.get("ready_by"), "18:30")
+    u = _hm(cfg.get("until_we") if we and cfg.get("until_we") else cfg.get("until"), "21:30")
+    if u <= r:
+        u = r + 3.0
+    return r, u
+
+
+def next_window(now, cfg):
+    """(t_ready, t_until) epoch of the coming evening window: today's while it has not ended yet
+    (t_ready may lie in the past while it runs), else tomorrow's."""
+    import datetime as _dt
+    for d in (0, 1, 2):
+        day = _dt.datetime.fromtimestamp(now).replace(hour=0, minute=0, second=0, microsecond=0) + _dt.timedelta(days=d)
+        r, u = window_hours(cfg, day.weekday())
+        t_r = (day + _dt.timedelta(hours=r)).timestamp()
+        t_u = (day + _dt.timedelta(hours=u)).timestamp()
+        if t_u > now:
+            return t_r, t_u
+    return None, None
+
+
+def demand_steps(grid, t_ready, t_until, total_k, profile=None):
+    """Expected tank drop (K) per step inside the window: ``total_k`` spread like the learned shower
+    profile (W per quarter of the day), or evenly when the profile has nothing in the window."""
+    grid = np.asarray(grid, float)
+    inw = (grid >= t_ready) & (grid < t_until)
+    out = np.zeros(len(grid))
+    if not inw.any() or total_k <= 0:
+        return out
+    w = np.ones(len(grid))
+    if profile is not None and len(profile) == 96:
+        q = ((grid // 900) % 96).astype(int)
+        w = np.asarray(profile, float)[q]
+    w = np.where(inw, w, 0.0)
+    if w.sum() <= 0:
+        w = inw.astype(float)
+    return total_k * w / w.sum()
+
+
+def simulate(grid, tank_now, sp_steps, prof, demand_k=None, boost=1.0):
+    """Tank temperature per step with explicit shower draws: standing loss (the quiet hours of the
+    learned profile), the draws in ``demand_k``, and the heat pump reloading at the learned rise
+    once the tank falls ``hyst`` below the setpoint. The standing loss scales with the tank's excess
+    over 20 °C (the learned quiet-hour drop is taken as the loss at 50 °C). Also returns the K
+    loaded per step."""
+    import time as _t
+    T = float(tank_now)
+    loss_q = float(np.percentile(prof["drop"], 25)) if prof.get("drop") else 0.15
+    rise = float(prof.get("rise") or 2.5) * float(boost)
+    hyst = float(prof.get("hyst") or 5.0)
+    out, loaded = [], []
+    loading = False
+    for k, t in enumerate(grid):
+        sp = float(sp_steps[min(k, len(sp_steps) - 1)])
+        # standing loss grows with the tank's excess over the room (learned at ~50 °C)
+        T -= loss_q * max(T - 20.0, 0.0) / 30.0 + (float(demand_k[k]) if demand_k is not None else 0.0)
+        if not loading and T < sp - hyst:
+            loading = True
+        add = 0.0
+        if loading:
+            add = max(0.0, min(rise, sp - T))
+            T += add
+            if T >= sp - 1e-6:
+                loading = False
+        out.append(T)
+        loaded.append(add)
+    return np.array(out), np.array(loaded)
+
+
+def deadline_plan(grid, price, tank_now, prof, demand, cfg, base_sp, now=None, min_c=45.0, max_c=60.0,
+                  tank_l=200.0):
+    """Cheapest way to have the evening's hot water: how hot to preload, when, and how much to
+    reheat during the evening.
+
+    grid/price: the plan's 15-min steps and price per step. tank_now: tank sensor (°C).
+    prof: tank_profile() (rise, hyst, standing loss). demand: showers.stats() (drop per evening,
+    optionally "profile": the learned shower profile per quarter). base_sp: the price-band setpoint
+    per step (what the boiler does outside this plan).
+
+    Three choices are searched: the preload temperature (min_c .. max_c), the moment the preload
+    starts (in the lead_h hours before ready_by), and the setpoint during the window (what the heat
+    pump reheats to between showers). The tank is simulated with the evening's expected draws (the
+    high percentile); the cost is the heat loaded times price / COP, with COP 1 above hp_max_c (the
+    electric element). The cheapest plan that keeps the tank above floor_c through the window wins,
+    so a hot preload in cheap hours wins when evening reheating is expensive, and a modest one when
+    it is not. Without any feasible plan the one with the smallest shortfall is taken and
+    ``boost_needed`` is set.
+    """
+    import time as _t
+    now = _t.time() if now is None else float(now)
+    grid = np.asarray(grid, float)
+    price = np.asarray(price, float)[:len(grid)]
+    if tank_now is None or not np.isfinite(tank_now) or len(grid) < 8:
+        return None
+    t_ready, t_until = next_window(now, cfg)
+    if t_ready is None or t_until > grid[-1]:
+        return None
+    n = int(np.searchsorted(grid, t_until)) + 1          # nothing after the window matters here
+    grid, price = grid[:n], price[:n]
+    total = float(demand.get("drop_evening_hi_k") or 0.0)
+    dem = demand_steps(grid, t_ready, t_until, total, demand.get("profile"))
+    inw = (grid >= t_ready) & (grid < t_until)
+    pre = grid < t_ready
+    upto = grid < t_until
+    base_sp = np.asarray(base_sp, float)[:n]
+    floor = float(cfg["floor_c"])
+    hp_max = float(cfg["hp_max_c"])
+    hyst = float(prof.get("hyst") or 5.0)
+    lead = float(cfg["lead_h"]) * 3600.0
+    in_window_now = t_ready <= now < t_until
+    if in_window_now:
+        starts = [None]
+    else:
+        starts = [k for k in range(0, len(grid), 2) if t_ready - lead <= grid[k] < t_ready] or [0]
+    lo = int(np.ceil(min_c))
+    hi = int(np.floor(max_c))
+    pre_opts = [None] if in_window_now else list(range(lo, hi + 1))
+    win_opts = sorted(set(int(np.ceil(v)) for v in np.arange(max(lo, floor + hyst), hi + 1, 1.0)) | {lo})
+    cop0, cpk = float(cfg["cop"]), float(cfg["cop_per_k"])
+    p_avg = float(np.mean(price))
+    best = None
+    for Tw in win_opts:
+        for Tp in pre_opts:
+            for s in starts:
+                sp = base_sp.copy()
+                if Tp is not None:
+                    m = pre & (np.arange(n) >= s)
+                    sp[m] = np.maximum(sp[m], Tp)
+                sp[inw] = np.maximum(sp[inw], Tw)
+                sim, loaded = simulate(grid, tank_now, sp, prof, dem)
+                short = float(max(0.0, floor - sim[inw].min())) if inw.any() else 0.0
+                cop = np.where(sim > hp_max, 1.0, np.maximum(1.0, cop0 - cpk * cop0 * np.maximum(sim - 45.0, 0.0)))
+                cost = float(np.sum((loaded * price / cop)[upto]))
+                # heat still in the tank after the window is not lost: credit it at the average price,
+                # so a plan that simply ends the evening colder does not look cheaper
+                cost -= max(float(sim[-1]) - floor, 0.0) * p_avg / cop0
+                key = (short > 0.05, round(short, 1), round(cost, 4), Tw, Tp or 0)
+                if best is None or key < best[0]:
+                    best = (key, Tp, s, Tw, sp, sim, loaded, short, cost)
+    _, Tp, s, Tw, sp, sim, loaded, short, cost = best
+    k_ready = min(int(np.searchsorted(grid, max(t_ready, now))), len(sim) - 1)
+    t_at_ready = float(sim[k_ready - 1] if k_ready > 0 and not in_window_now else tank_now if in_window_now else sim[0])
+    load_idx = np.where((loaded > 0) & pre)[0]
+    win_idx = np.where((loaded > 0) & inw)[0]
+    per = float(demand.get("drop_k") or 0.0)
+    kwh_k = float(tank_l) * 4.186 / 3600.0
+    return {"t_ready": t_ready, "t_until": t_until,
+            "target": float(Tp) if Tp is not None else float(Tw), "preload_c": None if Tp is None else float(Tp),
+            "window_c": float(Tw), "load_start": None if s is None else float(grid[s]),
+            "load_from": float(grid[load_idx[0]]) if len(load_idx) else None,
+            "load_to": float(grid[load_idx[-1]] + 900) if len(load_idx) else None,
+            "reheat_kwh": round(float(loaded[win_idx].sum()) * kwh_k, 2),
+            "sp_steps": sp, "tank_pred": sim, "tank_at_ready": round(t_at_ready, 1),
+            "min_in_window": round(float(sim[inw].min()), 1) if inw.any() else None,
+            "shortfall_k": round(short, 1), "boost_needed": short > 0.05,
+            "showers_ready": int(max(0.0, t_at_ready - floor) // per) if per > 0 else None,
+            "demand_k": round(total, 1), "cost": round(cost * kwh_k, 3),
+            "in_window": in_window_now}
+
+
+def boost_decision(plan, tank_now, prof, demand_left_k, now, cfg):
+    """Turn the heat pump's boost ('powerful') mode on only inside the window, and only when the
+    remaining expected draws would take the tank below the floor at the normal reheat rate.
+
+    Returns (on, reason)."""
+    if not plan or not plan.get("in_window") or tank_now is None:
+        return False, "buiten het douchevenster"
+    floor = float(cfg["floor_c"])
+    left_steps = max(1, int((plan["t_until"] - now) // 900))
+    grid = now + 900.0 * np.arange(left_steps)
+    dem = np.full(left_steps, float(demand_left_k) / left_steps)
+    sp = np.full(left_steps, plan.get("window_c") or plan["target"])
+    sim, _ = simulate(grid, tank_now, sp, prof, dem)
+    if sim.min() < floor:
+        return True, f"tank zakt naar {sim.min():.0f} °C bij de verwachte douches (grens {floor:.0f} °C)"
+    if tank_now < floor + 1.0:
+        return True, f"tank {tank_now:.0f} °C, bijna te koud om te douchen"
+    return False, "genoeg warm water voor de rest van de avond"
