@@ -59,14 +59,15 @@ def configure(building=None):
     neighbours, it is simulated and fitted like the others but never compared with a measurement),
     floor (0 = ground), envelope (W/K to outdoors, from U·A), solar / internal (shares of the gains),
     emitter (W/K radiator capacity), neighbours (ids of rooms that exchange heat with this one; one side is
-    enough), floor_heating (default False: emitter heat goes straight into the room air; True: a fitted
-    share `fs` of it goes into the floor slab mass first, for floor heating). Rooms on the top floor
-    exchange heat with the attic/roof boundary (T_att).
+    enough), emitter_types (list per room, e.g. ["radiator"], ["floor"], ["radiator", "floor"] — a room can
+    have several emitters; "floor" routes a fitted share `fs` of the emitter heat into the floor slab mass
+    first instead of the room air). The house-level floor_heating=True sets ["floor"] for every room.
+    Rooms on the top floor exchange heat with the attic/roof boundary (T_att).
 
     Controlled zones must come first: index 0..NC-1 are the zones with a setpoint, NC..NZ-1 the uncontrolled
     rooms. Setpoints, emitter heat and capacities (UA) have NC columns; temperatures and states have NZ."""
     global SHOWER, PLANT, PASSIVE, MEASURED, ZONES, NZ, NC, CTRL, ATTIC, FLOOR, FLOOR_LEVELS, NF, TOP, NEIGH, NEIGH_V, H_AIR_PRIOR, H_FLOOR_PRIOR, INT_SHARE, SOL_PRIOR, NX, \
-        PARAM_SPEC
+        PARAM_SPEC, EMITTER_TYPES
     b = dict(DEFAULT_BUILDING, **(building or {}))
     zs = list(b["zones"])
     ctrl = [z.get("controlled", True) is not False for z in zs]
@@ -107,6 +108,13 @@ def configure(building=None):
     PLANT = next((i for i, z in enumerate(zs) if z.get("plant")), -1)     # room with the tank / buffer (or -1)
     if (~MEASURED[:NC]).any():
         raise ValueError("a controlled zone needs a temperature (its thermostat)")
+    EMITTER_TYPES = []
+    for z in zs:
+        t = z.get("emitter_types") or ([z["emitter_type"]] if z.get("emitter_type") else None)
+        if t is None:
+            t = ["floor"] if b.get("floor_heating") else ["radiator"]
+        EMITTER_TYPES.append([str(x) for x in t])
+    fs_prior = np.array([0.85 if "floor" in t else 0.0 for t in EMITTER_TYPES])
     PARAM_SPEC = [
         ("Cz", NZ, 1.2e6, "log", 0.8),
         ("Cm", NF, 2.5e7 * 2 / max(NF, 1), "log", 0.8),
@@ -122,10 +130,10 @@ def configure(building=None):
         ("b", NZ, 0.0, "lin", 200.0),
         ("kS", 1, 0.15, "log", 0.6),       # share of the hot water drawn that warms the shower room
         ("kP", 1, 2.0, "log", 0.6),        # standing loss of tank + buffer into the plant room (W/K over 20 °C)
-        ("fs", 1, 0.85 if b.get("floor_heating") else 0.0, "lin", 0.15),  # share of emitter heat into the floor slab
+        ("fs", NZ, fs_prior, "lin", 0.15),   # per-zone share of emitter heat into the floor slab
     ]
     return {"zones": NC, "uncontrolled": NZ - NC, "floors": NF, "neighbours": len(NEIGH), "vertical": len(NEIGH_V),
-            "floor_heating": bool(b.get("floor_heating"))}
+            "emitter_types": EMITTER_TYPES}
 
 
 # ----------------------------------------------------------------------------- linear algebra
@@ -170,6 +178,8 @@ def default_params():
     for name, n, prior, _, _ in PARAM_SPEC:
         if name == "g":
             p[name] = SOL_PRIOR.copy()
+        elif np.ndim(prior) > 0:
+            p[name] = np.broadcast_to(np.asarray(prior, float), (n,)).astype(float).copy()
         else:
             p[name] = np.full(n, float(prior))
     return p
@@ -308,11 +318,11 @@ def build_system(p):
     A = (G - np.diag(G.sum(axis=1) + gb.sum(axis=1))) / C[:, None]
     B = np.zeros((NX, 2 + NZ))
     B[:, :2] = gb / C[:, None]
-    fs = float(np.clip(p["fs"][0], 0.0, 1.0))    # share of emitter heat that goes into the floor slab
+    fs = np.clip(np.asarray(p["fs"], float), 0.0, 1.0)   # per-zone share of emitter heat into the floor slab
     for z in range(NZ):
         m = NZ + FLOOR[z]
-        B[z, 2 + z] = (1.0 - fs) / C[z]
-        B[m, 2 + z] += fs / C[m]
+        B[z, 2 + z] = (1.0 - fs[z]) / C[z]
+        B[m, 2 + z] += fs[z] / C[m]
     n, m = NX, B.shape[1]
     M = np.zeros((n + m, n + m))
     M[:n, :n] = A * DT

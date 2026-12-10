@@ -19,14 +19,19 @@ mc = _ilu.module_from_spec(_spec)
 _spec.loader.exec_module(mc)
 
 HOUSE = {"zones": [
-    {"id": "z1", "floor": 0, "envelope": 14.0, "emitter": 60.0, "internal": 0.6, "solar": 0.6, "neighbours": ["z2"]},
-    {"id": "z2", "floor": 1, "envelope": 10.0, "emitter": 45.0, "internal": 0.4, "solar": 0.4},
-], "attic": True, "floor_envelope": 2.9, "calibration": 1.47, "floor_heating": True}
+    {"id": "z1", "floor": 0, "envelope": 14.0, "emitter": 60.0, "internal": 0.6, "solar": 0.6,
+     "neighbours": ["z2"], "emitter_types": ["floor", "radiator"]},   # mixed emitters in one room
+    {"id": "z2", "floor": 1, "envelope": 10.0, "emitter": 45.0, "internal": 0.4, "solar": 0.4,
+     "emitter_types": ["radiator"]},
+], "attic": True, "floor_envelope": 2.9, "calibration": 1.47}
 
 mc.configure(HOUSE)
-assert mc.PARAM_SPEC[-1][0] == "fs"
+assert mc.PARAM_SPEC[-1][0] == "fs" and mc.PARAM_SPEC[-1][1] == mc.NZ
+assert mc.EMITTER_TYPES[0] == ["floor", "radiator"] and mc.EMITTER_TYPES[1] == ["radiator"]
+# per-room prior: floor room gets the slab prior, radiator room 0
+assert float(mc.default_params()["fs"][0]) == 0.85 and float(mc.default_params()["fs"][1]) == 0.0
 P_TRUE = mc.default_params()
-P_TRUE["fs"] = np.array([0.8])
+P_TRUE["fs"] = np.array([0.8, 0.0])     # z1 floor-heated, z2 radiator
 P_TRUE["k_env"] = P_TRUE["k_env"] * 1.3
 SYS_TRUE = mc.build_system(P_TRUE)
 
@@ -56,8 +61,9 @@ def test_fit_recovers_slab_share():
     d = _dataset()
     p_fit, sc = mc.fit_building(d, iters=25)
     assert sc["rmse_all"] < 0.30, sc
-    # the slab share is identifiable from excited data and comes back near the truth
+    # the per-room slab share is identifiable: floor room near the truth, radiator room near 0
     assert abs(float(p_fit["fs"][0]) - 0.8) < 0.15, p_fit["fs"]
+    assert float(p_fit["fs"][1]) < 0.2, p_fit["fs"]
     assert sc["unc"]["fs"] < 0.8, sc["unc"]
 
 
@@ -72,7 +78,7 @@ def test_slab_share_delays_and_damps_air_response():
     out = {}
     for fs in (0.0, 0.8):
         p = mc.default_params()
-        p["fs"] = np.array([fs])
+        p["fs"] = np.array([fs, 0.0])
         res = mc.simulate(mc.build_system(p), p, mc.DEFAULT_PLANT, x0, np.zeros(mc.NZ), inp, sp, sup)
         out[fs] = res["T"][1:, 0]
     # radiator (fs=0) heats the air faster at first, the slab path lags behind throughout 24 h
