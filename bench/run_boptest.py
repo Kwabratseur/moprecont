@@ -32,6 +32,18 @@ import moprecont.core.mpc_core as mc  # noqa: E402
 
 DAY = 86400.0
 
+# CI gate (--gate): max allowed delta_cost_pct vs the test case's baseline controller. The heat-pump,
+# twozone and multizone cases must beat the baseline (< 0); bestest_hydronic (gas boiler) and
+# bestest_air (direct air, non-storing room) are known hard cases — the gate there is a
+# no-regression threshold until the model fit improves (fit RMSE ~1.4 K overheats in closed loop).
+GATE_MAX_DELTA_COST_PCT = {
+    "bestest_hydronic_heat_pump": 0.0,
+    "twozone_apartment_hydronic": 0.0,
+    "multizone_residential_hydronic": 0.0,
+    "bestest_hydronic": 32.0,
+    "bestest_air": 21.0,
+}
+
 
 def build_house(n_zones, floor=False, emitter=None, area=25.0, year=1995):
     """Grey-box house with n_zones controlled zones (two floors, chain of neighbours)."""
@@ -68,11 +80,12 @@ def run_identification(env, weather, start_ident, days, step_s, n_zones, base, l
     """
     n = int(days * DAY / 900.0)
     env.reset(start_time=start_ident, period_s=days * DAY)
-    rec = {k: [] for k in ("T_o", "S", "I", "Tz", "Qrad")}
+    rec = {k: [] for k in ("T_o", "S", "I", "Tz", "Qrad", "Qsrc")}
     k = 0
     while k < n:
         if k * 900.0 >= (days * DAY) - cooldown_h * 3600.0:
-            sp, sup = [12.0] * n_zones, 25.0        # heat off: free cooldown for the tau estimate
+            # heat really off (cold supply, low setpoint): free cooldown for the tau estimate
+            sp, sup = [12.0] * n_zones, 5.0
         else:
             sp, sup = excitation_setpoint(k, 900.0, n_zones, base)
         if lumped:
@@ -82,6 +95,7 @@ def run_identification(env, weather, start_ident, days, step_s, n_zones, base, l
         rec["T_o"].append(w["t_out"])
         rec["S"].append(max(w["solar"], 0.0))
         rec["I"].append(float(np.sum(w["internal"])))
+        rec["Qsrc"].append(float(obs["q_energy"]))     # heat source energy: the tau gate uses this
         if lumped:
             rec["Tz"].append([float(np.mean(obs["temp"]))])
             rec["Qrad"].append([float(obs["q_energy"])])
@@ -94,7 +108,7 @@ def run_identification(env, weather, start_ident, days, step_s, n_zones, base, l
     env.close()
     d = {"T_o": np.array(rec["T_o"]), "T_att": np.array(rec["T_o"]) + 3.0,
          "S": np.array(rec["S"]), "I": np.array(rec["I"]), "Qv": np.full(len(rec["T_o"]), 120.0),
-         "Qrad": np.array(rec["Qrad"]), "Tz": np.array(rec["Tz"])}
+         "Qrad": np.array(rec["Qrad"]), "Tz": np.array(rec["Tz"]), "Qsrc": np.array(rec["Qsrc"])}
     return d
 
 
@@ -184,7 +198,16 @@ def main():
                     help="fit a single lumped zone on mean temperature + total thermal power, and apply "
                          "one shift to all zones (for test cases without per-zone heat output)")
     ap.add_argument("--out", default="/tmp/boptest_results.json")
+    ap.add_argument("--gate", action="store_true",
+                    help="fast CI gate: short identification/eval and a pass/fail check of delta_cost "
+                         "against GATE_MAX_DELTA_COST_PCT (exit 1 on failure)")
     args = ap.parse_args()
+    if args.gate:
+        # fast settings for CI: enough to see the controller's behaviour, not the full week
+        args.ident_days = min(args.ident_days, 2.5)   # >= 3 fit segments of 24 h
+        args.eval_days = min(args.eval_days, 3.0)
+        if args.testcase == "bestest_air":
+            args.start_day = 340.0
 
     from bench.boptest_env import TESTCASES
     spec = TESTCASES[args.testcase]
@@ -210,7 +233,7 @@ def main():
         env = BoptestEnv(args.testcase, step_s=900)
         d = run_identification(env, weather, start_ident, args.ident_days, 900.0, n_model, (20.0, 18.0),
                                lumped=lumped)
-        tau_est = mc.estimate_tau(d["Tz"], d["T_o"], np.nansum(d["Qrad"], axis=1))
+        tau_est = mc.estimate_tau(d["Tz"], d["T_o"], d.get("Qsrc"))
         cm_target = tau_est["tau_s"] * mc.model_h(p0) if tau_est else None
         if tau_est:
             print(f"  cooldown tau: {tau_est['tau_h']:.1f} h over {tau_est['n']} steps "
@@ -261,6 +284,16 @@ def main():
     print(f"comfort Kh under: {kpi_base['kh_under']:.2f} -> {kpi_mpc['kh_under']:.2f}, "
           f"over: {kpi_base['kh_over']:.2f} -> {kpi_mpc['kh_over']:.2f}")
     print(f"results written to {args.out}")
+    if args.gate:
+        limit = GATE_MAX_DELTA_COST_PCT.get(args.testcase)
+        d = out["delta_cost_pct"]
+        if limit is None:
+            print(f"GATE {args.testcase}: no gate limit configured, skip")
+        elif d <= limit:
+            print(f"GATE PASS {args.testcase}: delta_cost {d:+.1f}% <= {limit:+.1f}% limit")
+        else:
+            print(f"GATE FAIL {args.testcase}: delta_cost {d:+.1f}% > {limit:+.1f}% limit")
+            sys.exit(1)
 
 
 if __name__ == "__main__":

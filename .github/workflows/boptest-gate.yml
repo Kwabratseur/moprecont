@@ -1,0 +1,52 @@
+# Fast BOPTEST gate: for every test case, run a short identification + 3-day evaluation and assert
+# the MPC's cost delta vs the test case's own baseline controller stays under GATE_MAX_DELTA_COST_PCT
+# (bench/run_boptest.py --gate). This is the CI-speed version of the full 5-case, 7-day suite
+# (results card in docs/boptest_benchmark.png): same harness, shorter horizon, per-case matrix jobs.
+name: boptest-gate
+on:
+  pull_request:
+    paths: [src/**, bench/**, pyproject.toml, .github/workflows/boptest-gate.yml]
+  workflow_dispatch:
+
+concurrency:
+  group: boptest-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        testcase: [bestest_hydronic_heat_pump, twozone_apartment_hydronic, bestest_hydronic,
+                   multizone_residential_hydronic, bestest_air]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[bench]"
+      - name: libgfortran.so.4 (JModelica FMU runtime)
+        run: |
+          mkdir -p /tmp/gflib
+          url=$(curl -s http://archive.ubuntu.com/ubuntu/pool/main/g/gcc-10/ \
+                | grep -oE 'libgfortran4_[^"]+_amd64\.deb' | sort -V | tail -1)
+          echo "using $url"
+          curl -sL -o /tmp/gf.deb "http://archive.ubuntu.com/ubuntu/pool/main/g/gcc-10/$url"
+          dpkg-deb -x /tmp/gf.deb /tmp/gf
+          cp /tmp/gf/usr/lib/x86_64-linux-gnu/libgfortran.so.4* /tmp/gflib/
+          ls -la /tmp/gflib
+      - name: BOPTEST gate (${{ matrix.testcase }})
+        env:
+          MOPRECONT_BOPTEST_LIBDIR: /tmp/gflib
+        run: |
+          extra=""
+          if [ "${{ matrix.testcase }}" = "multizone_residential_hydronic" ]; then extra="--lumped-fit"; fi
+          python -m bench.run_boptest --testcase "${{ matrix.testcase }}" --gate \
+              --out "/tmp/gate_${{ matrix.testcase }}.json" $extra
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gate-${{ matrix.testcase }}
+          path: /tmp/gate_${{ matrix.testcase }}.json
