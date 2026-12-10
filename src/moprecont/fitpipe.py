@@ -113,13 +113,21 @@ def run(mc, data, p_old, plant_old, caps, cfg, state, reason="nacht", now=None):
             part["Qrad"] = mc.measured_emitter_heat(plant, part)
         href = (cfg or {}).get("h_reference")
         h_target = float(href) - mc.RHO_C * float(np.nanmean(train["Qv"])) if href else None
-        p_new, sc_train = mc.fit_building(train, p_init=p_old, h_target=h_target)
+        # lumped time constant from the night cooldowns in the history; the total mass is then
+        # anchored to tau*H in the fit instead of relying on the flat Cm prior alone
+        tau_est = mc.estimate_tau(train["Tz"], train["T_o"], train.get("Qhp"))
+        h_eff = h_target if h_target else mc.model_h(p_old)
+        cm_target = tau_est["tau_s"] * h_eff if tau_est else None
+        pinfo["tau_est"] = None if tau_est is None else {"tau_h": round(tau_est["tau_h"], 1),
+                                                          "n": tau_est["n"]}
+        pinfo["cm_target"] = None if cm_target is None else round(float(cm_target), -5)
+        p_new, sc_train = mc.fit_building(train, p_init=p_old, h_target=h_target, cm_target=cm_target)
         plant, cinfo = mc.calibrate_emitters(p_new, plant, train)
         pinfo.update(cinfo)
         if "UA" in cinfo:
             for part in (train, val):
                 part["Qrad"] = mc.measured_emitter_heat(plant, part)
-            p_new, sc_train = mc.fit_building(train, p_init=p_new, h_target=h_target, iters=10)
+            p_new, sc_train = mc.fit_building(train, p_init=p_new, h_target=h_target, cm_target=cm_target, iters=10)
         if sc_train.get("unc"):
             pinfo["unc"] = sc_train["unc"]
         pinfo["h_model"] = round(mc.model_h(p_new), 1)

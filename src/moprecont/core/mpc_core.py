@@ -717,12 +717,59 @@ def model_h(p):
     return float(p["k_env"][0] * H_AIR_PRIOR.sum() + p["H_floor"][0] + (0.5 if ATTIC else 1.0) * p["Hc"][0] * TOP.sum())
 
 
-def residuals(theta, data, starts, L, theta0, sig, w_prior, h_target=None, w_h=0.0):
+def mass_tau_h(p):
+    """Lumped mass time constant (h) of the fitted model: total heat capacity over total transmission
+    loss, C/H. A heavy building (large Cm, small H) has a large tau; a light direct-air room a small one."""
+    return float(np.sum(p["Cm"])) / max(model_h(p), 1e-6) / 3600.0
+
+
+def estimate_tau(Tz, T_o, Q=None, dt=None, min_dT=3.0, min_pts=8, q_max=300.0, win=8, pct=50):
+    """Lumped thermal time constant tau (s) from free-cooldown steps, the same observable as open-window
+    detection: with no heat input a lumped building follows dT/dt = -(T_in - T_out)/tau, so every
+    cooldown step gives tau_k = (T_in - T_out)/(-dT/dt). Slopes come from a short sliding linear fit
+    (robust to sensor noise); the 80th percentile of tau_k picks the slow (mass-dominated) mode of a
+    two-node building instead of the fast air mode; the median is robust to the noisy tail of a cooldown.
+
+    Tz (n, NZ) zone temperatures, T_o (n,) outdoor temperature, Q (n,) total heat input (W) or None.
+    Only steps with Q < q_max, T_in - T_out > min_dT and a falling temperature count.
+    Returns {"tau_s", "tau_h", "n"} or None when there is too little cooldown data.
+    """
+    dt = DT if dt is None else float(dt)
+    Tz = np.asarray(Tz, float)
+    T_o = np.asarray(T_o, float)
+    Tm = np.nanmean(Tz[:, :NC], axis=1)
+    n = min(len(Tm), len(T_o))
+    if n < min_pts + 1:
+        return None
+    t = np.arange(n) * dt
+    half = max(1, int(win) // 2)
+    slope = np.full(n - 1, np.nan)
+    for k in range(n - 1):
+        a, b = max(0, k + 1 - half), min(n, k + 1 + half)
+        if b - a >= 3:
+            slope[k] = np.polyfit(t[a:b], Tm[a:b], 1)[0]
+    dT = Tm[:n - 1] - T_o[:n - 1]
+    ok = np.isfinite(slope) & np.isfinite(dT) & (dT > min_dT) & (slope < -1e-7)
+    if Q is not None:
+        Q = np.asarray(Q, float)
+        ok &= Q[:n - 1] < q_max
+    if int(ok.sum()) < min_pts:
+        return None
+    tau_k = dT[ok] / -slope[ok]
+    tau = float(np.percentile(tau_k, pct))
+    if not (1800.0 < tau < 30 * 86400.0):
+        return None
+    return {"tau_s": tau, "tau_h": tau / 3600.0, "n": int(ok.sum())}
+
+
+def residuals(theta, data, starts, L, theta0, sig, w_prior, h_target=None, w_h=0.0,
+              cm_target=None, w_cm=0.0):
     """Residual vector for the Levenberg–Marquardt fit.
 
     Prediction errors of all segments (open loop, measured emitter heat), plus prior terms
     w_prior·(theta − theta0)/sigma and, with h_target, a term that pulls the model's heat-loss coefficient
-    towards the measured one.
+    towards the measured one. cm_target does the same for the total thermal mass (tau*H from a measured
+    cooldown time constant), about 30 % tolerance.
 
     Args:
         theta: Fit vector.
@@ -734,6 +781,8 @@ def residuals(theta, data, starts, L, theta0, sig, w_prior, h_target=None, w_h=0
         w_prior: Weight of the prior terms.
         h_target: Measured transmission loss (W/K) or None.
         w_h: Weight of the h_target term.
+        cm_target: Mass target from the cooldown tau (J/K) or None.
+        w_cm: Weight of the cm_target term.
 
     Returns:
         1-D residual array.
@@ -750,10 +799,14 @@ def residuals(theta, data, starts, L, theta0, sig, w_prior, h_target=None, w_h=0
     if h_target:
         # anchor to the measured heat-loss coefficient (soft, about 20 % tolerance)
         extra.append(np.array([w_h * math.log(model_h(p) / h_target) / 0.2]))
+    if cm_target:
+        # anchor the total mass to tau*H from the measured cooldown (soft, about 30 % tolerance)
+        extra.append(np.array([w_cm * math.log(float(np.sum(p["Cm"])) / cm_target) / 0.3]))
     return np.concatenate([r] + extra)
 
 
-def fit_building(data, p_init=None, L=4 * 24, stride=4 * 12, iters=25, w_prior=None, log=None, h_target=None):
+def fit_building(data, p_init=None, L=4 * 24, stride=4 * 12, iters=25, w_prior=None, log=None,
+                 h_target=None, cm_target=None):
     """Regularised Levenberg-Marquardt on 24 h free-run simulation error."""
     n = len(data["T_o"])
     valid = ~np.isnan(data["Tz"][:, :NC]).any(axis=1)
@@ -767,7 +820,8 @@ def fit_building(data, p_init=None, L=4 * 24, stride=4 * 12, iters=25, w_prior=N
     if w_prior is None:
         w_prior = math.sqrt(len(starts) * L * NZ) * 0.03    # 1 sigma off the prior costs as much as 0.03 K RMS error
     w_h = math.sqrt(len(starts) * L * NZ) * 0.05
-    res = lambda th: residuals(th, data, starts, L, theta0, sig, w_prior, h_target, w_h)
+    w_cm = math.sqrt(len(starts) * L * NZ) * 0.05
+    res = lambda th: residuals(th, data, starts, L, theta0, sig, w_prior, h_target, w_h, cm_target, w_cm)
     lam = 1e-2
     r = res(theta)
     cost = r @ r
@@ -1230,7 +1284,11 @@ PROFILES = {
     "Zon":           {"band": 0.8, "w_under": 5.0, "w_over": 0.5, "w_track": 0.01, "alpha": 1.0, "w_iaq": 0.05, "w_cycle": 0.02, "w_pv": 1.0, "w_warm": 0.05, "raise_max": 1.0},
 }
 DEFAULT_WEIGHTS = dict(PROFILES["Balans"], w_move=0.01, w_move_fan=0.01, w_move_blind=0.05, w_term=0.7, w_iaq_hi=1.0,
-                       raise_max=0.5, sun_w=1000.0, warm_k=1.0)
+                       raise_max=0.5, sun_w=1000.0, warm_k=1.0, w_preheat=0.10)
+# mass time constant (h) from which the optimiser treats the building as heavy: at or above it the
+# preheat penalty is zero, towards zero it grows to full strength (light direct-air rooms must not
+# be preheated: the heat does not store)
+TAU_HEAVY_H = 100.0
 AIR_TARGETS = {"Ruim": (800, 1000), "Normaal": (1000, 1200), "Zuinig": (1200, 1400)}     # target, maximum ppm
 ATG_CLASSES = {"I": (2.0, 3.0), "II": (3.0, 4.0), "III": (4.0, 5.0)}                    # +upper, -lower (EN 16798-1)
 
@@ -1540,6 +1598,12 @@ def optimise(sys, p, plant, x0, d0, inp, sp_base, sup_base, ctx, *,
     # term_scale > 1 when the 7-day outlook predicts a cold snap: heat left in the building at the end of
     # the horizon is then worth more, so the plan pre-heats before the snap (set by the engine, see cold_snap)
     eur_per_j = w["w_term"] * p_end / cop_end / 3.6e6 * float(ctx.get("term_scale", 1.0))
+    # preheat penalty for light buildings: a positive shift (or per-zone offset) only stores heat when the
+    # mass time constant is large; in a light direct-air room it is lost straight away, so it is penalised
+    tau_mass_h = ctx.get("tau_mass_h")
+    if tau_mass_h is None:
+        tau_mass_h = mass_tau_h(p)
+    light = min(1.0, max(0.0, 1.0 - float(tau_mass_h) / TAU_HEAVY_H))
 
     def moves(d):
         """Penalty for changes between blocks and for per-zone offsets (EUR)."""
@@ -1554,10 +1618,12 @@ def optimise(sys, p, plant, x0, d0, inp, sp_base, sup_base, ctx, *,
         return float(m)
 
     def total(d, res):
-        """Total cost of a plan: criteria terms, terminal value and move penalty."""
+        """Total cost of a plan: criteria terms, terminal value, move and preheat penalties."""
         t = plan_terms(res, ctx, w)
         term = -eur_per_j * float(Cap @ (res["T"][-1] - base_res["T"][-1]))
-        return t["totaal"] + term + moves(d), t, term
+        pre = w.get("w_preheat", 0.0) * light * (float(np.maximum(d["shift"], 0.0).sum())
+                                                 + float(np.maximum(d["zoff"], 0.0).sum()))
+        return t["totaal"] + term + moves(d) + pre, t, term
 
     cur_res = run(arrays(dec))
     best = total(dec, cur_res)[0]

@@ -58,8 +58,10 @@ def excitation_setpoint(k, step_s, n_zones, base=(20.0,)):
     return sp, sup
 
 
-def run_identification(env, weather, start_ident, days, step_s, n_zones, base, lumped=False):
-    """Excite the plant and record the moprecont dataset (15-min grid).
+def run_identification(env, weather, start_ident, days, step_s, n_zones, base, lumped=False,
+                       cooldown_h=8.0):
+    """Excite the plant and record the moprecont dataset (15-min grid). The last cooldown_h hours run
+    with the heat off: that free-cooldown window is what estimate_tau uses for the mass prior.
 
     lumped=True: no per-zone heat output exists (e.g. multizone_residential) -> record the
     mean zone temperature and the total boiler/thermal power as a single-zone dataset.
@@ -69,7 +71,10 @@ def run_identification(env, weather, start_ident, days, step_s, n_zones, base, l
     rec = {k: [] for k in ("T_o", "S", "I", "Tz", "Qrad")}
     k = 0
     while k < n:
-        sp, sup = excitation_setpoint(k, 900.0, n_zones, base)
+        if k * 900.0 >= (days * DAY) - cooldown_h * 3600.0:
+            sp, sup = [12.0] * n_zones, 25.0        # heat off: free cooldown for the tau estimate
+        else:
+            sp, sup = excitation_setpoint(k, 900.0, n_zones, base)
         if lumped:
             sp = [sp[0]] * len(env.spec["zones"])
         obs, _, terminated, _, _ = env.step({"setpoints": sp, "supply": sup})
@@ -205,7 +210,12 @@ def main():
         env = BoptestEnv(args.testcase, step_s=900)
         d = run_identification(env, weather, start_ident, args.ident_days, 900.0, n_model, (20.0, 18.0),
                                lumped=lumped)
-        p_fit, sc = mc.fit_building(d, iters=20)
+        tau_est = mc.estimate_tau(d["Tz"], d["T_o"], np.nansum(d["Qrad"], axis=1))
+        cm_target = tau_est["tau_s"] * mc.model_h(p0) if tau_est else None
+        if tau_est:
+            print(f"  cooldown tau: {tau_est['tau_h']:.1f} h over {tau_est['n']} steps "
+                  f"-> cm_target {cm_target / 1e6:.1f}e6 J/K")
+        p_fit, sc = mc.fit_building(d, iters=20, cm_target=cm_target)
         print(f"  fit rmse_all={sc['rmse_all']:.3f} K, learned k_env={sc['unc'].get('k_env')} "
               f"k_env={float(p_fit['k_env'][0]):.2f} (prior {float(p0['k_env'][0]):.2f})")
 
