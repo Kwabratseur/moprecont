@@ -10,6 +10,8 @@ No Home Assistant imports on purpose: the offline tests load this file directly.
 """
 import re
 
+from .const import EMITTER_TYPE_OPTIONS
+
 ROOM_PRIORS = ("envelope", "solar", "internal", "emitter")
 
 
@@ -81,6 +83,11 @@ def build_house(data):
         for k in ROOM_PRIORS:
             if r.get(k) is not None:
                 room[k] = float(r[k])
+        ets = [str(t) for t in (r.get("emitter_types") or []) if str(t) in EMITTER_TYPE_OPTIONS]
+        if ets:
+            room["emitter_types"] = ets             # per-room emitter tickboxes -> configure() slab split
+        elif r.get("emitter_type"):
+            room["emitter_types"] = [str(r["emitter_type"])]
         if r.get("shower"):
             room["shower"] = True                   # hot water drawn here warms the room (shower)
         if r.get("plant") or (data.get("plant_room") and slug(data["plant_room"]) == rid):
@@ -90,6 +97,8 @@ def build_house(data):
             zone = {"id": rid, "name": room["name"], "climate": r.get("climate"),
                     "floor": room["floor"]}
             zone.update({k: room[k] for k in ROOM_PRIORS if k in room})
+            if "emitter_types" in room:
+                zone["emitter_types"] = room["emitter_types"]
             zones.append(zone)
         else:
             room["sensor"] = r.get("sensor")        # the engine's past ring reads rooms[*].sensor
@@ -127,6 +136,8 @@ def to_house_yaml(data):
         for f in ROOM_PRIORS:
             if f in r:
                 k[f] = r[f]
+        if r.get("emitter_types"):
+            k["emitter_types"] = r["emitter_types"]   # dashboard room tag
         kamers.append(k)
     buiten = [{"area": "garden", "naam": "garden",
                "temperatuur": [data["t_out"]] if data.get("t_out") else []}]

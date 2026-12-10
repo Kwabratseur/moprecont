@@ -432,3 +432,41 @@ def test_outlook_calibration_survives_idle_power_gaps():
         P = series_from_rows(rows, g, max_age=W.SLOW_MAX_AGE)
         cal = E.update_cal(st, {"grid": g, "P": P, "dhw": np.zeros(len(g))}, today)
     assert cal["history"] and cal["n"].get("1", 0) >= 3 and not cal["waiting"]
+
+
+def test_emitter_types_pass_through_to_configure():
+    """Per-room emitter tickboxes reach mc.configure: rooms/zones carry emitter_types and the
+    fs prior is per room (floor -> 0.85, otherwise 0)."""
+    from moprecont.house import build_house
+    from moprecont.plan import build_model
+    from moprecont.core import mpc_core as mc
+    data = dict(DATA)
+    rooms = [dict(r) for r in data["rooms"]]
+    rooms[0]["emitter_types"] = ["floor", "radiator"]
+    rooms[1]["emitter_types"] = ["radiator"]
+    if len(rooms) > 2:
+        rooms[2]["emitter_types"] = ["hvac_split"]
+    data["rooms"] = rooms
+    h = build_house(data)
+    assert h["rooms"][0]["emitter_types"] == ["floor", "radiator"]
+    assert h["rooms"][1]["emitter_types"] == ["radiator"]
+    assert h["zones"][0].get("emitter_types") == ["floor", "radiator"]
+    build_model(h, 2.9, 1.0)
+    assert mc.EMITTER_TYPES[0] == ["floor", "radiator"]
+    fs = mc.default_params()["fs"]
+    assert float(fs[0]) == 0.85 and float(fs[1]) == 0.0
+    # unknown types are dropped
+    data["rooms"] = [dict(r, emitter_types=["floor", "bogus"]) for r in rooms]
+    assert build_house(data)["rooms"][0]["emitter_types"] == ["floor"]
+
+
+def test_emitter_types_in_house_yaml():
+    """emitter_types lands in the huis.yaml room dict so the dashboard can tag the room."""
+    from moprecont.house import build_house, to_house_yaml
+    data = dict(DATA)
+    rooms = [dict(r) for r in data["rooms"]]
+    rooms[0]["emitter_types"] = ["floor"]
+    data["rooms"] = rooms
+    y = to_house_yaml(data)
+    kam = next(k for k in y["kamers"] if k["id"] == build_house(data)["rooms"][0]["id"])
+    assert kam.get("emitter_types") == ["floor"]
