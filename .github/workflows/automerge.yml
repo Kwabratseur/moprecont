@@ -1,5 +1,5 @@
 # Merges a pull request by itself once it is ready (not a draft), carries the label "automerge",
-# and the tests pass; then starts publish.yml (a release happens if the PR bumped __version__).
+# and the tests pass. Releases are manual: bump __version__ and run publish.yml yourself.
 # Remove the label, or keep the PR a draft, to review it yourself first.
 name: automerge
 on:
@@ -42,4 +42,3 @@ jobs:
           [ "$(echo "$runs" | jq length)" -gt 0 ] || { echo "tests not run yet"; exit 0; }
           echo "$runs" | jq -e 'all(.status=="completed" and .conclusion=="success")' >/dev/null || { echo "tests not green (yet)"; exit 0; }
           gh pr merge "$pr" -R "$REPO" --squash --delete-branch
-          gh workflow run publish.yml -R "$REPO" --ref main
