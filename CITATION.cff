@@ -2,6 +2,7 @@ cff-version: 1.2.0
 message: "If you use this software in your research, please cite it as below."
 title: "moprecont: model predictive control for building heating (grey-box RC model, nightly fit, 36 h optimiser)"
 type: software
+DOI: https://doi.org/10.5281/zenodo.25056047
 authors:
   - name: "Kwabratseur"
 repository-code: "https://github.com/Kwabratseur/moprecont"
