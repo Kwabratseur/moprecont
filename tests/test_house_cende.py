@@ -458,3 +458,15 @@ def test_emitter_types_pass_through_to_configure():
     # unknown types are dropped
     data["rooms"] = [dict(r, emitter_types=["floor", "bogus"]) for r in rooms]
     assert build_house(data)["rooms"][0]["emitter_types"] == ["floor"]
+
+
+def test_emitter_types_in_house_yaml():
+    """emitter_types lands in the huis.yaml room dict so the dashboard can tag the room."""
+    from moprecont.house import build_house, to_house_yaml
+    data = dict(DATA)
+    rooms = [dict(r) for r in data["rooms"]]
+    rooms[0]["emitter_types"] = ["floor"]
+    data["rooms"] = rooms
+    y = to_house_yaml(data)
+    kam = next(k for k in y["kamers"] if k["id"] == build_house(data)["rooms"][0]["id"])
+    assert kam.get("emitter_types") == ["floor"]

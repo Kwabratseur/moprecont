@@ -136,6 +136,8 @@ def to_house_yaml(data):
         for f in ROOM_PRIORS:
             if f in r:
                 k[f] = r[f]
+        if r.get("emitter_types"):
+            k["emitter_types"] = r["emitter_types"]   # dashboard room tag
         kamers.append(k)
     buiten = [{"area": "garden", "naam": "garden",
                "temperatuur": [data["t_out"]] if data.get("t_out") else []}]
