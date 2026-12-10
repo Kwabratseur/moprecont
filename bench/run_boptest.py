@@ -65,8 +65,16 @@ def build_house(n_zones, floor=False, emitter=None, area=25.0, year=1995):
 
 
 def excitation_setpoint(k, step_s, n_zones, base=(20.0,)):
-    """Block-wise setpoint/supply excitation for the identification phase (learning-mode style)."""
+    """Block-wise setpoint/supply excitation for the identification phase (learning-mode style).
+
+    Every 6th 6 h block that falls in daylight hours (10-16 h) runs with the heat OFF: with the sun
+    still on, the room's response isolates solar gain (g) from transmission losses (k_env), which a
+    permanently-heating excitation cannot separate.
+    """
     block = int((k * step_s) // (6 * 3600.0))
+    hour = (k * step_s / 3600.0) % 24
+    if block % 4 in (1, 2) and 10 <= hour < 16:
+        return [12.0] * n_zones, 5.0
     shift = [0.0, 2.0, -1.5, 1.0][block % 4]
     sup = 38.0 + 5.0 * [1.0, -1.0, 0.5, -0.5][block % 4]
     sp = [base[min(i, len(base) - 1)] + shift for i in range(n_zones)]
@@ -83,7 +91,7 @@ def run_identification(env, weather, start_ident, days, step_s, n_zones, base, l
     """
     n = int(days * DAY / 900.0)
     env.reset(start_time=start_ident, period_s=days * DAY)
-    rec = {k: [] for k in ("T_o", "S", "I", "Tz", "Qrad", "Qsrc")}
+    rec = {k: [] for k in ("T_o", "S", "I", "Tz", "Qrad", "Qsrc", "sp", "sup_sp")}
     k = 0
     while k < n:
         if k * 900.0 >= (days * DAY) - cooldown_h * 3600.0:
@@ -93,6 +101,8 @@ def run_identification(env, weather, start_ident, days, step_s, n_zones, base, l
             sp, sup = excitation_setpoint(k, 900.0, n_zones, base)
         if lumped:
             sp = [sp[0]] * len(env.spec["zones"])
+        rec["sp"].append(list(sp))
+        rec["sup_sp"].append(float(sup))
         obs, _, terminated, _, _ = env.step({"setpoints": sp, "supply": sup})
         w = weather[k]
         rec["T_o"].append(w["t_out"])
@@ -111,8 +121,79 @@ def run_identification(env, weather, start_ident, days, step_s, n_zones, base, l
     env.close()
     d = {"T_o": np.array(rec["T_o"]), "T_att": np.array(rec["T_o"]) + 3.0,
          "S": np.array(rec["S"]), "I": np.array(rec["I"]), "Qv": np.full(len(rec["T_o"]), 120.0),
-         "Qrad": np.array(rec["Qrad"]), "Tz": np.array(rec["Tz"]), "Qsrc": np.array(rec["Qsrc"])}
+         "Qrad": np.array(rec["Qrad"]), "Tz": np.array(rec["Tz"]), "Qsrc": np.array(rec["Qsrc"]),
+         "sp": np.array(rec["sp"]), "sup_sp": np.array(rec["sup_sp"])}
+    # trust weights: down-weight the 2 h after each setpoint/supply change — the emitter heat lags
+    # the command there and those steps would otherwise pull the fit (same idea as fitdata's
+    # clipped-gains down-weighting in production)
+    n = len(d["T_o"])
+    w = np.ones(n)
+    changed = np.any(np.abs(np.diff(d["sp"], axis=0)) > 0.05, axis=1) | (np.abs(np.diff(d["sup_sp"])) > 0.5)
+    for k in np.flatnonzero(changed):
+        w[k + 1:k + 9] = np.minimum(w[k + 1:k + 9], 0.3)
+    d["w"] = w
     return d
+
+
+def fit_with_gate(d, p0, plant, tau_s=None, val_days=0.75, iters=20):
+    """Production-style fit acceptance (fitpipe.run): fit on all but the last val_days, then compare
+    each candidate with the prior model on the held-out stretch — open-loop RMSE AND closed-loop RMSE
+    (12 h segments on the short validation stretch) — and keep a fit only when clearly better.
+    Returns (p, info)."""
+    n_val = int(val_days * 96)
+    train = {k: (v[:-n_val] if isinstance(v, np.ndarray) else v) for k, v in d.items()}
+    val = {k: (v[-n_val - 1:] if isinstance(v, np.ndarray) else v) for k, v in d.items()}
+    valid = ~np.isnan(val["Tz"][:, :mc.NC]).any(axis=1) & ~np.isnan(val["sp"]).any(axis=1)
+    vstarts = mc.make_segments(len(val["T_o"]) - 1, 48, 24, valid)
+    L_VAL = 48
+    # two-stage mass anchor like production fitpipe (h_target from the *fitted* model, not the
+    # prior): fit once unanchored, then tau*H uses the learned heat-loss coefficient
+    p_stage1, _sc1 = None, None
+    candidates = [("no_anchor", None, None)]
+    if tau_s:
+        candidates.append(("cm_target", "tau", tau_s))
+    prior = {"rmse_all": float("inf"), "cl": float("inf")}
+    if len(vstarts):
+        prior = {"rmse_all": mc.score(p0, val, vstarts, L=L_VAL)["rmse_all"],
+                 "cl": mc.closed_loop_score(p0, plant, val, vstarts, L=L_VAL)}
+    best, best_plant, info = p0, plant, {"accepted": "prior", "prior": prior}
+    for name, ct, tau in candidates:
+        try:
+            if ct == "tau":
+                if p_stage1 is None:
+                    p_stage1, _sc1 = mc.fit_building(train, iters=iters, cm_target=None)
+                ct = tau * mc.model_h(p_stage1)
+                p_c, sc = mc.fit_building(train, p_init=p_stage1, iters=iters, cm_target=ct)
+            else:
+                p_c, sc = mc.fit_building(train, iters=iters, cm_target=None)
+                if p_stage1 is None:
+                    p_stage1, _sc1 = p_c, sc
+            # emitter calibration like production fitpipe: with which UA do the emulated thermostats
+            # reproduce the measured temperatures? then refit once on the calibrated plant
+            plant_c, cinfo = mc.calibrate_emitters(p_c, plant, train)
+            if "UA" in cinfo:
+                p_c, sc = mc.fit_building(train, p_init=p_c, iters=10, cm_target=ct)
+                info.setdefault(name, {})["ua"] = [round(float(v), 1) for v in plant_c["UA"]]
+            else:
+                plant_c = plant
+        except Exception as err:
+            info[name] = {"error": str(err)}
+            continue
+        if not len(vstarts):
+            info[name] = {"rmse_train": sc["rmse_all"], "no_val": True}
+            if best is p0:
+                best, best_plant, info["accepted"] = p_c, plant_c, name
+            continue
+        s_new = mc.score(p_c, val, vstarts, L=L_VAL)["rmse_all"]
+        cl_new = mc.closed_loop_score(p_c, plant_c, val, vstarts, L=L_VAL)
+        info[name] = {"rmse_train": sc["rmse_all"], "rmse_val": round(s_new, 3), "cl_val": round(cl_new, 3),
+                      "unc": sc.get("unc")}
+        better = s_new < 0.95 * prior["rmse_all"] or (cl_new < 0.9 * prior["cl"] and s_new < 1.1 * prior["rmse_all"])
+        if better and (best is p0 or s_new < info.get("_best_val", float("inf"))):
+            best, best_plant, info["accepted"], info["_best_val"] = p_c, plant_c, name, s_new
+    info.pop("_best_val", None)
+    info["prior"] = {k: round(v, 3) for k, v in prior.items()}
+    return best, best_plant, info
 
 
 def run_baseline(env, start, days, step_s, schedule=None):
@@ -243,9 +324,15 @@ def main():
         if tau_est:
             print(f"  cooldown tau: {tau_est['tau_h']:.1f} h over {tau_est['n']} steps "
                   f"-> cm_target {cm_target / 1e6:.1f}e6 J/K")
-        p_fit, sc = mc.fit_building(d, iters=20, cm_target=cm_target)
-        print(f"  fit rmse_all={sc['rmse_all']:.3f} K, learned k_env={sc['unc'].get('k_env')} "
-              f"k_env={float(p_fit['k_env'][0]):.2f} (prior {float(p0['k_env'][0]):.2f})")
+        p_fit, plant, gate_info = fit_with_gate(d, p0, plant, tau_s=(tau_est or {}).get("tau_s"), iters=20)
+        acc = gate_info.get(gate_info["accepted"], {})
+        sc = {"rmse_all": acc.get("rmse_val", acc.get("rmse_train")), "unc": acc.get("unc") or {},
+              "gate": gate_info}
+        print(f"  gate: accepted={gate_info['accepted']} prior_val={gate_info['prior']} "
+              f"cand={ {k: v for k, v in gate_info.items() if k not in ('accepted', 'prior')} }")
+        print(f"  accepted model: rmse_val={acc.get('rmse_val')} cl_val={acc.get('cl_val')} "
+              f"k_env={float(p_fit['k_env'][0]):.2f} (prior {float(p0['k_env'][0]):.2f}) "
+              f"Cm={float(np.sum(p_fit['Cm'])) / 1e6:.1f}e6")
 
     print("baseline schedule scan ...")
     env = BoptestEnv(args.testcase, step_s=900)
