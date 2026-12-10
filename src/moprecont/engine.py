@@ -147,6 +147,7 @@ class EngineCore:
                      "cool_summer": False, "cool_pending": None, "cool_daily": {},
                      "cool_valves": {}, "cool_running": False, "cool_on_t": 0.0,
                      "cool_off_t": 0.0, "cool_swaps": {},
+                     "split_running": {}, "split_swaps": {}, "split_on_t": 0.0, "split_off_t": 0.0,
                      "dhw_comfort_until": 0.0, "dhw_last_write": 0.0, "tank_hist": [],
                      "overrides": {}, "zone_last_written": {},
                      "master_writes": {}, "master_override": 0.0, "master_last_write": 0.0,
@@ -2119,6 +2120,8 @@ class EngineCore:
                 sp_base=list(sps), now=now)
             act["split_running"] = sdec["running"]
             act["split_swaps"] = sdec["swaps"]
+            act["split_on_t"] = sdec.get("on_t", 0.0)
+            act["split_off_t"] = sdec.get("off_t", 0.0)
             out["split"] = {"units": [{"zone": u["zone"], "cap_w": float(u["cap_w"]), "eer": float(u.get("eer", 4.0))}
                                       for u in scfg["units"]],
                             "on": sdec["on"], "setpoints": sdec["setpoints"],

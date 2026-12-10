@@ -65,7 +65,7 @@ def split_decision(cfg, *, Tz, upper, zone_ids, running=None, on_t=0.0, off_t=0.
     compressor protection, without the dew-point block (split units dehumidify).
 
     Returns dict: on {zone: bool}, running {zone: bool}, setpoints {zone_id: C},
-    swaps, notes.
+    swaps, on_t, off_t, notes.
     """
     running = dict(running or {})
     swaps = dict(swaps or {})
@@ -93,15 +93,25 @@ def split_decision(cfg, *, Tz, upper, zone_ids, running=None, on_t=0.0, off_t=0.
         swaps = {"d": key, "n": 0}
     for zid in on:
         was, is_ = bool(running.get(zid)), on[zid]
-        if was and not is_ and now - on_t >= float(cfg["min_run_min"]) * 60:
-            on[zid] = False
-            swaps["n"] = swaps.get("n", 0) + 1
-        elif not was and is_ and now - off_t >= float(cfg["min_idle_min"]) * 60 \
-                and swaps.get("n", 0) < int(cfg["max_swaps_per_day"]):
-            on[zid] = True
-            swaps["n"] = swaps.get("n", 0) + 1
-        else:
-            on[zid] = was
+        if was == is_:
+            continue
+        if swaps.get("n", 0) >= int(cfg["max_swaps_per_day"]):
+            on[zid] = was          # daily swap cap reached: no switch in either direction
+            continue
+        if was and not is_:
+            if now - on_t >= float(cfg["min_run_min"]) * 60:
+                on[zid] = False
+                off_t = now
+                swaps["n"] = swaps.get("n", 0) + 1
+            else:
+                on[zid] = was
+        elif not was and is_:
+            if now - off_t >= float(cfg["min_idle_min"]) * 60:
+                on[zid] = True
+                on_t = now
+                swaps["n"] = swaps.get("n", 0) + 1
+            else:
+                on[zid] = was
     setpoints = {}
     for z, zid in enumerate(zone_ids):
         if z >= len(Tz):
@@ -111,4 +121,5 @@ def split_decision(cfg, *, Tz, upper, zone_ids, running=None, on_t=0.0, off_t=0.
         else:
             v = float(np.clip(sp_base[z] if z < len(sp_base) else 24.0, float(cfg["sp_min"]), float(cfg["sp_max"])))
         setpoints[zid] = round(v, 1)
-    return {"on": on, "running": on, "setpoints": setpoints, "swaps": swaps, "notes": notes}
+    return {"on": on, "running": on, "setpoints": setpoints, "swaps": swaps,
+            "on_t": on_t, "off_t": off_t, "notes": notes}

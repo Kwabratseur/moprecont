@@ -169,7 +169,9 @@ def cooling_decision(cfg, *, now, Tz, upper, dp, sub_dew=False, valves=None, run
     key = datetime.fromtimestamp(now).strftime("%Y-%m-%d")
     if swaps.get("d") != key:
         swaps = {"d": key, "n": 0}
-    if running and (blocked or (not need and now - on_t >= float(cfg["min_run_min"]) * 60)):
+    cap_ok = swaps.get("n", 0) < int(cfg["max_swaps_per_day"])
+    # dewpoint-blocked stop is a safety stop (always allowed); a comfort stop respects the cap
+    if running and (blocked or (not need and now - on_t >= float(cfg["min_run_min"]) * 60 and cap_ok)):
         running = False
         off_t = now
         swaps["n"] = swaps.get("n", 0) + 1
