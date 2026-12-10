@@ -27,25 +27,23 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -e ".[bench]"
-      - name: libgfortran runtime for the JModelica FMUs (so.4 soname)
+      - name: libgfortran.so.4 for the JModelica FMUs (needs GFORTRAN_7 version node)
         run: |
-          # the FMUs need a FILE named libgfortran.so.4; the so.5 runtime is ABI-compatible,
-          # so provide it under that name on LD_LIBRARY_PATH (conda-forge's current libgfortran
-          # no longer ships a so.4, hence not micromamba libgfortran)
-          sudo apt-get update -qq && sudo apt-get install -y -qq libgfortran5 || true
+          # the FMUs link libgfortran.so.4 with GFORTRAN_7 symbols; the modern so.5 runtime does
+          # not provide that version node, so fetch the real libgfortran4 deb (bionic pool on
+          # old-releases; focal was removed from archive.ubuntu.com)
           mkdir -p /tmp/gflib
-          src=$(ls /usr/lib/x86_64-linux-gnu/libgfortran.so.5* 2>/dev/null | head -1)
-          if [ -z "$src" ]; then
-            curl -Ls https://micro.mamba.pm/api/micromamba/linux-64/latest | tar -xj -C /tmp bin/micromamba
-            /tmp/bin/micromamba create -y -r /tmp/mmroot -p /tmp/gfenv -c conda-forge libgfortran5
-            src=$(ls /tmp/gfenv/lib/libgfortran.so.5* | head -1)
-          fi
-          cp "$src" /tmp/gflib/libgfortran.so.4
+          url=$(curl -s http://old-releases.ubuntu.com/ubuntu/pool/main/g/gcc-8/ \
+                | grep -oE 'libgfortran4_[^"]+_amd64\.deb' | sort -V | tail -1)
+          echo "using $url"
+          curl -sL -o /tmp/gf.deb "http://old-releases.ubuntu.com/ubuntu/pool/main/g/gcc-8/$url"
+          dpkg-deb -x /tmp/gf.deb /tmp/gf
+          cp -a /tmp/gf/usr/lib/x86_64-linux-gnu/libgfortran.so.4* /tmp/gflib/
           ls -la /tmp/gflib
           test -e /tmp/gflib/libgfortran.so.4
       - name: BOPTEST gate (${{ matrix.testcase }})
         env:
-          LD_LIBRARY_PATH: /tmp/gflib
+          MOPRECONT_BOPTEST_LIBDIR: /tmp/gflib
         run: |
           extra=""
           if [ "${{ matrix.testcase }}" = "multizone_residential_hydronic" ]; then extra="--lumped-fit"; fi
