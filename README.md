@@ -106,12 +106,15 @@ schedule-based comfort KPIs; baseline = the test case's own rule-based controlle
 | `bestest_hydronic` (1 zone, gas boiler) | fitted | 250.4 kWh / 20.46 EUR | 267.7 kWh / 21.85 EUR | +6.8 % |
 | `multizone_residential_hydronic` (5 zones, gas boiler) | prior (no per-zone heat output) | 192.0 kWh / 16.81 EUR | 201.8 kWh / 18.37 EUR | +9.3 % |
 
+![BOPTEST benchmark results card](docs/boptest_benchmark.png)
+
 For reference, published BOPTEST studies report MPC cost savings of up to ~27 % (Blum et al. 2021)
 to ~33 % (Zanetti et al. 2023) against the same baselines, so the single-zone heat-pump result is
 in the published range while the fitted-model cases underperform: the fit on real emulator data
 reaches only ~0.8-1.2 K RMSE and leaves `k_env` prior-dominated with `Hm` at its bound, because the
 RC model injects emitter heat directly into the air node and misses the floor-slab delay. Closing
-that structural gap is the main takeaway from the benchmark so far.
+that structural gap is tracked in [#24](https://github.com/Kwabratseur/moprecont/issues/24) — the
+main takeaway from the benchmark so far.
 
 ## Citing
 
