@@ -96,11 +96,22 @@ The JModelica-built FMUs link `libgfortran.so.4`; point `MOPRECONT_BOPTEST_LIBDI
 containing it. `tests/test_boptest.py` runs a short smoke episode when `MOPRECONT_BOPTEST=1` is set
 (skipped otherwise, so CI does not need the FMUs).
 
-First results (twozone_apartment_hydronic, cold week around day 355, schedule-based comfort KPIs):
-baseline 68.3 kWh / 14.23 EUR vs MPC 69.7 kWh / 13.97 EUR. The fit on real emulator data reaches
-only ~0.8-1.2 K RMSE and leaves `k_env` prior-dominated with `Hm` at its bound: the RC model injects
-emitter heat directly into the air node, which matches radiators but not the floor-slab delay of
-this test case. Closing that structural gap is the main takeaway from the benchmark so far.
+First results (cold week around day 355, 1 h control step, synthetic day/night/peak prices,
+schedule-based comfort KPIs; baseline = the test case's own rule-based controller):
+
+| Test case | Model | Baseline | moprecont MPC | Δ cost |
+|---|---|---|---|---|
+| `bestest_hydronic_heat_pump` (1 zone, heat pump) | prior | 265.2 kWh / 72.95 EUR | 209.5 kWh / 48.11 EUR | **-34.1 %** |
+| `twozone_apartment_hydronic` (2 zones, heat pump) | fitted | 68.3 kWh / 14.23 EUR | 69.7 kWh / 13.97 EUR | -1.8 % |
+| `bestest_hydronic` (1 zone, gas boiler) | fitted | 250.4 kWh / 20.46 EUR | 267.7 kWh / 21.85 EUR | +6.8 % |
+| `multizone_residential_hydronic` (5 zones, gas boiler) | prior (no per-zone heat output) | 192.0 kWh / 16.81 EUR | 201.8 kWh / 18.37 EUR | +9.3 % |
+
+For reference, published BOPTEST studies report MPC cost savings of up to ~27 % (Blum et al. 2021)
+to ~33 % (Zanetti et al. 2023) against the same baselines, so the single-zone heat-pump result is
+in the published range while the fitted-model cases underperform: the fit on real emulator data
+reaches only ~0.8-1.2 K RMSE and leaves `k_env` prior-dominated with `Hm` at its bound, because the
+RC model injects emitter heat directly into the air node and misses the floor-slab delay. Closing
+that structural gap is the main takeaway from the benchmark so far.
 
 ## Citing
 

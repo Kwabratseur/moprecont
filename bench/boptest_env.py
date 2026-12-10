@@ -57,6 +57,38 @@ TESTCASES = {
         "internal": [],
         "t_set": ["reaTSetHea_y"],
     },
+    "bestest_hydronic": {
+        "zones": ["zon"],
+        "inputs": {"setpoints": ["oveTSetHea"], "supply": "oveTSetSup"},
+        "temp": ["reaTRoo_y"],
+        "qrad": ["reaQHea_y"],
+        "p_hp": None,
+        "p_pump": "reaPPum_y",
+        "q_energy": "reaQHea_y",          # gas-boiler case: thermal kWh count as energy
+        "t_sup": "oveTSetSup_y",
+        "t_out": "weaSta_reaWeaTDryBul_y",
+        "solar": "weaSta_reaWeaHGloHor_y",
+        "internal": [],
+        "t_set": ["oveTSetHea_y"],
+    },
+    "multizone_residential_hydronic": {
+        "zones": ["bth", "liv", "ro1", "ro2", "ro3"],
+        "inputs": {"setpoints": ["conHeaBth_oveTSetHea", "conHeaLiv_oveTSetHea", "conHeaRo1_oveTSetHea",
+                                 "conHeaRo2_oveTSetHea", "conHeaRo3_oveTSetHea"],
+                   "supply": "oveTSetSup"},
+        "temp": ["conHeaBth_reaTZon_y", "conHeaLiv_reaTZon_y", "conHeaRo1_reaTZon_y",
+                 "conHeaRo2_reaTZon_y", "conHeaRo3_reaTZon_y"],
+        "qrad": [],                        # no per-zone heat output: fit not possible, use priors
+        "p_hp": None,
+        "p_pump": "boi_reaPpum_y",
+        "q_energy": "boi_reaGasBoi_y",     # boiler gas use, already thermal W
+        "t_sup": "reaTSup_y",
+        "t_out": "weatherStation_reaWeaTDryBul_y",
+        "solar": "weatherStation_reaWeaHGloHor_y",
+        "internal": [],
+        "t_set": ["conHeaBth_oveTSetHea_y", "conHeaLiv_oveTSetHea_y", "conHeaRo1_oveTSetHea_y",
+                  "conHeaRo2_oveTSetHea_y", "conHeaRo3_oveTSetHea_y"],
+    },
 }
 
 DEFAULT_CACHE = os.path.join(os.path.expanduser("~"), ".cache", "moprecont-boptest")
@@ -99,7 +131,7 @@ class BoptestEnv:
 
     def __init__(self, testcase="twozone_apartment_hydronic", step_s=900, comfort=(20.0, 24.0),
                  price_day=0.30, price_night=0.15, price_peak=0.60, peak_hours=(17, 20),
-                 cache_dir=None, lib_dir=None):
+                 thermal_price=0.08, cache_dir=None, lib_dir=None):
         fmpy = __import__("fmpy")  # optional dependency (extra "bench")
         self.spec = TESTCASES[testcase]
         self.testcase = testcase
@@ -107,6 +139,7 @@ class BoptestEnv:
         self.comfort = comfort
         self.price_day, self.price_night, self.price_peak = price_day, price_night, price_peak
         self.peak_hours = peak_hours
+        self.thermal_price = thermal_price   # EUR/kWh for gas/thermal energy (q_energy)
         lib_dir = lib_dir or os.environ.get("MOPRECONT_BOPTEST_LIBDIR")
         _preload_libs(lib_dir)
         unzipdir = ensure_fmu(testcase, cache_dir)
@@ -173,10 +206,14 @@ class BoptestEnv:
 
     def _obs(self):
         temps = self._get(self.spec["temp"]) - 273.15
-        p_hp = self._get(self.spec["p_hp"])
+        p_hp = self._get(self.spec["p_hp"]) if self.spec["p_hp"] else 0.0
         p_pump = self._get(self.spec["p_pump"]) if self.spec["p_pump"] else 0.0
+        q_energy = self._get(self.spec["q_energy"]) if self.spec.get("q_energy") else 0.0
+        if self.spec.get("gas_kwh_per_m3"):     # gas flow in m3/s -> W thermal
+            q_energy = q_energy * self.spec["gas_kwh_per_m3"] * 3.6e6
         return {"time": self.t, "temp": temps, "t_out": self._get(self.spec["t_out"]) - 273.15,
                 "solar": self._get(self.spec["solar"]), "p_hp": p_hp, "p_pump": p_pump,
+                "q_energy": q_energy,
                 "qrad": (self._get(self.spec["qrad"]) if self.spec["qrad"] else np.zeros(len(temps))),
                 "internal": (self._get(self.spec["internal"]).reshape(len(temps), -1).sum(axis=1)
                              if self.spec["internal"] else np.zeros(len(temps))),
@@ -193,7 +230,8 @@ class BoptestEnv:
         dt_h = self.step_s / 3600.0
         p = obs["p_hp"] + obs["p_pump"]
         kwh = p * dt_h / 1000.0
-        cost = kwh * self.price_at(self.t)
+        kwh_th = obs.get("q_energy", 0.0) * dt_h / 1000.0
+        cost = kwh * self.price_at(self.t) + kwh_th * self.thermal_price
         # comfort relative to the active setpoint schedule (BOPTEST KPI style): 1 K under the
         # setpoint counts, more than 3 K above it counts
         t_set = np.asarray(obs["t_set"], float)
@@ -201,7 +239,7 @@ class BoptestEnv:
         over = np.maximum(obs["temp"] - (t_set + 3.0), 0.0)
         kh_under, kh_over = under.sum() * dt_h, over.sum() * dt_h
         w_comfort = 0.05  # EUR per Kh, same scale as the price terms for the reward signal
-        self._kpi["energy_kwh"] += kwh
+        self._kpi["energy_kwh"] += kwh + kwh_th
         self._kpi["kwh"] += kwh
         self._kpi["cost_eur"] += cost
         self._kpi["kh_under"] += kh_under

@@ -33,31 +33,36 @@ import moprecont.core.mpc_core as mc  # noqa: E402
 DAY = 86400.0
 
 
-def build_house():
-    mc.configure({"zones": [
-        {"id": "day", "floor": 0, "envelope": 12.0, "emitter": 60.0, "internal": 0.6, "solar": 0.7,
-         "neighbours": ["night"]},
-        {"id": "night", "floor": 0, "envelope": 10.0, "emitter": 50.0, "internal": 0.4, "solar": 0.3},
-    ], "attic": True, "floor_envelope": 4.0, "calibration": 1.0})
+def build_house(n_zones):
+    """Grey-box house with n_zones controlled zones (two floors, chain of neighbours)."""
+    zones = []
+    for i in range(n_zones):
+        z = {"id": f"z{i}", "floor": 0 if i < (n_zones + 1) // 2 else 1,
+             "envelope": 12.0, "emitter": 50.0, "internal": 1.0 / n_zones, "solar": 1.0 / n_zones}
+        if i > 0:
+            z["neighbours"] = [f"z{i - 1}"]
+        zones.append(z)
+    mc.configure({"zones": zones, "attic": True, "floor_envelope": 4.0, "calibration": 1.0})
     return mc.default_params(), dict(mc.DEFAULT_PLANT, q_max=12000.0)
 
 
-def excitation_setpoint(k, step_s, n_zones):
+def excitation_setpoint(k, step_s, n_zones, base=(20.0,)):
     """Block-wise setpoint/supply excitation for the identification phase (learning-mode style)."""
     block = int((k * step_s) // (6 * 3600.0))
     shift = [0.0, 2.0, -1.5, 1.0][block % 4]
     sup = 38.0 + 5.0 * [1.0, -1.0, 0.5, -0.5][block % 4]
-    return [20.0 + shift, 18.0 + shift], sup
+    sp = [base[min(i, len(base) - 1)] + shift for i in range(n_zones)]
+    return sp, sup
 
 
-def run_identification(env, weather, start_ident, days, step_s):
+def run_identification(env, weather, start_ident, days, step_s, n_zones, base):
     """Excite the plant and record the moprecont dataset (15-min grid)."""
     n = int(days * DAY / 900.0)
     env.reset(start_time=start_ident, period_s=days * DAY)
     rec = {k: [] for k in ("T_o", "S", "I", "Tz", "Qrad")}
     k = 0
     while k < n:
-        sp, sup = excitation_setpoint(k, 900.0, 2)
+        sp, sup = excitation_setpoint(k, 900.0, n_zones, base)
         obs, _, terminated, _, _ = env.step({"setpoints": sp, "supply": sup})
         w = weather[k]
         rec["T_o"].append(w["t_out"])
@@ -143,8 +148,14 @@ def main():
     ap.add_argument("--ident-days", type=float, default=3.0)
     ap.add_argument("--eval-days", type=float, default=7.0)
     ap.add_argument("--step", type=float, default=3600.0)
+    ap.add_argument("--no-fit", action="store_true",
+                    help="skip identification, run MPC with the prior model (test cases without per-zone heat output)")
     ap.add_argument("--out", default="/tmp/boptest_results.json")
     args = ap.parse_args()
+
+    from bench.boptest_env import TESTCASES
+    spec = TESTCASES[args.testcase]
+    n_zones = len(spec["zones"])
 
     start_ident = args.start_day * DAY
     start_eval = start_ident + args.ident_days * DAY
@@ -154,13 +165,17 @@ def main():
     print(f"  {len(weather)} steps, outdoor {min(w['t_out'] for w in weather):.1f}.."
           f"{max(w['t_out'] for w in weather):.1f} C")
 
-    p0, plant = build_house()
-    print("identification (excitation + fit_building) ...")
-    env = BoptestEnv(args.testcase, step_s=900)
-    d = run_identification(env, weather, start_ident, args.ident_days, 900.0)
-    p_fit, sc = mc.fit_building(d, iters=20)
-    print(f"  fit rmse_all={sc['rmse_all']:.3f} K, learned k_env={sc['unc'].get('k_env')} "
-          f"k_env={float(p_fit['k_env'][0]):.2f} (prior {float(p0['k_env'][0]):.2f})")
+    p0, plant = build_house(n_zones)
+    if args.no_fit:
+        p_fit, sc = p0, {"rmse_all": None, "unc": {}, "note": "prior model (no fit)"}
+        print("no-fit mode: MPC runs on the prior model")
+    else:
+        print("identification (excitation + fit_building) ...")
+        env = BoptestEnv(args.testcase, step_s=900)
+        d = run_identification(env, weather, start_ident, args.ident_days, 900.0, n_zones, (20.0, 18.0))
+        p_fit, sc = mc.fit_building(d, iters=20)
+        print(f"  fit rmse_all={sc['rmse_all']:.3f} K, learned k_env={sc['unc'].get('k_env')} "
+              f"k_env={float(p_fit['k_env'][0]):.2f} (prior {float(p0['k_env'][0]):.2f})")
 
     print("baseline schedule scan ...")
     env = BoptestEnv(args.testcase, step_s=900)
