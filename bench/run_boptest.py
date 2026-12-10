@@ -33,13 +33,14 @@ import moprecont.core.mpc_core as mc  # noqa: E402
 DAY = 86400.0
 
 
-def build_house(n_zones, floor=False):
+def build_house(n_zones, floor=False, emitter=None):
     """Grey-box house with n_zones controlled zones (two floors, chain of neighbours)."""
+    ets = emitter or (["floor"] if floor else ["radiator"])
     zones = []
     for i in range(n_zones):
         z = {"id": f"z{i}", "floor": 0 if i < (n_zones + 1) // 2 else 1,
              "envelope": 12.0, "emitter": 50.0, "internal": 1.0 / n_zones, "solar": 1.0 / n_zones,
-             "emitter_types": ["floor"] if floor else ["radiator"]}
+             "emitter_types": ets}
         if i > 0:
             z["neighbours"] = [f"z{i - 1}"]
         zones.append(z)
@@ -166,7 +167,7 @@ def main():
     print(f"  {len(weather)} steps, outdoor {min(w['t_out'] for w in weather):.1f}.."
           f"{max(w['t_out'] for w in weather):.1f} C")
 
-    p0, plant = build_house(n_zones, spec.get("floor", False))
+    p0, plant = build_house(n_zones, spec.get("floor", False), spec.get("emitter"))
     if args.no_fit:
         p_fit, sc = p0, {"rmse_all": None, "unc": {}, "note": "prior model (no fit)"}
         print("no-fit mode: MPC runs on the prior model")

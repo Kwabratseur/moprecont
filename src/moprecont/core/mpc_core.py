@@ -115,9 +115,18 @@ def configure(building=None):
             t = ["floor"] if b.get("floor_heating") else ["radiator"]
         EMITTER_TYPES.append([str(x) for x in t])
     fs_prior = np.array([0.85 if "floor" in t else 0.0 for t in EMITTER_TYPES])
+    # Direct-air heating (split unit / AHU water battery) with no floor emitter anywhere: the heated
+    # mass is furniture + inner surface layer, not a concrete slab, so start from a light, wide mass
+    # prior and let the fit identify it. Any house with a floor emitter keeps the heavy-slab prior
+    # unchanged (radiator-only houses included: that is the common real-world case).
+    AIR_EMITTERS = ("hvac_split", "hvac_water")
+    ctrl_types = EMITTER_TYPES[:NC]
+    LIGHT_MASS = (any(any(a in t for a in AIR_EMITTERS) for t in ctrl_types)
+                  and not any("floor" in t for t in ctrl_types))
+    cm_base, cm_sig = (2.5e6, 1.2) if LIGHT_MASS else (2.5e7, 0.8)
     PARAM_SPEC = [
         ("Cz", NZ, 1.2e6, "log", 0.8),
-        ("Cm", NF, 2.5e7 * 2 / max(NF, 1), "log", 0.8),
+        ("Cm", NF, cm_base * 2 / max(NF, 1), "log", cm_sig),
         ("Hm", NF, 120.0, "log", 0.7),
         ("k_env", 1, float(b["calibration"]), "log", 0.3),
         ("H_floor", 1, H_FLOOR_PRIOR * float(b["calibration"]), "log", 0.5),
@@ -133,7 +142,7 @@ def configure(building=None):
         ("fs", NZ, fs_prior, "lin", 0.15),   # per-zone share of emitter heat into the floor slab
     ]
     return {"zones": NC, "uncontrolled": NZ - NC, "floors": NF, "neighbours": len(NEIGH), "vertical": len(NEIGH_V),
-            "emitter_types": EMITTER_TYPES}
+            "emitter_types": EMITTER_TYPES, "light_mass": LIGHT_MASS}
 
 
 # ----------------------------------------------------------------------------- linear algebra

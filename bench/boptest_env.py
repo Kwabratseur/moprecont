@@ -99,6 +99,7 @@ TESTCASES = {
     },
     "bestest_air": {
         "floor": False,                    # fan-coil air heating: emitter heat straight into the air
+        "emitter": ["hvac_water"],         # water-coil FCU blowing into the room = direct air heating
         "zones": ["zon"],
         # setpoint-only actuation: the FCU coil tracks the zone setpoint; overriding the
         # hot-water supply temperature (fcu_oveTSup) makes the coil dump heat uncontrolled
