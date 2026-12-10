@@ -83,8 +83,9 @@ def run_identification(env, weather, start_ident, days, step_s, n_zones, base):
     return d
 
 
-def run_baseline(env, start, days, step_s):
+def run_baseline(env, start, days, step_s, schedule=None):
     env.reset(start_time=start, period_s=days * DAY)
+    env.comfort_schedule = schedule
     log = []
     while True:
         obs, _, terminated, _, _ = env.step(None)
@@ -198,7 +199,7 @@ def main():
 
     print(f"baseline controller, {args.eval_days:.0f} days ...")
     env = BoptestEnv(args.testcase, step_s=args.step)
-    kpi_base, log_base = run_baseline(env, start_eval, args.eval_days, args.step)
+    kpi_base, log_base = run_baseline(env, start_eval, args.eval_days, args.step, schedule)
     print(f"  energy={kpi_base['energy_kwh']:.1f} kWh cost={kpi_base['cost_eur']:.2f} EUR "
           f"kh_under={kpi_base['kh_under']:.2f} kh_over={kpi_base['kh_over']:.2f}")
 
