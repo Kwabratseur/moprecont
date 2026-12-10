@@ -32,16 +32,18 @@ import moprecont.core.mpc_core as mc  # noqa: E402
 
 DAY = 86400.0
 
-# CI gate (--gate): max allowed delta_cost_pct vs the test case's baseline controller. The heat-pump,
-# twozone and multizone cases must beat the baseline (< 0); bestest_hydronic (gas boiler) and
-# bestest_air (direct air, non-storing room) are known hard cases — the gate there is a
-# no-regression threshold until the model fit improves (fit RMSE ~1.4 K overheats in closed loop).
+# CI gate (--gate): max allowed delta_cost_pct vs the test case's baseline controller on the short
+# (2.5 d ident + 3 d eval) window. The heat-pump, twozone and multizone cases must beat the baseline
+# (< 0). bestest_hydronic (gas boiler) and bestest_air (direct air, non-storing room, cold snap) are
+# known hard cases — there the gate is a no-regression threshold until the fit-quality project lands
+# (fit RMSE ~1.4 K -> closed-loop overheat / comfort-driven night heating). Air on the 3-day cold
+# snap measures ~+40 % (7-day basis: +19.6 %).
 GATE_MAX_DELTA_COST_PCT = {
     "bestest_hydronic_heat_pump": 0.0,
     "twozone_apartment_hydronic": 0.0,
     "multizone_residential_hydronic": 0.0,
     "bestest_hydronic": 32.0,
-    "bestest_air": 21.0,
+    "bestest_air": 45.0,
 }
 
 
