@@ -15,6 +15,7 @@ from . import appliances as appl_mod
 from . import blinds as blinds_mod
 from . import control
 from . import cooling as cool_mod
+from . import split as split_mod
 from . import criteria as crit_mod
 from . import dhw as dhw_mod
 from . import water as water_mod
@@ -2099,7 +2100,32 @@ class EngineCore:
                              "plan": None if opt.get("blind") is None else [round(float(v), 0) for v in np.asarray(opt["blind"])]}
 
         ccfg = cool_mod.merge_cooling(ex.get("cooling"))
-        if ccfg:
+        scfg = split_mod.merge_split(ex.get("split"))
+        # upper comfort limit from the plan context (ATG), else setpoint + 1 K; heatwave pre-cool lowers it
+        upper = [float(s) + 1.0 for s in sps]
+        if getattr(self, "_criteria", None) is not None and getattr(self, "_last_upper", None) is not None:
+            upper = list(self._last_upper[:len(zone_ids)])
+        pk = float(getattr(self, "_precool_k", 0.0) or 0.0)
+        if pk > 0:
+            upper = [u - pk for u in upper]
+        if scfg:
+            # split units configured: rooms ticked hvac_split are cooled by their own airco
+            # (climate entity per room), not by the hydronic circuit
+            t_out = self._snum(cfg.get("t_out"))
+            sdec = split_mod.split_decision(
+                scfg, Tz=list(temps[:len(zone_ids)]), upper=upper, zone_ids=zone_ids,
+                running=act.get("split_running"), on_t=act.get("split_on_t", 0.0),
+                off_t=act.get("split_off_t", 0.0), swaps=act.get("split_swaps"),
+                sp_base=list(sps), now=now)
+            act["split_running"] = sdec["running"]
+            act["split_swaps"] = sdec["swaps"]
+            out["split"] = {"units": [{"zone": u["zone"], "cap_w": float(u["cap_w"]), "eer": float(u.get("eer", 4.0))}
+                                      for u in scfg["units"]],
+                            "on": sdec["on"], "setpoints": sdec["setpoints"],
+                            "power_w": round(split_mod.split_power(scfg, sdec["on"], t_out or 20.0), 1),
+                            "t_out": t_out,
+                            "notes": [txt for _, txt in sdec.get("notes") or []]}
+        if ccfg and not scfg:
             t_out = self._snum(cfg.get("t_out"))
             if t_out is not None:
                 key = _dt.date.fromtimestamp(now).isoformat()
@@ -2129,14 +2155,6 @@ class EngineCore:
             sub_ok, fans_ok = cool_mod.sub_dew_allowed(
                 self._sstate(ccfg.get("sub_dew_helper")) == "on",
                 self._sstate(ccfg.get("fans")) if ccfg.get("fans") else False, ccfg.get("fans_min_w", 5.0))
-            # upper comfort limit from the plan context (ATG), else setpoint + 1 K
-            upper = [float(s) + 1.0 for s in sps]
-            if getattr(self, "_criteria", None) is not None and getattr(self, "_last_upper", None) is not None:
-                upper = list(self._last_upper[:len(zone_ids)])
-            # heatwave ahead: cool earlier (lower trigger), so the house enters the heat cooler
-            pk = float(getattr(self, "_precool_k", 0.0) or 0.0)
-            if pk > 0:
-                upper = [u - pk for u in upper]
             dec = cool_mod.cooling_decision(
                 ccfg, now=now, Tz=list(temps[:len(zone_ids)]),
                 upper=upper, dp=dp,
