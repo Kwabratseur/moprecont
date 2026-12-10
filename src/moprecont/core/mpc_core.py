@@ -59,7 +59,9 @@ def configure(building=None):
     neighbours, it is simulated and fitted like the others but never compared with a measurement),
     floor (0 = ground), envelope (W/K to outdoors, from U·A), solar / internal (shares of the gains),
     emitter (W/K radiator capacity), neighbours (ids of rooms that exchange heat with this one; one side is
-    enough). Rooms on the top floor exchange heat with the attic/roof boundary (T_att).
+    enough), floor_heating (default False: emitter heat goes straight into the room air; True: a fitted
+    share `fs` of it goes into the floor slab mass first, for floor heating). Rooms on the top floor
+    exchange heat with the attic/roof boundary (T_att).
 
     Controlled zones must come first: index 0..NC-1 are the zones with a setpoint, NC..NZ-1 the uncontrolled
     rooms. Setpoints, emitter heat and capacities (UA) have NC columns; temperatures and states have NZ."""
@@ -120,8 +122,10 @@ def configure(building=None):
         ("b", NZ, 0.0, "lin", 200.0),
         ("kS", 1, 0.15, "log", 0.6),       # share of the hot water drawn that warms the shower room
         ("kP", 1, 2.0, "log", 0.6),        # standing loss of tank + buffer into the plant room (W/K over 20 °C)
+        ("fs", 1, 0.85 if b.get("floor_heating") else 0.0, "lin", 0.15),  # share of emitter heat into the floor slab
     ]
-    return {"zones": NC, "uncontrolled": NZ - NC, "floors": NF, "neighbours": len(NEIGH), "vertical": len(NEIGH_V)}
+    return {"zones": NC, "uncontrolled": NZ - NC, "floors": NF, "neighbours": len(NEIGH), "vertical": len(NEIGH_V),
+            "floor_heating": bool(b.get("floor_heating"))}
 
 
 # ----------------------------------------------------------------------------- linear algebra
@@ -304,8 +308,11 @@ def build_system(p):
     A = (G - np.diag(G.sum(axis=1) + gb.sum(axis=1))) / C[:, None]
     B = np.zeros((NX, 2 + NZ))
     B[:, :2] = gb / C[:, None]
+    fs = float(np.clip(p["fs"][0], 0.0, 1.0))    # share of emitter heat that goes into the floor slab
     for z in range(NZ):
-        B[z, 2 + z] = 1.0 / C[z]
+        m = NZ + FLOOR[z]
+        B[z, 2 + z] = (1.0 - fs) / C[z]
+        B[m, 2 + z] += fs / C[m]
     n, m = NX, B.shape[1]
     M = np.zeros((n + m, n + m))
     M[:n, :n] = A * DT
