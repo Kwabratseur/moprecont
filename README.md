@@ -101,13 +101,14 @@ schedule-based comfort KPIs; baseline = the test case's own rule-based controlle
 
 ![BOPTEST benchmark results card](docs/boptest_benchmark.png)
 
-For reference, published BOPTEST studies report MPC cost savings of up to ~27 % (Blum et al. 2021)
-to ~33 % (Zanetti et al. 2023) against the same baselines, so the single-zone heat-pump result is
-in the published range while the fitted-model cases underperform: the fit on real emulator data
-reaches only ~0.8-1.2 K RMSE and leaves `k_env` prior-dominated with `Hm` at its bound, because the
-RC model injects emitter heat directly into the air node and misses the floor-slab delay. Closing
-that structural gap is tracked in [#24](https://github.com/Kwabratseur/moprecont/issues/24) — the
-main takeaway from the benchmark so far.
+The floor-slab cases gain most from the per-room emitter split (heat pump −35.4 %, two-zone
+apartment −6.4 % cost); the radiator/boiler and prior-model cases still trail the baseline, and the
+air-heated `bestest_air` case (+25.7 %) runs setpoint-only with a mass-prior-dominated fit — the
+single mass node cannot capture the fast air-system response. For reference, published BOPTEST
+studies report MPC cost savings of ~27 % (Blum et al. 2021) to ~33 % (Zanetti et al. 2023) against
+the same baselines, so the heat-pump case is in the published range. `singlezone_commercial_hydronic`
+is excluded: its v0.6.0 FMU fails `fmi2DoStep` in passive scans (FMU defect, see
+`bench/boptest_env.py`).
 
 ## Citing
 
