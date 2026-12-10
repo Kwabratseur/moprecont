@@ -47,14 +47,7 @@ DEFAULT_BUILDING = {
     "floor_envelope": 2.9,      # W/K ground floor to crawl space / soil (±52 m² at Rc 8.6, incl. b-factor 0.5)
     "calibration": 1.47,        # prior for k_env: label-sheet U·A values -> measured reality
     "attic": True,              # False: the top floor's roof sees the outdoor air (no attic node)
-    # "construction_year": optional build year; scales the thermal-mass prior per m² of floor area
 }
-
-# Effective thermal mass per m² floor area by construction era (kJ/m²K, incl. a share of the
-# walls; NL bouwbesluit eras as heuristic). Default = unknown era.
-MASS_PER_M2 = [(2021, 300.0), (2015, 350.0), (2003, 400.0), (1993, 450.0), (1983, 500.0), (0, 550.0)]
-MASS_PER_M2_DEFAULT = 500.0
-MASS_PRIOR_FALLBACK = 5.0e7      # J/K total when no room areas are known (classic slab prior)
 
 
 def configure(building=None):
@@ -122,20 +115,9 @@ def configure(building=None):
             t = ["floor"] if b.get("floor_heating") else ["radiator"]
         EMITTER_TYPES.append([str(x) for x in t])
     fs_prior = np.array([0.85 if "floor" in t else 0.0 for t in EMITTER_TYPES])
-    # Thermal-mass prior from building fabric: total floor area x construction-era factor, split
-    # over floors by area share. Without room areas, keep the classic equal-split slab prior.
-    areas = np.array([float(z.get("oppervlak_m2") or 0.0) for z in zs])
-    if areas.sum() > 0:
-        year = int(b.get("construction_year") or 0)
-        kj = MASS_PER_M2_DEFAULT if year <= 0 else next(v for lo, v in MASS_PER_M2 if year >= lo)
-        cm_total = areas.sum() * kj * 1e3
-        floor_area = np.array([areas[FLOOR == f].sum() for f in range(NF)])
-        cm_prior = cm_total * (floor_area / areas.sum())
-    else:
-        cm_prior = np.full(NF, MASS_PRIOR_FALLBACK / max(NF, 1))
     PARAM_SPEC = [
         ("Cz", NZ, 1.2e6, "log", 0.8),
-        ("Cm", NF, cm_prior, "log", 0.8),
+        ("Cm", NF, 2.5e7 * 2 / max(NF, 1), "log", 0.8),
         ("Hm", NF, 120.0, "log", 0.7),
         ("k_env", 1, float(b["calibration"]), "log", 0.3),
         ("H_floor", 1, H_FLOOR_PRIOR * float(b["calibration"]), "log", 0.5),
