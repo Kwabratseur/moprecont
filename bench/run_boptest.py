@@ -123,7 +123,8 @@ def run_mpc(env, weather, schedule, p, plant, start, days, step_s, weather_start
     t = start
     while t < start + days * DAY:
         k15 = int(t / 900.0) - w0
-        hist_T.append(list(env._obs()["temp"]))
+        t_obs = env._obs()["temp"]
+        hist_T.append([float(np.mean(t_obs))] if apply_all else list(t_obs))
         Tz = np.array(hist_T)
         x0 = mc.start_state(Tz, len(Tz) - 1)
         # forecast inputs from the weather scan
