@@ -15,6 +15,10 @@ action=None keeps the baseline controller. observations carry the BOPTEST measur
 Requires the optional extra: pip install "moprecont[bench]" (fmpy). The JModelica-built FMUs
 link against libgfortran.so.4: point MOPRECONT_BOPTEST_LIBDIR (or lib_dir=) at a directory
 containing it; it is preloaded with RTLD_GLOBAL before the FMU library is loaded.
+
+Known exclusion: singlezone_commercial_hydronic is NOT in TESTCASES — its v0.6.0 FMU fails
+fmi2DoStep with status 3 in plain passive scans (no controller overrides, mild and cold
+weather alike, any step size), so it cannot be benchmarked as-is.
 """
 import ctypes
 import os
@@ -30,6 +34,7 @@ FMU_URL = ("https://raw.githubusercontent.com/ibpsa/project1-boptest/"
 
 TESTCASES = {
     "twozone_apartment_hydronic": {
+        "floor": True,
         "zones": ["dayZon", "nigZon"],
         "inputs": {"setpoints": ["thermostatDayZon_oveTsetZon", "thermostatNigZon_oveTsetZon"],
                    "supply": "hydronicSystem_oveTHea"},
@@ -45,6 +50,7 @@ TESTCASES = {
         "t_set": ["thermostatDayZon_oveTsetZon_y", "thermostatNigZon_oveTsetZon_y"],
     },
     "bestest_hydronic_heat_pump": {
+        "floor": True,
         "zones": ["zon"],
         "inputs": {"setpoints": ["oveTSet"], "supply": None},
         "temp": ["reaTZon_y"],
@@ -58,6 +64,7 @@ TESTCASES = {
         "t_set": ["reaTSetHea_y"],
     },
     "bestest_hydronic": {
+        "floor": False,
         "zones": ["zon"],
         "inputs": {"setpoints": ["oveTSetHea"], "supply": "oveTSetSup"},
         "temp": ["reaTRoo_y"],
@@ -72,6 +79,7 @@ TESTCASES = {
         "t_set": ["oveTSetHea_y"],
     },
     "multizone_residential_hydronic": {
+        "floor": False,
         "zones": ["bth", "liv", "ro1", "ro2", "ro3"],
         "inputs": {"setpoints": ["conHeaBth_oveTSetHea", "conHeaLiv_oveTSetHea", "conHeaRo1_oveTSetHea",
                                  "conHeaRo2_oveTSetHea", "conHeaRo3_oveTSetHea"],
@@ -88,6 +96,23 @@ TESTCASES = {
         "internal": [],
         "t_set": ["conHeaBth_oveTSetHea_y", "conHeaLiv_oveTSetHea_y", "conHeaRo1_oveTSetHea_y",
                   "conHeaRo2_oveTSetHea_y", "conHeaRo3_oveTSetHea_y"],
+    },
+    "bestest_air": {
+        "floor": False,                    # fan-coil air heating: emitter heat straight into the air
+        "zones": ["zon"],
+        # setpoint-only actuation: the FCU coil tracks the zone setpoint; overriding the
+        # hot-water supply temperature (fcu_oveTSup) makes the coil dump heat uncontrolled
+        "inputs": {"setpoints": ["con_oveTSetHea"], "supply": None},
+        "temp": ["zon_reaTRooAir_y"],
+        "qrad": ["fcu_reaPHea_y"],
+        "p_hp": None,
+        "p_pump": "fcu_reaPFan_y",
+        "q_energy": "fcu_reaPHea_y",       # thermal W delivered by the coil
+        "t_sup": "fcu_oveTSup_y",
+        "t_out": "zon_weaSta_reaWeaTDryBul_y",
+        "solar": "zon_weaSta_reaWeaHGloHor_y",
+        "internal": ["zon_reaPLig_y", "zon_reaPPlu_y"],
+        "t_set": ["con_oveTSetHea_y"],
     },
 }
 
@@ -208,11 +233,12 @@ class BoptestEnv:
         temps = self._get(self.spec["temp"]) - 273.15
         p_hp = self._get(self.spec["p_hp"]) if self.spec["p_hp"] else 0.0
         p_pump = self._get(self.spec["p_pump"]) if self.spec["p_pump"] else 0.0
+        p_ele = self._get(self.spec["p_ele"]) if self.spec.get("p_ele") else 0.0
         q_energy = self._get(self.spec["q_energy"]) if self.spec.get("q_energy") else 0.0
         if self.spec.get("gas_kwh_per_m3"):     # gas flow in m3/s -> W thermal
             q_energy = q_energy * self.spec["gas_kwh_per_m3"] * 3.6e6
         return {"time": self.t, "temp": temps, "t_out": self._get(self.spec["t_out"]) - 273.15,
-                "solar": self._get(self.spec["solar"]), "p_hp": p_hp, "p_pump": p_pump,
+                "solar": self._get(self.spec["solar"]), "p_hp": p_hp, "p_pump": p_pump, "p_ele": p_ele,
                 "q_energy": q_energy,
                 "qrad": (self._get(self.spec["qrad"]) if self.spec["qrad"] else np.zeros(len(temps))),
                 "internal": (self._get(self.spec["internal"]).reshape(len(temps), -1).sum(axis=1)
@@ -228,7 +254,7 @@ class BoptestEnv:
 
     def _step_cost(self, obs):
         dt_h = self.step_s / 3600.0
-        p = obs["p_hp"] + obs["p_pump"]
+        p = obs["p_hp"] + obs["p_pump"] + obs.get("p_ele", 0.0)
         kwh = p * dt_h / 1000.0
         kwh_th = obs.get("q_energy", 0.0) * dt_h / 1000.0
         cost = kwh * self.price_at(self.t) + kwh_th * self.thermal_price
