@@ -1394,8 +1394,18 @@ def plan_terms(res, ctx, w):
     dth = DT / 3600.0
     T = res["T"][1:, :NC]
     P = res["P"] + res.get("Pfan", 0.0)
-    kwh = float(np.sum(P) * DT / 3.6e6)
-    energy = float(np.sum(ctx["price_eff"][:N] * P) * DT / 3.6e6)
+    if ctx.get("heat_carrier") == "gas" and ctx.get("price_gas") is not None:
+        # gas boiler: delivered heat is priced per kWh_thermal at the gas price; only auxiliary
+        # electric (fans) stays on the electricity price. kWh reported as thermal kWh.
+        eta = float(ctx.get("gas_eta", 0.95))
+        qloss = float(ctx.get("q_loss_w", 0.0))
+        q_th = res["Q"].sum(axis=1) + qloss
+        kwh = float(np.sum(q_th / eta) * DT / 3.6e6)
+        energy = float(np.sum(np.asarray(ctx["price_gas"][:N], float) * q_th / eta) * DT / 3.6e6)
+        energy += float(np.sum(ctx["price_eff"][:N] * np.asarray(res.get("Pfan", 0.0))) * DT / 3.6e6)
+    else:
+        kwh = float(np.sum(P) * DT / 3.6e6)
+        energy = float(np.sum(ctx["price_eff"][:N] * P) * DT / 3.6e6)
     under = np.maximum(ctx["lower"][:N] - T, 0)
     over = np.maximum(T - ctx["upper"][:N], 0)
     below_pref = np.maximum(ctx["pref"][:N] - T, 0)
@@ -1621,8 +1631,14 @@ def optimise(sys, p, plant, x0, d0, inp, sp_base, sup_base, ctx, *,
     ctx = dict(ctx, lower=np.minimum(ctx["lower"][:N], base_res["T"][1:, :NC] - 0.05))
     Cap = np.concatenate([p["Cz"], p["Cm"]])
     tail = slice(max(0, N - 12 * STEPS_PER_H), N)
-    p_end = float(np.mean(ctx["price_eff"][:N][tail]))
-    cop_end = float(np.mean(cop(plant, base_res["Tw"][tail], inp["T_o"][:N][tail])))
+    if ctx.get("heat_carrier") == "gas" and ctx.get("price_gas") is not None:
+        # gas boiler: heat left in the building at the horizon end is valued at the gas price
+        # (per kWh_thermal over boiler efficiency), so the plan pre-charges before a gas peak
+        p_end = float(np.mean(np.asarray(ctx["price_gas"], float)[:N][tail]))
+        cop_end = float(ctx.get("gas_eta", 0.95))
+    else:
+        p_end = float(np.mean(ctx["price_eff"][:N][tail]))
+        cop_end = float(np.mean(cop(plant, base_res["Tw"][tail], inp["T_o"][:N][tail])))
     # term_scale > 1 when the 7-day outlook predicts a cold snap: heat left in the building at the end of
     # the horizon is then worth more, so the plan pre-heats before the snap (set by the engine, see cold_snap)
     eur_per_j = w["w_term"] * p_end / cop_end / 3.6e6 * float(ctx.get("term_scale", 1.0))

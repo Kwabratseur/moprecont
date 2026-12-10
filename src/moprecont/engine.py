@@ -860,6 +860,14 @@ class EngineCore:
         ventilation = _num(vent) or 0.0          # was _numv(State) -> always None -> 0 m³/h
         inp = fc.make_forecast_inputs(grid, t_out_series, price_series, solar_series,
                                       internal=internal, ventilation=ventilation)
+        # gas price series (issue #109): from its own entity when configured, else a fixed ratio
+        # of the electricity price (the bench uses 0.5)
+        gas_e = cfg.get("price_gas")
+        gst = self._st(gas_e) if gas_e else None
+        gas_series = fc.price_to_series(gst.attributes if gst else {}, grid, default=float("nan"))
+        if not np.isfinite(gas_series).any():
+            gas_series = price_series * float(cfg.get("price_gas_ratio", 0.5))
+        inp["price_gas"] = gas_series
         inp["Qv"] = self.ventilation_forecast(grid, ventilation)
         sh = self.shower_forecast(grid)
         if sh is not None:
@@ -977,8 +985,10 @@ class EngineCore:
             inp_s = getattr(self, "_pv_raw", None)
             if inp_s is None:
                 inp_s = (inp or {}).get("S")
+            inp_g = (inp or {}).get("price_gas")
             summary["inp_series"] = {
                 "price": [round(float(v), 3) for v in inp_p[:len(grid)]] if inp_p is not None else None,
+                "price_gas": [round(float(v), 3) for v in inp_g[:len(grid)]] if inp_g is not None else None,
                 "T_o": [round(float(v), 1) for v in inp_t[:len(grid)]] if inp_t is not None else None,
                 "pv": [round(float(v), 0) for v in inp_s[:len(grid)]] if inp_s is not None else None}
             summary["no_reading"] = list(getattr(self, "_no_reading", []) or [])
@@ -1086,6 +1096,14 @@ class EngineCore:
                                      pv=None if pv is None else np.asarray(pv, float)[:n],
                                      base_load=float(cfg.get("base_load_w", 400.0)),
                                      export=float(cfg.get("export_price", 0.05)))
+            if inp.get("price_gas") is not None:
+                ctx["price_gas"] = np.asarray(inp["price_gas"], float)[:n]
+            boiler = (cfg.get("extras") or {}).get("boiler") or cfg.get("boiler") or {}
+            hc = str(cfg.get("heat_carrier") or ("gas" if boiler.get("entity") else "electric")).lower()
+            ctx["heat_carrier"] = "gas" if hc == "gas" else "electric"
+            if ctx["heat_carrier"] == "gas":
+                ctx["gas_eta"] = float(cfg.get("gas_eta", 0.95))
+                ctx["q_loss_w"] = float((self._plant or {}).get("q_loss", 250.0))
             self._actuator_models(cfg, ctx, grid, inp, cr)
             return ctx, cr
         except Exception as err:
