@@ -1,0 +1,224 @@
+"""Benchmark moprecont against a BOPTEST test case (no Docker; FMU via fmpy).
+
+Phases:
+  1. weather scan: a passive FMU instance records the boundary conditions (perfect-forecast
+     stand-in, as the BOPTEST framework provides forecasts);
+  2. identification: the FMU is excited (setpoint/supply variations, like the learning mode)
+     and moprecont's grey-box model is fitted on the recorded data with fit_building();
+  3. evaluation over a cold week: (a) the BOPTEST baseline controller (no overrides),
+     (b) moprecont in a receding-horizon loop (optimise() every control step, first block
+     applied to the FMU's setpoint/supply overrides).
+
+KPIs (energy, cost, comfort degree-hours) are measured on the FMU, identical weather for both
+controllers. Usage:
+
+    python -m bench.run_boptest --testcase twozone_apartment_hydronic \
+        --start-day 350 --ident-days 3 --eval-days 7 --step 3600 --out /tmp/boptest_results.json
+
+Requires: pip install "moprecont[bench]" and libgfortran.so.4 (see bench/boptest_env.py).
+"""
+import argparse
+import json
+import os
+import sys
+
+import numpy as np
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from bench.boptest_env import BoptestEnv, record_weather  # noqa: E402
+import moprecont.core.mpc_core as mc  # noqa: E402
+
+DAY = 86400.0
+
+
+def build_house(n_zones):
+    """Grey-box house with n_zones controlled zones (two floors, chain of neighbours)."""
+    zones = []
+    for i in range(n_zones):
+        z = {"id": f"z{i}", "floor": 0 if i < (n_zones + 1) // 2 else 1,
+             "envelope": 12.0, "emitter": 50.0, "internal": 1.0 / n_zones, "solar": 1.0 / n_zones}
+        if i > 0:
+            z["neighbours"] = [f"z{i - 1}"]
+        zones.append(z)
+    mc.configure({"zones": zones, "attic": True, "floor_envelope": 4.0, "calibration": 1.0})
+    return mc.default_params(), dict(mc.DEFAULT_PLANT, q_max=12000.0)
+
+
+def excitation_setpoint(k, step_s, n_zones, base=(20.0,)):
+    """Block-wise setpoint/supply excitation for the identification phase (learning-mode style)."""
+    block = int((k * step_s) // (6 * 3600.0))
+    shift = [0.0, 2.0, -1.5, 1.0][block % 4]
+    sup = 38.0 + 5.0 * [1.0, -1.0, 0.5, -0.5][block % 4]
+    sp = [base[min(i, len(base) - 1)] + shift for i in range(n_zones)]
+    return sp, sup
+
+
+def run_identification(env, weather, start_ident, days, step_s, n_zones, base):
+    """Excite the plant and record the moprecont dataset (15-min grid)."""
+    n = int(days * DAY / 900.0)
+    env.reset(start_time=start_ident, period_s=days * DAY)
+    rec = {k: [] for k in ("T_o", "S", "I", "Tz", "Qrad")}
+    k = 0
+    while k < n:
+        sp, sup = excitation_setpoint(k, 900.0, n_zones, base)
+        obs, _, terminated, _, _ = env.step({"setpoints": sp, "supply": sup})
+        w = weather[k]
+        rec["T_o"].append(w["t_out"])
+        rec["S"].append(max(w["solar"], 0.0))
+        rec["I"].append(float(np.sum(w["internal"])))
+        rec["Tz"].append(list(obs["temp"]))
+        rec["Qrad"].append(list(obs["qrad"]))
+        k += 1
+        if terminated:
+            break
+    env.close()
+    d = {"T_o": np.array(rec["T_o"]), "T_att": np.array(rec["T_o"]) + 3.0,
+         "S": np.array(rec["S"]), "I": np.array(rec["I"]), "Qv": np.full(len(rec["T_o"]), 120.0),
+         "Qrad": np.array(rec["Qrad"]), "Tz": np.array(rec["Tz"])}
+    return d
+
+
+def run_baseline(env, start, days, step_s):
+    env.reset(start_time=start, period_s=days * DAY)
+    log = []
+    while True:
+        obs, _, terminated, _, _ = env.step(None)
+        log.append({"t": obs["time"], "T": list(obs["temp"]), "P": obs["p_hp"] + obs["p_pump"]})
+        if terminated:
+            break
+    kpi = env.kpis()
+    env.close()
+    return kpi, log
+
+
+def run_mpc(env, weather, schedule, p, plant, start, days, step_s, weather_start=0.0, horizon_h=36.0):
+    """Receding horizon: optimise() each control step on the fitted model, apply first block."""
+    n_h = int(horizon_h * 4)                      # 36 h at 15 min
+    env.reset(start_time=start, period_s=days * DAY)
+    # rolling measured-temperature history on the 15-min grid for the state estimate
+    hist_T = []
+    w0 = int(weather_start / 900.0)
+    log = []
+    init = None
+    t = start
+    while t < start + days * DAY:
+        k15 = int(t / 900.0) - w0
+        hist_T.append(list(env._obs()["temp"]))
+        Tz = np.array(hist_T)
+        x0 = mc.start_state(Tz, len(Tz) - 1)
+        # forecast inputs from the weather scan
+        idx = np.clip(np.arange(k15, k15 + n_h), 0, len(weather) - 1)
+        inp = {"T_o": np.array([weather[i]["t_out"] for i in idx]),
+               "T_att": np.array([weather[i]["t_out"] for i in idx]) + 3.0,
+               "S": np.clip([weather[i]["solar"] for i in idx], 0, None),
+               "I": np.array([float(np.sum(weather[i]["internal"])) for i in idx]),
+               "Qv": np.full(n_h, 120.0)}
+        s_idx = np.clip(np.arange(int(t / 900.0) - int(start / 900.0),
+                                  int(t / 900.0) - int(start / 900.0) + n_h), 0, len(schedule) - 1)
+        sp_base = np.array([schedule[i] for i in s_idx])        # (n_h, NC) baseline schedule
+        sup_base = np.full(n_h, 38.0)
+        price = np.array([env.price_at(start + j * 900.0) for j in range(n_h)])
+        ctx = {"pref": sp_base, "lower": sp_base - 1.0, "upper": sp_base + 2.0,
+               "warm": sp_base + 1.5, "price_eff": price}
+        opt = mc.optimise(mc.build_system(p), p, plant, x0, np.zeros(mc.NZ), inp,
+                          sp_base, sup_base, ctx, sup_limits=(25.0, 50.0), init=init)
+        init = opt["decisions"]
+        b = min(int((t - start) // (2 * 3600.0)), len(opt["shift_blocks"]) - 1)
+        shift = float(opt["shift_blocks"][b])
+        zoff = np.array([opt["decisions"]["zoff"][z] for z in range(mc.NC)])
+        sp_now = np.clip(sp_base[0] + shift + zoff, ctx["lower"][0] + 0.15, ctx["upper"][0] + 0.15)
+        sup_now = float(np.clip(opt["sup"][0], 25.0, 50.0))
+        obs, _, terminated, _, _ = env.step({"setpoints": list(sp_now), "supply": sup_now})
+        log.append({"t": obs["time"], "T": list(obs["temp"]), "P": obs["p_hp"] + obs["p_pump"],
+                    "sp": list(sp_now), "sup": sup_now})
+        t += step_s
+        if terminated:
+            break
+    kpi = env.kpis()
+    env.close()
+    return kpi, log, opt
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--testcase", default="twozone_apartment_hydronic")
+    ap.add_argument("--start-day", type=float, default=350.0)
+    ap.add_argument("--ident-days", type=float, default=3.0)
+    ap.add_argument("--eval-days", type=float, default=7.0)
+    ap.add_argument("--step", type=float, default=3600.0)
+    ap.add_argument("--no-fit", action="store_true",
+                    help="skip identification, run MPC with the prior model (test cases without per-zone heat output)")
+    ap.add_argument("--out", default="/tmp/boptest_results.json")
+    args = ap.parse_args()
+
+    from bench.boptest_env import TESTCASES
+    spec = TESTCASES[args.testcase]
+    n_zones = len(spec["zones"])
+
+    start_ident = args.start_day * DAY
+    start_eval = start_ident + args.ident_days * DAY
+    total = (args.ident_days + args.eval_days) * DAY
+    print(f"scanning weather {args.testcase} for {total / DAY:.0f} days ...")
+    weather = record_weather(args.testcase, start_ident, total, step_s=900)
+    print(f"  {len(weather)} steps, outdoor {min(w['t_out'] for w in weather):.1f}.."
+          f"{max(w['t_out'] for w in weather):.1f} C")
+
+    p0, plant = build_house(n_zones)
+    if args.no_fit:
+        p_fit, sc = p0, {"rmse_all": None, "unc": {}, "note": "prior model (no fit)"}
+        print("no-fit mode: MPC runs on the prior model")
+    else:
+        print("identification (excitation + fit_building) ...")
+        env = BoptestEnv(args.testcase, step_s=900)
+        d = run_identification(env, weather, start_ident, args.ident_days, 900.0, n_zones, (20.0, 18.0))
+        p_fit, sc = mc.fit_building(d, iters=20)
+        print(f"  fit rmse_all={sc['rmse_all']:.3f} K, learned k_env={sc['unc'].get('k_env')} "
+              f"k_env={float(p_fit['k_env'][0]):.2f} (prior {float(p0['k_env'][0]):.2f})")
+
+    print("baseline schedule scan ...")
+    env = BoptestEnv(args.testcase, step_s=900)
+    env.reset(start_time=start_eval, period_s=args.eval_days * DAY)
+    schedule = []
+    while True:
+        obs, _, terminated, _, _ = env.step(None)
+        schedule.append(list(obs["t_set"]))
+        if terminated:
+            break
+    env.close()
+    schedule = np.array(schedule)[: int(args.eval_days * DAY / 900.0)]
+
+    print(f"baseline controller, {args.eval_days:.0f} days ...")
+    env = BoptestEnv(args.testcase, step_s=args.step)
+    kpi_base, log_base = run_baseline(env, start_eval, args.eval_days, args.step)
+    print(f"  energy={kpi_base['energy_kwh']:.1f} kWh cost={kpi_base['cost_eur']:.2f} EUR "
+          f"kh_under={kpi_base['kh_under']:.2f} kh_over={kpi_base['kh_over']:.2f}")
+
+    print(f"moprecont MPC (receding horizon, step {args.step:.0f}s) ...")
+    env = BoptestEnv(args.testcase, step_s=args.step)
+    kpi_mpc, log_mpc, _ = run_mpc(env, weather, schedule, p_fit, plant,
+                                  start_eval, args.eval_days, args.step, weather_start=start_ident)
+    print(f"  energy={kpi_mpc['energy_kwh']:.1f} kWh cost={kpi_mpc['cost_eur']:.2f} EUR "
+          f"kh_under={kpi_mpc['kh_under']:.2f} kh_over={kpi_mpc['kh_over']:.2f}")
+
+    out = {"testcase": args.testcase, "start_day": args.start_day,
+           "ident_days": args.ident_days, "eval_days": args.eval_days, "step_s": args.step,
+           "fit": {"rmse_all": sc["rmse_all"], "unc": sc.get("unc"),
+                   "k_env": float(p_fit["k_env"][0])},
+           "baseline": kpi_base, "mpc": kpi_mpc,
+           "delta_energy_pct": 100 * (kpi_mpc["energy_kwh"] - kpi_base["energy_kwh"]) / kpi_base["energy_kwh"],
+           "delta_cost_pct": 100 * (kpi_mpc["cost_eur"] - kpi_base["cost_eur"]) / kpi_base["cost_eur"],
+           "logs": {"baseline": log_base, "mpc": log_mpc}}
+    with open(args.out, "w") as f:
+        json.dump(out, f)
+    print(f"\nenergy {kpi_base['energy_kwh']:.1f} -> {kpi_mpc['energy_kwh']:.1f} kWh "
+          f"({out['delta_energy_pct']:+.1f} %), cost {kpi_base['cost_eur']:.2f} -> "
+          f"{kpi_mpc['cost_eur']:.2f} EUR ({out['delta_cost_pct']:+.1f} %)")
+    print(f"comfort Kh under: {kpi_base['kh_under']:.2f} -> {kpi_mpc['kh_under']:.2f}, "
+          f"over: {kpi_base['kh_over']:.2f} -> {kpi_mpc['kh_over']:.2f}")
+    print(f"results written to {args.out}")
+
+
+if __name__ == "__main__":
+    main()
