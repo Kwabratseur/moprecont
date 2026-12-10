@@ -29,17 +29,14 @@ jobs:
       - run: pip install -e ".[bench]"
       - name: libgfortran.so.4 (JModelica FMU runtime)
         run: |
-          mkdir -p /tmp/gflib
-          url=$(curl -s http://archive.ubuntu.com/ubuntu/pool/main/g/gcc-10/ \
-                | grep -oE 'libgfortran4_[^"]+_amd64\.deb' | sort -V | tail -1)
-          echo "using $url"
-          curl -sL -o /tmp/gf.deb "http://archive.ubuntu.com/ubuntu/pool/main/g/gcc-10/$url"
-          dpkg-deb -x /tmp/gf.deb /tmp/gf
-          cp /tmp/gf/usr/lib/x86_64-linux-gnu/libgfortran.so.4* /tmp/gflib/
-          ls -la /tmp/gflib
+          # conda-forge's libgfortran ships both sonames (so.4 + so.5) in one lib dir
+          curl -Ls https://micro.mamba.pm/api/micromamba/linux-64/latest | tar -xj -C /tmp bin/micromamba
+          /tmp/bin/micromamba create -y -r /tmp/mmroot -p /tmp/gfenv -c conda-forge libgfortran
+          ls -la /tmp/gfenv/lib | grep gfortran
+          test -e /tmp/gfenv/lib/libgfortran.so.4 || { echo "libgfortran.so.4 missing"; exit 1; }
       - name: BOPTEST gate (${{ matrix.testcase }})
         env:
-          MOPRECONT_BOPTEST_LIBDIR: /tmp/gflib
+          MOPRECONT_BOPTEST_LIBDIR: /tmp/gfenv/lib
         run: |
           extra=""
           if [ "${{ matrix.testcase }}" = "multizone_residential_hydronic" ]; then extra="--lumped-fit"; fi
