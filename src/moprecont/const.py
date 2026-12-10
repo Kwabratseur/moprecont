@@ -95,7 +95,10 @@ ROOM_ENVELOPE = "envelope"
 ROOM_SOLAR = "solar"
 ROOM_INTERNAL = "internal"
 ROOM_EMITTER = "emitter"
+ROOM_EMITTER_TYPES = "emitter_types"   # per-room list: ["radiator"], ["floor"], ["floor", "radiator"], ...
 ROOM_NEIGHBOURS = "neighbours"
+
+EMITTER_TYPE_OPTIONS = ("radiator", "convector", "floor", "hvac_split", "hvac_water")
 
 CONF_FLOOR_ENVELOPE = "floor_envelope"
 CONF_CALIBRATION = "calibration"
