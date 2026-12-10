@@ -112,11 +112,8 @@ is excluded: its v0.6.0 FMU fails `fmi2DoStep` in passive scans (FMU defect, see
 
 ## Citing
 
-`CITATION.cff` is included, so GitHub's "Cite this repository" button works. For a DOI:
-enable the [Zenodo](https://zenodo.org) GitHub integration for this repository (Zenodo
-mints a concept DOI that always points to the latest release, plus a version DOI per
-GitHub release/tag `vX.Y.Z`); after that, add the concept DOI to the `doi` field of
-`CITATION.cff` and to this section.
+`CITATION.cff` is included, so GitHub's "Cite this repository" button works. 
+DOI: https://doi.org/10.5281/zenodo.25056047
 
 ## Status
 
