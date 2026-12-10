@@ -1,13 +1,12 @@
-# Release = the version in src/moprecont/__init__.py changed on main.
-# Runs on every push to main, on a v* tag, or when automerge.yml dispatches it after merging a PR
-# (merges made with the built-in token do not trigger push workflows, hence the dispatch).
+# Manual releases only: pushing to main does NOT release. Bump __version__ in
+# src/moprecont/__init__.py when you want a release, then run this workflow
+# (Actions -> publish -> Run workflow, on main) - or push a v* tag.
 # If __version__ has no tag yet: test, build, tag vX.Y.Z, GitHub release, publish to PyPI
 # with trusted publishing (pypi.org: project moprecont, owner Kwabratseur, repo moprecont,
 # workflow publish.yml, environment pypi). Otherwise nothing happens.
 name: publish
 on:
   push:
-    branches: [main]
     tags: ["v*"]
   workflow_dispatch:
 
