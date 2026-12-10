@@ -85,3 +85,59 @@ def test_unknown_zone_is_ignored_with_note():
                              zone_ids=ZONES, running={}, now=1e6)
     assert d["on"] == {"living": True}
     assert any(k == "split_unknown_zone" for k, _ in d["notes"])
+
+
+def test_compressor_protection_min_idle_and_max_swaps():
+    upper = np.array([26.0, 26.0])
+    t0 = 1e6
+    # unit on, room hot -> wants on; force off-request via cool room, but min_run not reached:
+    d = split.split_decision(CFG, Tz=np.array([27.0, 24.0]), upper=upper, zone_ids=ZONES,
+                             running={}, on_t=0.0, off_t=0.0, swaps=None, now=t0)
+    assert d["on"]["living"] is True and d["swaps"]["n"] == 1
+    # switch off requested (room cooled) but min_run_min (30) not elapsed -> stays on
+    d2 = split.split_decision(CFG, Tz=np.array([24.0, 24.0]), upper=upper, zone_ids=ZONES,
+                              running=d["on"], on_t=t0, off_t=0.0, swaps=d["swaps"], now=t0 + 10 * 60)
+    assert d2["on"]["living"] is True
+    # after min_run: off, and the swap is counted
+    d3 = split.split_decision(CFG, Tz=np.array([24.0, 24.0]), upper=upper, zone_ids=ZONES,
+                              running=d2["on"], on_t=t0, off_t=0.0, swaps=d2["swaps"], now=t0 + 31 * 60)
+    assert d3["on"]["living"] is False and d3["swaps"]["n"] == 2
+    # a restart within min_idle_min (30) is blocked: wants on again too soon -> stays off
+    d4 = split.split_decision(CFG, Tz=np.array([27.0, 24.0]), upper=upper, zone_ids=ZONES,
+                              running=d3["on"], on_t=t0, off_t=t0 + 31 * 60, swaps=d3["swaps"],
+                              now=t0 + 31 * 60 + 10 * 60)
+    assert d4["on"]["living"] is False
+    # after min_idle: on again
+    d5 = split.split_decision(CFG, Tz=np.array([27.0, 24.0]), upper=upper, zone_ids=ZONES,
+                              running=d4["on"], on_t=t0, off_t=t0 + 31 * 60, swaps=d4["swaps"],
+                              now=t0 + 31 * 60 + 31 * 60)
+    assert d5["on"]["living"] is True
+    # max_swaps_per_day (6): once the cap is hit, no more switches
+    swaps_full = {"d": d5["swaps"]["d"], "n": 6}
+    d6 = split.split_decision(CFG, Tz=np.array([24.0, 24.0]), upper=upper, zone_ids=ZONES,
+                              running=d5["on"], on_t=t0, off_t=0.0, swaps=swaps_full,
+                              now=t0 + 40 * 60)
+    assert d6["on"]["living"] is True and d6["swaps"]["n"] == 6
+    # swap counter resets on a new day
+    d7 = split.split_decision(CFG, Tz=np.array([24.0, 24.0]), upper=upper, zone_ids=ZONES,
+                              running=d5["on"], on_t=t0, off_t=0.0, swaps=swaps_full,
+                              now=t0 + 90000.0)
+    assert d7["swaps"]["d"] != swaps_full["d"] and d7["swaps"]["n"] >= 1
+
+
+def test_on_off_timestamps_are_returned_for_persistence():
+    upper = np.array([26.0, 26.0])
+    t0 = 1e6
+    d = split.split_decision(CFG, Tz=np.array([27.0, 24.0]), upper=upper, zone_ids=ZONES,
+                             running={}, on_t=0.0, off_t=0.0, swaps=None, now=t0)
+    assert d["on"]["living"] is True and d["on_t"] == t0 and d["swaps"]["n"] == 1
+    d2 = split.split_decision(CFG, Tz=np.array([24.0, 24.0]), upper=upper, zone_ids=ZONES,
+                              running=d["on"], on_t=d["on_t"], off_t=0.0, swaps=d["swaps"],
+                              now=t0 + 31 * 60)
+    assert d2["on"]["living"] is False and d2["off_t"] == t0 + 31 * 60 and d2["swaps"]["n"] == 2
+    # restart after min_idle: switches on and stamps on_t; off_t passes through unchanged
+    d3 = split.split_decision(CFG, Tz=np.array([27.0, 24.0]), upper=upper, zone_ids=ZONES,
+                              running=d2["on"], on_t=d["on_t"], off_t=d2["off_t"], swaps=d2["swaps"],
+                              now=t0 + 62 * 60)
+    assert d3["on"]["living"] is True and d3["swaps"]["n"] == 3
+    assert d3["on_t"] == t0 + 62 * 60 and d3["off_t"] == t0 + 31 * 60

@@ -488,3 +488,26 @@ def test_engine_split_units_decision_wired():
     assert sp["power_w"] >= 0.0
     # split configured -> hydronic cooling branch stays out of the extras output
     assert "cooling" not in ex
+
+
+def test_engine_split_power_matches_model_and_state_persists():
+    """extras.split.power_w equals split.split_power() for the decided on-state, and the
+    running/swaps state is persisted in the actuator state across cycles."""
+    from moprecont import split as split_mod
+    data = dict(DATA)
+    data["extras"] = {"split": {"units": [{"zone": "living_room", "cap_w": 3500.0, "eer": 4.0}]}}
+    eng = CendeEngine(time.time(), data=data)
+    out1 = eng.run_cycle()
+    sp1 = out1["extras"]["split"]
+    t_out = sp1["t_out"] if sp1["t_out"] is not None else 20.0
+    want = round(split_mod.split_power(split_mod.merge_split(data["extras"]["split"]), sp1["on"], t_out), 1)
+    assert sp1["power_w"] == want, (sp1["power_w"], want)
+    act = eng._act
+    assert act.get("split_running") == sp1["on"]
+    assert "split_swaps" in act
+    # compressor-protection timestamps are persisted too (min_run/min_idle engage across cycles)
+    assert "split_on_t" in act and "split_off_t" in act
+    assert isinstance(act["split_on_t"], float) and isinstance(act["split_off_t"], float)
+    out2 = eng.run_cycle()
+    sp2 = out2["extras"]["split"]
+    assert set(sp2["on"]) == set(sp1["on"])          # same decision, state carried over
