@@ -33,10 +33,16 @@ jobs:
           # not provide that version node, so fetch the real libgfortran4 deb (bionic pool on
           # old-releases; focal was removed from archive.ubuntu.com)
           mkdir -p /tmp/gflib
-          url=$(curl -s http://old-releases.ubuntu.com/ubuntu/pool/main/g/gcc-8/ \
-                | grep -oE 'libgfortran4_[^"]+_amd64\.deb' | sort -V | tail -1)
-          echo "using $url"
-          curl -sL -o /tmp/gf.deb "http://old-releases.ubuntu.com/ubuntu/pool/main/g/gcc-8/$url"
+          # known-good bionic build (gcc-7 runtime provides the GFORTRAN_7 version node);
+          # directory listings are not browsable, so use the exact filename with a scrape fallback
+          url="libgfortran4_7.4.0-8ubuntu1_amd64.deb"
+          base="http://old-releases.ubuntu.com/ubuntu/pool/main/g/gcc-7"
+          if ! curl -sfL -o /tmp/gf.deb "$base/$url"; then
+            found=$(curl -s "$base/" | grep -oE 'libgfortran4_[^"]+_amd64\.deb' | sort -V | tail -1)
+            [ -n "$found" ] && url="$found"
+            curl -sfL -o /tmp/gf.deb "$base/$url"
+          fi
+          echo "using $base/$url"
           dpkg-deb -x /tmp/gf.deb /tmp/gf
           cp -a /tmp/gf/usr/lib/x86_64-linux-gnu/libgfortran.so.4* /tmp/gflib/
           ls -la /tmp/gflib
