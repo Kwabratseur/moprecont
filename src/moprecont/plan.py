@@ -17,8 +17,12 @@ SUPPLY_LIMITS = (28.0, 50.0)
 
 def build_model(house, floor_envelope=3.0, calibration=1.0):
     """house dict (house.build_house output) -> (params p, plant dict)."""
-    mc.configure({"zones": house["rooms"], "floor_envelope": float(floor_envelope),
-                  "calibration": float(calibration), "attic": bool(house.get("attic_sensors"))})
+    b = {"zones": house["rooms"], "floor_envelope": float(floor_envelope),
+         "calibration": float(calibration), "attic": bool(house.get("attic_sensors"))}
+    for k in ("construction_year", "typology"):
+        if house.get(k) not in (None, ""):
+            b[k] = house[k]
+    mc.configure(b)
     return mc.default_params(), dict(mc.DEFAULT_PLANT)
 
 

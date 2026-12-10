@@ -49,6 +49,33 @@ DEFAULT_BUILDING = {
     "attic": True,              # False: the top floor's roof sees the outdoor air (no attic node)
 }
 
+# Effective thermal mass per m2 floor area by construction era (kJ/m2K, incl. a share of the walls;
+# NL bouwbesluit eras as heuristic). Older = heavier. Default = unknown era.
+MASS_PER_M2 = [(2021, 300.0), (2015, 350.0), (2003, 400.0), (1993, 450.0), (1983, 500.0), (0, 550.0)]
+MASS_PER_M2_DEFAULT = 500.0
+# Typology multiplier on the era mass: apartments share walls and floors (less mass per m2),
+# detached houses stand free on all sides. Unknown -> 1.0.
+TYPOLOGY_FACTOR = {"appartement": 0.8, "tussenwoning": 1.0, "hoekwoning": 1.1,
+                   "twee_onder_een": 1.1, "vrijstaand": 1.2}
+MASS_PRIOR_FALLBACK = 5.0e7      # J/K total when no room areas are known (classic slab prior)
+
+
+def mass_prior_cm(building, areas, floor_of_zone, n_floors):
+    """Per-floor thermal-mass prior (J/K) from floor areas, construction era and typology, split over
+    floors by area share. Without any areas: the classic flat slab prior. The measured cooldown tau
+    (estimate_tau) corrects this prior in the fit via cm_target."""
+    areas = np.asarray(areas, float)
+    n_floors = max(int(n_floors), 1)
+    if areas.sum() <= 0:
+        return np.full(n_floors, MASS_PRIOR_FALLBACK / n_floors)
+    year = int(building.get("construction_year") or 0)
+    kj = MASS_PER_M2_DEFAULT if year <= 0 else next(v for lo, v in MASS_PER_M2 if year >= lo)
+    kj *= float(TYPOLOGY_FACTOR.get(str(building.get("typology") or "").lower(), 1.0))
+    cm_total = float(areas.sum()) * kj * 1e3
+    foz = np.asarray(floor_of_zone, int)
+    floor_area = np.array([float(areas[foz == f].sum()) for f in range(n_floors)])
+    return cm_total * (floor_area / areas.sum())
+
 
 def configure(building=None):
     """Set the network topology and priors. Room fields (all optional except id):
@@ -115,9 +142,10 @@ def configure(building=None):
             t = ["floor"] if b.get("floor_heating") else ["radiator"]
         EMITTER_TYPES.append([str(x) for x in t])
     fs_prior = np.array([0.85 if "floor" in t else 0.0 for t in EMITTER_TYPES])
+    cm_prior = mass_prior_cm(b, [float(z.get("oppervlak_m2") or 0.0) for z in zs], FLOOR, NF)
     PARAM_SPEC = [
         ("Cz", NZ, 1.2e6, "log", 0.8),
-        ("Cm", NF, 2.5e7 * 2 / max(NF, 1), "log", 0.8),
+        ("Cm", NF, cm_prior, "log", 0.8),
         ("Hm", NF, 120.0, "log", 0.7),
         ("k_env", 1, float(b["calibration"]), "log", 0.3),
         ("H_floor", 1, H_FLOOR_PRIOR * float(b["calibration"]), "log", 0.5),
