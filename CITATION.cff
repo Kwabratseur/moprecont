@@ -1,0 +1,23 @@
+cff-version: 1.2.0
+message: "If you use this software in your research, please cite it as below."
+title: "moprecont: model predictive control for building heating (grey-box RC model, nightly fit, 36 h optimiser)"
+type: software
+authors:
+  - name: "Kwabratseur"
+repository-code: "https://github.com/Kwabratseur/moprecont"
+url: "https://github.com/Kwabratseur/moprecont"
+license: MIT
+version: "0.11.1"
+date-released: "2026-12-08"
+keywords:
+  - model predictive control
+  - building heating
+  - grey-box model
+  - heat pump
+  - Home Assistant
+abstract: >-
+  moprecont is the engine behind the HeatMind Home Assistant integration: a grey-box RC
+  thermal model per room (air node, floor mass nodes, attic boundary, neighbour links),
+  fitted nightly with regularised Levenberg-Marquardt on 24 h free-run error, a Kalman
+  filter with a disturbance state, and a 36 h heuristic optimiser over discrete control
+  blocks. Pure Python + numpy; the engine core does no I/O.

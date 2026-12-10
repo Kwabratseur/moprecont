@@ -76,6 +76,14 @@ A release is a change of `__version__` in `src/moprecont/__init__.py` on `main`:
 workflow then tests, builds, tags `vX.Y.Z`, creates a GitHub release and publishes to PyPI.
 Pull requests labelled `automerge` merge themselves once they are out of draft and the tests pass.
 
+## Citing
+
+`CITATION.cff` is included, so GitHub's "Cite this repository" button works. For a DOI:
+enable the [Zenodo](https://zenodo.org) GitHub integration for this repository (Zenodo
+mints a concept DOI that always points to the latest release, plus a version DOI per
+GitHub release/tag `vX.Y.Z`); after that, add the concept DOI to the `doi` field of
+`CITATION.cff` and to this section.
+
 ## Status
 
 0.x: the API follows what HeatMind needs and may change between minor versions. The modules were
