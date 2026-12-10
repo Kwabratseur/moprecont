@@ -470,3 +470,21 @@ def test_emitter_types_in_house_yaml():
     y = to_house_yaml(data)
     kam = next(k for k in y["kamers"] if k["id"] == build_house(data)["rooms"][0]["id"])
     assert kam.get("emitter_types") == ["floor"]
+
+
+def test_engine_split_units_decision_wired():
+    """With extras.split.units configured, the cycle emits a split decision (per-unit on/setpoints
+    and electric power) and does not run the hydronic cooling branch."""
+    data = dict(DATA)
+    data["extras"] = {"split": {"units": [{"zone": "living_room", "cap_w": 3500.0, "eer": 4.0}]},
+                      "cooling": {"climate": "climate.heatpump", "enabled": True}}
+    eng = CendeEngine(time.time(), data=data)
+    out = eng.run_cycle()
+    assert "error" not in out, out.get("error")
+    ex = out.get("extras") or {}
+    sp = ex.get("split")
+    assert sp and sp["units"][0]["zone"] == "living_room"
+    assert set(sp["on"]) == {"living_room"} and "living_room" in sp["setpoints"]
+    assert sp["power_w"] >= 0.0
+    # split configured -> hydronic cooling branch stays out of the extras output
+    assert "cooling" not in ex
