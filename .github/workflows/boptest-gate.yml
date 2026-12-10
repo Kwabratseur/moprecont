@@ -27,16 +27,25 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -e ".[bench]"
-      - name: libgfortran.so.4 (JModelica FMU runtime)
+      - name: libgfortran runtime for the JModelica FMUs (so.4 soname)
         run: |
-          # conda-forge's libgfortran ships both sonames (so.4 + so.5) in one lib dir
-          curl -Ls https://micro.mamba.pm/api/micromamba/linux-64/latest | tar -xj -C /tmp bin/micromamba
-          /tmp/bin/micromamba create -y -r /tmp/mmroot -p /tmp/gfenv -c conda-forge libgfortran
-          ls -la /tmp/gfenv/lib | grep gfortran
-          test -e /tmp/gfenv/lib/libgfortran.so.4 || { echo "libgfortran.so.4 missing"; exit 1; }
+          # the FMUs need a FILE named libgfortran.so.4; the so.5 runtime is ABI-compatible,
+          # so provide it under that name on LD_LIBRARY_PATH (conda-forge's current libgfortran
+          # no longer ships a so.4, hence not micromamba libgfortran)
+          sudo apt-get update -qq && sudo apt-get install -y -qq libgfortran5 || true
+          mkdir -p /tmp/gflib
+          src=$(ls /usr/lib/x86_64-linux-gnu/libgfortran.so.5* 2>/dev/null | head -1)
+          if [ -z "$src" ]; then
+            curl -Ls https://micro.mamba.pm/api/micromamba/linux-64/latest | tar -xj -C /tmp bin/micromamba
+            /tmp/bin/micromamba create -y -r /tmp/mmroot -p /tmp/gfenv -c conda-forge libgfortran5
+            src=$(ls /tmp/gfenv/lib/libgfortran.so.5* | head -1)
+          fi
+          cp "$src" /tmp/gflib/libgfortran.so.4
+          ls -la /tmp/gflib
+          test -e /tmp/gflib/libgfortran.so.4
       - name: BOPTEST gate (${{ matrix.testcase }})
         env:
-          MOPRECONT_BOPTEST_LIBDIR: /tmp/gfenv/lib
+          LD_LIBRARY_PATH: /tmp/gflib
         run: |
           extra=""
           if [ "${{ matrix.testcase }}" = "multizone_residential_hydronic" ]; then extra="--lumped-fit"; fi

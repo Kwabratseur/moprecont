@@ -36,14 +36,15 @@ DAY = 86400.0
 # (2.5 d ident + 3 d eval) window. The heat-pump, twozone and multizone cases must beat the baseline
 # (< 0). bestest_hydronic (gas boiler) and bestest_air (direct air, non-storing room, cold snap) are
 # known hard cases — there the gate is a no-regression threshold until the fit-quality project lands
-# (fit RMSE ~1.4 K -> closed-loop overheat / comfort-driven night heating). Air on the 3-day cold
-# snap measures ~+40 % (7-day basis: +19.6 %).
+# (fit RMSE ~1.4 K -> closed-loop overheat). With the wide comfort band (3 K under the schedule,
+# office-style setbacks) bestest_air beats the baseline (~-20 % on the 3-day cold snap), so it is a
+# beat-baseline gate too; bestest_hydronic overheats in closed loop and stays a no-regression gate.
 GATE_MAX_DELTA_COST_PCT = {
     "bestest_hydronic_heat_pump": 0.0,
     "twozone_apartment_hydronic": 0.0,
     "multizone_residential_hydronic": 0.0,
+    "bestest_air": 0.0,
     "bestest_hydronic": 32.0,
-    "bestest_air": 45.0,
 }
 
 
@@ -160,7 +161,9 @@ def run_mpc(env, weather, schedule, p, plant, start, days, step_s, weather_start
         sp_base = np.array([sp_model[i] for i in s_idx])        # (n_h, NC) baseline schedule
         sup_base = np.full(n_h, 38.0)
         price = np.array([env.price_at(start + j * 900.0) for j in range(n_h)])
-        ctx = {"pref": sp_base, "lower": sp_base - 1.0, "upper": sp_base + 2.0,
+        # wide lower band (3 K under the schedule): the BOPTEST cases are offices with a large evening
+        # setback — underheating into the setback is allowed (worst ATG band), preheating into it is not
+        ctx = {"pref": sp_base, "lower": sp_base - 3.0, "upper": sp_base + 2.0,
                "warm": sp_base + 1.5, "price_eff": price}
         opt = mc.optimise(mc.build_system(p), p, plant, x0, np.zeros(mc.NZ), inp,
                           sp_base, sup_base, ctx, sup_limits=(25.0, 50.0), init=init)
