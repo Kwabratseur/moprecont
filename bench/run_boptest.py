@@ -33,17 +33,19 @@ import moprecont.core.mpc_core as mc  # noqa: E402
 DAY = 86400.0
 
 
-def build_house(n_zones, floor=False):
+def build_house(n_zones, floor=False, emitter=None, area=25.0, year=1995):
     """Grey-box house with n_zones controlled zones (two floors, chain of neighbours)."""
+    ets = emitter or (["floor"] if floor else ["radiator"])
     zones = []
     for i in range(n_zones):
         z = {"id": f"z{i}", "floor": 0 if i < (n_zones + 1) // 2 else 1,
              "envelope": 12.0, "emitter": 50.0, "internal": 1.0 / n_zones, "solar": 1.0 / n_zones,
-             "emitter_types": ["floor"] if floor else ["radiator"]}
+             "emitter_types": ets, "oppervlak_m2": area}
         if i > 0:
             z["neighbours"] = [f"z{i - 1}"]
         zones.append(z)
-    mc.configure({"zones": zones, "attic": True, "floor_envelope": 4.0, "calibration": 1.0})
+    mc.configure({"zones": zones, "attic": True, "floor_envelope": 4.0, "calibration": 1.0,
+                  "construction_year": year})
     return mc.default_params(), dict(mc.DEFAULT_PLANT, q_max=12000.0)
 
 
@@ -81,12 +83,14 @@ def run_identification(env, weather, start_ident, days, step_s, n_zones, base):
     return d
 
 
-def run_baseline(env, start, days, step_s):
+def run_baseline(env, start, days, step_s, schedule=None):
     env.reset(start_time=start, period_s=days * DAY)
+    env.comfort_schedule = schedule
     log = []
     while True:
         obs, _, terminated, _, _ = env.step(None)
-        log.append({"t": obs["time"], "T": list(obs["temp"]), "P": obs["p_hp"] + obs["p_pump"]})
+        log.append({"t": obs["time"], "T": list(obs["temp"]), "P": obs["p_hp"] + obs["p_pump"],
+                    "q": obs["q_energy"], "t_set": list(obs["t_set"]), "price": env.price_at(obs["time"])})
         if terminated:
             break
     kpi = env.kpis()
@@ -98,6 +102,7 @@ def run_mpc(env, weather, schedule, p, plant, start, days, step_s, weather_start
     """Receding horizon: optimise() each control step on the fitted model, apply first block."""
     n_h = int(horizon_h * 4)                      # 36 h at 15 min
     env.reset(start_time=start, period_s=days * DAY)
+    env.comfort_schedule = schedule
     # rolling measured-temperature history on the 15-min grid for the state estimate
     hist_T = []
     w0 = int(weather_start / 900.0)
@@ -133,7 +138,8 @@ def run_mpc(env, weather, schedule, p, plant, start, days, step_s, weather_start
         sup_now = float(np.clip(opt["sup"][0], 25.0, 50.0))
         obs, _, terminated, _, _ = env.step({"setpoints": list(sp_now), "supply": sup_now})
         log.append({"t": obs["time"], "T": list(obs["temp"]), "P": obs["p_hp"] + obs["p_pump"],
-                    "sp": list(sp_now), "sup": sup_now})
+                    "sp": list(sp_now), "sup": sup_now, "q": obs["q_energy"],
+                    "t_set": list(obs["t_set"]), "price": env.price_at(obs["time"])})
         t += step_s
         if terminated:
             break
@@ -166,7 +172,8 @@ def main():
     print(f"  {len(weather)} steps, outdoor {min(w['t_out'] for w in weather):.1f}.."
           f"{max(w['t_out'] for w in weather):.1f} C")
 
-    p0, plant = build_house(n_zones, spec.get("floor", False))
+    p0, plant = build_house(n_zones, spec.get("floor", False), spec.get("emitter"),
+                            spec.get("area", 25.0), spec.get("year", 1995))
     if args.no_fit:
         p_fit, sc = p0, {"rmse_all": None, "unc": {}, "note": "prior model (no fit)"}
         print("no-fit mode: MPC runs on the prior model")
@@ -192,7 +199,7 @@ def main():
 
     print(f"baseline controller, {args.eval_days:.0f} days ...")
     env = BoptestEnv(args.testcase, step_s=args.step)
-    kpi_base, log_base = run_baseline(env, start_eval, args.eval_days, args.step)
+    kpi_base, log_base = run_baseline(env, start_eval, args.eval_days, args.step, schedule)
     print(f"  energy={kpi_base['energy_kwh']:.1f} kWh cost={kpi_base['cost_eur']:.2f} EUR "
           f"kh_under={kpi_base['kh_under']:.2f} kh_over={kpi_base['kh_over']:.2f}")
 

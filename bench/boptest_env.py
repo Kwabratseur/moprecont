@@ -34,6 +34,7 @@ FMU_URL = ("https://raw.githubusercontent.com/ibpsa/project1-boptest/"
 
 TESTCASES = {
     "twozone_apartment_hydronic": {
+        "year": 2010,
         "floor": True,
         "zones": ["dayZon", "nigZon"],
         "inputs": {"setpoints": ["thermostatDayZon_oveTsetZon", "thermostatNigZon_oveTsetZon"],
@@ -50,6 +51,7 @@ TESTCASES = {
         "t_set": ["thermostatDayZon_oveTsetZon_y", "thermostatNigZon_oveTsetZon_y"],
     },
     "bestest_hydronic_heat_pump": {
+        "year": 2018,
         "floor": True,
         "zones": ["zon"],
         "inputs": {"setpoints": ["oveTSet"], "supply": None},
@@ -64,6 +66,7 @@ TESTCASES = {
         "t_set": ["reaTSetHea_y"],
     },
     "bestest_hydronic": {
+        "year": 1995,
         "floor": False,
         "zones": ["zon"],
         "inputs": {"setpoints": ["oveTSetHea"], "supply": "oveTSetSup"},
@@ -79,6 +82,7 @@ TESTCASES = {
         "t_set": ["oveTSetHea_y"],
     },
     "multizone_residential_hydronic": {
+        "year": 2005,
         "floor": False,
         "zones": ["bth", "liv", "ro1", "ro2", "ro3"],
         "inputs": {"setpoints": ["conHeaBth_oveTSetHea", "conHeaLiv_oveTSetHea", "conHeaRo1_oveTSetHea",
@@ -98,6 +102,7 @@ TESTCASES = {
                   "conHeaRo2_oveTSetHea_y", "conHeaRo3_oveTSetHea_y"],
     },
     "bestest_air": {
+        "year": 1995,
         "floor": False,                    # fan-coil air heating: emitter heat straight into the air
         "zones": ["zon"],
         # setpoint-only actuation: the FCU coil tracks the zone setpoint; overriding the
@@ -156,7 +161,7 @@ class BoptestEnv:
 
     def __init__(self, testcase="twozone_apartment_hydronic", step_s=900, comfort=(20.0, 24.0),
                  price_day=0.30, price_night=0.15, price_peak=0.60, peak_hours=(17, 20),
-                 thermal_price=0.08, cache_dir=None, lib_dir=None):
+                 thermal_price=None, thermal_factor=0.5, cache_dir=None, lib_dir=None):
         fmpy = __import__("fmpy")  # optional dependency (extra "bench")
         self.spec = TESTCASES[testcase]
         self.testcase = testcase
@@ -164,7 +169,12 @@ class BoptestEnv:
         self.comfort = comfort
         self.price_day, self.price_night, self.price_peak = price_day, price_night, price_peak
         self.peak_hours = peak_hours
-        self.thermal_price = thermal_price   # EUR/kWh for gas/thermal energy (q_energy)
+        # thermal energy (gas/boiler, q_energy) follows the same time-varying price signal as
+        # electricity, scaled by thermal_factor (gas is cheaper per kWh than electricity)
+        self.thermal_price = thermal_price   # None -> price_at(t) * thermal_factor
+        self.thermal_factor = float(thermal_factor)
+        self.comfort_schedule = None          # optional (n_steps, NZ) schedule setpoints for the
+                                              # BOPTEST-convention comfort KPIs (vs schedule)
         lib_dir = lib_dir or os.environ.get("MOPRECONT_BOPTEST_LIBDIR")
         _preload_libs(lib_dir)
         unzipdir = ensure_fmu(testcase, cache_dir)
@@ -192,7 +202,8 @@ class BoptestEnv:
         self.t = float(start_time)
         self.end = float(start_time + period_s)
         self.n_steps = 0
-        self._kpi = {"energy_kwh": 0.0, "cost_eur": 0.0, "kh_under": 0.0, "kh_over": 0.0, "kwh": 0.0}
+        self._kpi = {"energy_kwh": 0.0, "cost_eur": 0.0, "kh_under": 0.0, "kh_over": 0.0, "kwh": 0.0,
+                     "kh_under_active": 0.0, "kh_over_active": 0.0}
         return self._obs(), {}
 
     def step(self, action=None):
@@ -255,14 +266,23 @@ class BoptestEnv:
     def _step_cost(self, obs):
         dt_h = self.step_s / 3600.0
         p = obs["p_hp"] + obs["p_pump"] + obs.get("p_ele", 0.0)
+        price = self.price_at(self.t)
         kwh = p * dt_h / 1000.0
         kwh_th = obs.get("q_energy", 0.0) * dt_h / 1000.0
-        cost = kwh * self.price_at(self.t) + kwh_th * self.thermal_price
-        # comfort relative to the active setpoint schedule (BOPTEST KPI style): 1 K under the
-        # setpoint counts, more than 3 K above it counts
+        th_price = self.thermal_price if self.thermal_price is not None else price * self.thermal_factor
+        cost = kwh * price + kwh_th * th_price
+        # comfort vs the baseline SCHEDULE setpoint (BOPTEST KPI convention) when a schedule is
+        # attached, else vs the active setpoint; the active-setpoint variant is kept as secondary
         t_set = np.asarray(obs["t_set"], float)
-        under = np.maximum(t_set - 1.0 - obs["temp"], 0.0)
-        over = np.maximum(obs["temp"] - (t_set + 3.0), 0.0)
+        if self.comfort_schedule is not None:
+            i = min(int(self.n_steps * self.step_s / 900.0), len(self.comfort_schedule) - 1)
+            t_sched = np.asarray(self.comfort_schedule[i], float)
+        else:
+            t_sched = t_set
+        under = np.maximum(t_sched - 1.0 - obs["temp"], 0.0)
+        over = np.maximum(obs["temp"] - (t_sched + 3.0), 0.0)
+        under_a = np.maximum(t_set - 1.0 - obs["temp"], 0.0)
+        over_a = np.maximum(obs["temp"] - (t_set + 3.0), 0.0)
         kh_under, kh_over = under.sum() * dt_h, over.sum() * dt_h
         w_comfort = 0.05  # EUR per Kh, same scale as the price terms for the reward signal
         self._kpi["energy_kwh"] += kwh + kwh_th
@@ -270,6 +290,8 @@ class BoptestEnv:
         self._kpi["cost_eur"] += cost
         self._kpi["kh_under"] += kh_under
         self._kpi["kh_over"] += kh_over
+        self._kpi["kh_under_active"] += under_a.sum() * dt_h
+        self._kpi["kh_over_active"] += over_a.sum() * dt_h
         return cost + w_comfort * (kh_under + kh_over)
 
     def kpis(self):
