@@ -1,0 +1,228 @@
+"""Gymnasium-style environment around a BOPTEST test-case FMU (no Docker needed).
+
+The BOPTEST test cases (ibpsa/project1-boptest) ship as FMI 2.0 co-simulation FMUs that are
+committed in the git tags up to v0.6.0. This module downloads the FMU from the tag, extracts
+it and drives it with fmpy's co-simulation API, exposing the standard gym interface:
+
+    obs, info = env.reset(start_time=..., period_s=...)
+    obs, reward, terminated, truncated, info = env.step(action)
+
+action = {"setpoints": [day_C, night_C], "supply": supply_C} overrides the test case's own
+baseline controller (BOPTEST "ove" inputs, temperatures in degC, converted to K for the FMU).
+action=None keeps the baseline controller. observations carry the BOPTEST measurements
+(room temperatures, floor-heating power, heat-pump electric power, weather) plus env KPIs.
+
+Requires the optional extra: pip install "moprecont[bench]" (fmpy). The JModelica-built FMUs
+link against libgfortran.so.4: point MOPRECONT_BOPTEST_LIBDIR (or lib_dir=) at a directory
+containing it; it is preloaded with RTLD_GLOBAL before the FMU library is loaded.
+"""
+import ctypes
+import os
+import shutil
+import urllib.request
+import zipfile
+
+import numpy as np
+
+BOPTEST_TAG = "v0.6.0"
+FMU_URL = ("https://raw.githubusercontent.com/ibpsa/project1-boptest/"
+           + BOPTEST_TAG + "/testcases/{testcase}/models/wrapped.fmu")
+
+TESTCASES = {
+    "twozone_apartment_hydronic": {
+        "zones": ["dayZon", "nigZon"],
+        "inputs": {"setpoints": ["thermostatDayZon_oveTsetZon", "thermostatNigZon_oveTsetZon"],
+                   "supply": "hydronicSystem_oveTHea"},
+        "temp": ["dayZon_reaTRooAir_y", "nigZon_reaTRooAir_y"],
+        "qrad": ["dayZon_reaPowFlooHea_y", "nigZon_reaPowFlooHea_y"],
+        "p_hp": "hydronicSystem_reaPeleHeaPum_y",
+        "p_pump": "hydronicSystem_reaPPum_y",
+        "t_sup": "dayZon_reaTsupFloHea_y",
+        "t_out": "weatherStation_reaWeaTDryBul_y",
+        "solar": "weatherStation_reaWeaHGloHor_y",
+        "internal": ["dayZon_reaPPlu_y", "dayZon_reaPLig_y", "dayZon_reaPowQint_y",
+                     "nigZon_reaPPlu_y", "nigZon_reaPLig_y", "nigZon_reaPowQint_y"],
+        "t_set": ["thermostatDayZon_oveTsetZon_y", "thermostatNigZon_oveTsetZon_y"],
+    },
+    "bestest_hydronic_heat_pump": {
+        "zones": ["zon"],
+        "inputs": {"setpoints": ["oveTSet"], "supply": None},
+        "temp": ["reaTZon_y"],
+        "qrad": [],
+        "p_hp": "reaPHeaPum_y",
+        "p_pump": None,
+        "t_sup": "reaTSup_y",
+        "t_out": "weaSta_reaWeaTDryBul_y",
+        "solar": "weaSta_reaWeaHGloHor_y",
+        "internal": [],
+        "t_set": ["reaTSetHea_y"],
+    },
+}
+
+DEFAULT_CACHE = os.path.join(os.path.expanduser("~"), ".cache", "moprecont-boptest")
+
+
+def _preload_libs(lib_dir):
+    """Preload shared libraries (e.g. libgfortran.so.4) with RTLD_GLOBAL so the FMU finds them."""
+    if not lib_dir or not os.path.isdir(lib_dir):
+        return
+    for f in sorted(os.listdir(lib_dir)):
+        if f.endswith(".so") or ".so." in f:
+            try:
+                ctypes.CDLL(os.path.join(lib_dir, f), mode=ctypes.RTLD_GLOBAL)
+            except OSError:
+                pass
+
+
+def ensure_fmu(testcase, cache_dir=None):
+    """Download (once) and extract the test-case FMU; returns the unzip directory."""
+    cache_dir = cache_dir or os.environ.get("MOPRECONT_BOPTEST_CACHE", DEFAULT_CACHE)
+    unzipdir = os.path.join(cache_dir, testcase)
+    if os.path.isdir(os.path.join(unzipdir, "binaries")):
+        return unzipdir
+    os.makedirs(cache_dir, exist_ok=True)
+    fmu_path = os.path.join(cache_dir, testcase + ".fmu")
+    if not os.path.exists(fmu_path):
+        urllib.request.urlretrieve(FMU_URL.format(testcase=testcase), fmu_path)
+    with zipfile.ZipFile(fmu_path) as z:
+        z.extractall(unzipdir)
+    return unzipdir
+
+
+class BoptestEnv:
+    """Gymnasium-style step interface over one BOPTEST test case.
+
+    action: None (baseline controller) or {"setpoints": [...], "supply": float} in degC.
+    reward: -(energy cost + comfort penalty) of the step, in EUR with weights from the price
+    profile and comfort band (lower/upper in degC, default 20/24 like the BOPTEST KPIs).
+    """
+
+    def __init__(self, testcase="twozone_apartment_hydronic", step_s=900, comfort=(20.0, 24.0),
+                 price_day=0.30, price_night=0.15, price_peak=0.60, peak_hours=(17, 20),
+                 cache_dir=None, lib_dir=None):
+        fmpy = __import__("fmpy")  # optional dependency (extra "bench")
+        self.spec = TESTCASES[testcase]
+        self.testcase = testcase
+        self.step_s = float(step_s)
+        self.comfort = comfort
+        self.price_day, self.price_night, self.price_peak = price_day, price_night, price_peak
+        self.peak_hours = peak_hours
+        lib_dir = lib_dir or os.environ.get("MOPRECONT_BOPTEST_LIBDIR")
+        _preload_libs(lib_dir)
+        unzipdir = ensure_fmu(testcase, cache_dir)
+        self.md = fmpy.read_model_description(os.path.join(unzipdir, "modelDescription.xml"), validate=False)
+        self.vr = {v.name: v.valueReference for v in self.md.modelVariables}
+        self.fmu = fmpy.instantiate_fmu(unzipdir, self.md, fmi_type="CoSimulation")
+        self.t = None
+        self.n_steps = 0
+        self._kpi = None
+
+    # -- gym API ---------------------------------------------------------
+    def reset(self, start_time=0.0, period_s=7 * 86400.0):
+        if self.fmu is not None:
+            try:
+                self.fmu.terminate()
+                self.fmu.freeInstance()
+            except Exception:
+                pass
+        fmpy = __import__("fmpy")
+        unzipdir = ensure_fmu(self.testcase)
+        self.fmu = fmpy.instantiate_fmu(unzipdir, self.md, fmi_type="CoSimulation")
+        self.fmu.setupExperiment(tolerance=0.0, startTime=float(start_time), stopTime=float(start_time + period_s))
+        self.fmu.enterInitializationMode()
+        self.fmu.exitInitializationMode()
+        self.t = float(start_time)
+        self.end = float(start_time + period_s)
+        self.n_steps = 0
+        self._kpi = {"energy_kwh": 0.0, "cost_eur": 0.0, "kh_under": 0.0, "kh_over": 0.0, "kwh": 0.0}
+        return self._obs(), {}
+
+    def step(self, action=None):
+        if self.t >= self.end:
+            return self._obs(), 0.0, True, False, {"kpi": dict(self._kpi)}
+        if action is not None:
+            for key, base in zip(self.spec["zones"], self.spec["inputs"]["setpoints"]):
+                sp = action["setpoints"][self.spec["zones"].index(key)]
+                self.fmu.setReal([self.vr[base + "_activate"]], [1.0])
+                self.fmu.setReal([self.vr[base + "_u"]], [float(sp) + 273.15])
+            if self.spec["inputs"]["supply"] and action.get("supply") is not None:
+                self.fmu.setReal([self.vr[self.spec["inputs"]["supply"] + "_activate"]], [1.0])
+                self.fmu.setReal([self.vr[self.spec["inputs"]["supply"] + "_u"]], [float(action["supply"]) + 273.15])
+        self.fmu.doStep(currentCommunicationPoint=self.t, communicationStepSize=self.step_s)
+        self.t += self.step_s
+        self.n_steps += 1
+        obs = self._obs()
+        reward = -self._step_cost(obs)
+        terminated = self.t >= self.end
+        return obs, reward, terminated, False, {"kpi": dict(self._kpi)}
+
+    def close(self):
+        if self.fmu is not None:
+            try:
+                self.fmu.terminate()
+                self.fmu.freeInstance()
+            except Exception:
+                pass
+            self.fmu = None
+
+    # -- internals -------------------------------------------------------
+    def _get(self, names):
+        if isinstance(names, str):
+            return self.fmu.getReal([self.vr[names]])[0]
+        return np.array(self.fmu.getReal([self.vr[n] for n in names]), float)
+
+    def _obs(self):
+        temps = self._get(self.spec["temp"]) - 273.15
+        p_hp = self._get(self.spec["p_hp"])
+        p_pump = self._get(self.spec["p_pump"]) if self.spec["p_pump"] else 0.0
+        return {"time": self.t, "temp": temps, "t_out": self._get(self.spec["t_out"]) - 273.15,
+                "solar": self._get(self.spec["solar"]), "p_hp": p_hp, "p_pump": p_pump,
+                "qrad": (self._get(self.spec["qrad"]) if self.spec["qrad"] else np.zeros(len(temps))),
+                "internal": (self._get(self.spec["internal"]).reshape(len(temps), -1).sum(axis=1)
+                             if self.spec["internal"] else np.zeros(len(temps))),
+                "t_set": self._get(self.spec["t_set"]) - 273.15,
+                "t_sup": self._get(self.spec["t_sup"]) - 273.15}
+
+    def price_at(self, t):
+        hour = (t / 3600.0) % 24.0
+        if self.peak_hours[0] <= hour < self.peak_hours[1]:
+            return self.price_peak
+        return self.price_day if 7.0 <= hour < 23.0 else self.price_night
+
+    def _step_cost(self, obs):
+        dt_h = self.step_s / 3600.0
+        p = obs["p_hp"] + obs["p_pump"]
+        kwh = p * dt_h / 1000.0
+        cost = kwh * self.price_at(self.t)
+        # comfort relative to the active setpoint schedule (BOPTEST KPI style): 1 K under the
+        # setpoint counts, more than 3 K above it counts
+        t_set = np.asarray(obs["t_set"], float)
+        under = np.maximum(t_set - 1.0 - obs["temp"], 0.0)
+        over = np.maximum(obs["temp"] - (t_set + 3.0), 0.0)
+        kh_under, kh_over = under.sum() * dt_h, over.sum() * dt_h
+        w_comfort = 0.05  # EUR per Kh, same scale as the price terms for the reward signal
+        self._kpi["energy_kwh"] += kwh
+        self._kpi["kwh"] += kwh
+        self._kpi["cost_eur"] += cost
+        self._kpi["kh_under"] += kh_under
+        self._kpi["kh_over"] += kh_over
+        return cost + w_comfort * (kh_under + kh_over)
+
+    def kpis(self):
+        return dict(self._kpi)
+
+
+def record_weather(testcase, start_time, period_s, step_s=900, cache_dir=None, lib_dir=None):
+    """Run a passive instance and record the boundary conditions (perfect-forecast stand-in)."""
+    env = BoptestEnv(testcase, step_s=step_s, cache_dir=cache_dir, lib_dir=lib_dir)
+    try:
+        env.reset(start_time=start_time, period_s=period_s)
+        rows = []
+        while True:
+            obs, _, terminated, _, _ = env.step(None)
+            rows.append({k: (v.tolist() if hasattr(v, "tolist") else v) for k, v in obs.items()})
+            if terminated:
+                break
+        return rows
+    finally:
+        env.close()

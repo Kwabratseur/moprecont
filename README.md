@@ -76,6 +76,32 @@ A release is a change of `__version__` in `src/moprecont/__init__.py` on `main`:
 workflow then tests, builds, tags `vX.Y.Z`, creates a GitHub release and publishes to PyPI.
 Pull requests labelled `automerge` merge themselves once they are out of draft and the tests pass.
 
+## Benchmarking against BOPTEST
+
+`bench/` contains a Docker-free BOPTEST harness: the test-case FMUs (committed in the
+[BOPTEST](https://github.com/ibpsa/project1-boptest) git tags) are driven through fmpy behind
+a gymnasium-style interface (`bench/boptest_env.py`: `reset()` / `step(action)` with the BOPTEST
+`ove*` setpoint/supply overrides as actions, KPI accumulation as reward). `bench/run_boptest.py`
+runs the standard comparison: identify the grey-box model on excited FMU data (`fit_building`),
+then evaluate the BOPTEST baseline controller vs moprecont in a receding-horizon loop over a cold
+week, with identical weather for both.
+
+```
+pip install -e ".[bench]"
+python -m bench.run_boptest --testcase twozone_apartment_hydronic --start-day 350 \
+    --ident-days 3 --eval-days 7 --step 3600 --out results.json
+```
+
+The JModelica-built FMUs link `libgfortran.so.4`; point `MOPRECONT_BOPTEST_LIBDIR` at a directory
+containing it. `tests/test_boptest.py` runs a short smoke episode when `MOPRECONT_BOPTEST=1` is set
+(skipped otherwise, so CI does not need the FMUs).
+
+First results (twozone_apartment_hydronic, cold week around day 355, schedule-based comfort KPIs):
+baseline 68.3 kWh / 14.23 EUR vs MPC 69.7 kWh / 13.97 EUR. The fit on real emulator data reaches
+only ~0.8-1.2 K RMSE and leaves `k_env` prior-dominated with `Hm` at its bound: the RC model injects
+emitter heat directly into the air node, which matches radiators but not the floor-slab delay of
+this test case. Closing that structural gap is the main takeaway from the benchmark so far.
+
 ## Citing
 
 `CITATION.cff` is included, so GitHub's "Cite this repository" button works. For a DOI:
