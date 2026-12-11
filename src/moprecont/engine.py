@@ -2132,8 +2132,15 @@ class EngineCore:
             # split units configured: rooms ticked hvac_split are cooled by their own airco
             # (climate entity per room), not by the hydronic circuit
             t_out = self._snum(cfg.get("t_out"))
+            s_upper = upper
+            precool_cheap = True
+            if pk > 0:
+                # heatwave pre-cooling only in the cheaper hours of the coming day
+                precool_cheap = split_mod.precool_now((inp or {}).get("price"))
+                if not precool_cheap:
+                    s_upper = [u + pk for u in upper]
             sdec = split_mod.split_decision(
-                scfg, Tz=list(temps[:len(zone_ids)]), upper=upper, zone_ids=zone_ids,
+                scfg, Tz=list(temps[:len(zone_ids)]), upper=s_upper, zone_ids=zone_ids,
                 running=act.get("split_running"), on_t=act.get("split_on_t", 0.0),
                 off_t=act.get("split_off_t", 0.0), swaps=act.get("split_swaps"),
                 sp_base=list(sps), now=now)
@@ -2145,8 +2152,9 @@ class EngineCore:
                                       for u in scfg["units"]],
                             "on": sdec["on"], "setpoints": sdec["setpoints"],
                             "power_w": round(split_mod.split_power(scfg, sdec["on"], t_out or 20.0), 1),
-                            "t_out": t_out,
-                            "notes": [txt for _, txt in sdec.get("notes") or []]}
+                            "t_out": t_out, "precool_k": pk if precool_cheap else 0.0,
+                            "notes": [txt for _, txt in sdec.get("notes") or []]
+                            + (["voorkoelen uitgesteld tot een goedkoper uur"] if pk > 0 and not precool_cheap else [])}
         if ccfg and not scfg:
             t_out = self._snum(cfg.get("t_out"))
             if t_out is not None:

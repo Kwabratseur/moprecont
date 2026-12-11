@@ -141,3 +141,11 @@ def test_on_off_timestamps_are_returned_for_persistence():
                               now=t0 + 62 * 60)
     assert d3["on"]["living"] is True and d3["swaps"]["n"] == 3
     assert d3["on_t"] == t0 + 62 * 60 and d3["off_t"] == t0 + 31 * 60
+
+
+def test_precool_only_in_the_cheaper_half_of_the_day():
+    from moprecont import split as sp
+    day = [0.20] * 8 + [0.40] * 8
+    assert sp.precool_now(day) is True            # now = cheap
+    assert sp.precool_now(day[8:] + day[:8]) is False
+    assert sp.precool_now(None) is True and sp.precool_now([0.3] * 3) is True

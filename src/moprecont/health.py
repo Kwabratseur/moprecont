@@ -336,6 +336,13 @@ def checks(cfg, lv, week=None, track=None):
     if caps.get("dhw") and e.get("status") in ("ontbreekt", "unavailable"):
         _chk(out, "dhw", "warn", "Tapwater-signaal unavailable; de engine gebruikt de boilertemperatuur",
              f"{e.get('entity')} ({e.get('status')})", "Controleer de binary_sensor in de integratie-opties.")
+    # which source heats what (#93): one plant today; the tank's top end is the electric element
+    if caps.get("dhw"):
+        bcfg = (cfg.get("extras") or {}).get("boiler") or {}
+        hp_max = bcfg.get("hp_max_c") or 55.0
+        _chk(out, "sources", "info", "Warmtebronnen: ruimte en tapwater via de warmtepomp",
+             f"tapwater tot {float(hp_max):.0f} °C met de warmtepomp, daarboven het elektrisch element (COP 1)",
+             "Een cv-ketel voor de ruimte naast elektrisch tapwater wordt ondersteund vanaf de plant-als-lijst (1.0).")
     return out
 
 

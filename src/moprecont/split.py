@@ -123,3 +123,13 @@ def split_decision(cfg, *, Tz, upper, zone_ids, running=None, on_t=0.0, off_t=0.
         setpoints[zid] = round(v, 1)
     return {"on": on, "running": on, "setpoints": setpoints, "swaps": swaps,
             "on_t": on_t, "off_t": off_t, "notes": notes}
+
+
+def precool_now(price, horizon=96):
+    """Pre-cool with split units only in the cheaper half of the coming day: an airco that pre-cools
+    at the evening peak pays the most for the same cooling. Unknown prices: pre-cool (old behaviour)."""
+    pr = np.asarray(price if price is not None else [], float)[:horizon]
+    pr = pr[np.isfinite(pr)]
+    if pr.size < 8:
+        return True
+    return bool(pr[0] <= np.median(pr))
