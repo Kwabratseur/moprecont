@@ -1349,6 +1349,7 @@ class EngineCore:
                 "val_closed_loop": sc.get("rmse_closed_loop"),
                 "mismatch": int(self._track.get("mismatch") or 0),
                 "refits": (self._track.get("refits") or [])[-5:],
+                "tau_hist": (self._track.get("tau_hist") or [])[-30:],
                 "restorable": bool(getattr(self, "_prev_model", None)),
                 "plant_info": info or None, "plant": plant}
     def _cycle_ring_values(self, out, summary, names, sps, sup_base, inp):
@@ -2376,6 +2377,18 @@ class EngineCore:
                 del ph[:-60]
             except Exception:
                 pass
+            # rolling cooldown-tau history: the mass anchor's observable, visible in mpc.json
+            te = (pinfo or {}).get("tau_est")
+            if te:
+                try:
+                    th = tr.setdefault("tau_hist", [])
+                    th.append({"t": int(t0), "tau_h": te["tau_h"], "n": te["n"],
+                               "cm_target": (pinfo or {}).get("cm_target")})
+                    del th[:-60]
+                    self.last_fit["tau_est"] = te
+                    self.last_fit["cm_target"] = (pinfo or {}).get("cm_target")
+                except Exception:
+                    pass
         else:
             tr["mismatch"] = int(tr.get("mismatch") or 0) + 1
             self._plant = fitpipe_mod.kept_on_reject(self._plant, res["plant"], res["th"], mc.NC,
