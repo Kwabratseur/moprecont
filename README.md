@@ -101,12 +101,12 @@ schedule-based comfort KPIs; baseline = the test case's own rule-based controlle
 
 ![BOPTEST benchmark results card](docs/boptest_benchmark.png)
 
-The floor-slab cases gain most from the per-room emitter split (heat pump −35.4 %, two-zone
-apartment −6.4 % cost); the radiator/boiler and prior-model cases still trail the baseline, and the
-air-heated `bestest_air` case (+25.7 %) runs setpoint-only with a mass-prior-dominated fit — the
-single mass node cannot capture the fast air-system response. For reference, published BOPTEST
-studies report MPC cost savings of ~27 % (Blum et al. 2021) to ~33 % (Zanetti et al. 2023) against
-the same baselines, so the heat-pump case is in the published range. `singlezone_commercial_hydronic`
+On v0.15.0 (validate-then-accept fit gate, closed-loop candidate selection): heat pump −41.2 %,
+multizone −26.5 %, air-heated `bestest_air` −30.3 %, two-zone apartment −0.3 % cost; the gas-boiler
+`bestest_hydronic` still trails on cost (+14.5 %) but uses −5.0 % less energy — the remaining gap is
+peak-timing with a light fitted mass. For reference, published BOPTEST studies report MPC cost
+savings of ~27 % (Blum et al. 2021) to ~33 % (Zanetti et al. 2023) against the same baselines, so
+the heat-pump case is beyond the published range. `singlezone_commercial_hydronic`
 is excluded: its v0.6.0 FMU fails `fmi2DoStep` in passive scans (FMU defect, see
 `bench/boptest_env.py`).
 
