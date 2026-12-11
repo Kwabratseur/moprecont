@@ -263,6 +263,9 @@ def run_mpc(env, weather, schedule, p, plant, start, days, step_s, weather_start
             th = (np.full(n_h, env.thermal_price) if env.thermal_price is not None
                   else price * env.thermal_factor)
             ctx.update(heat_carrier="gas", price_gas=th, gas_eta=1.0, q_loss_w=0.0)
+            if env.spec.get("_tau_meas_h"):
+                # the measured cooldown is the honest storage time; a heavier fit must not inflate it
+                ctx["tau_mass_h"] = min(mc.mass_tau_h(p), env.spec["_tau_meas_h"])
         opt = mc.optimise(mc.build_system(p), p, plant, x0, np.zeros(mc.NZ), inp,
                           sp_base, sup_base, ctx, sup_limits=(25.0, 50.0), init=init)
         init = opt["decisions"]
@@ -339,6 +342,7 @@ def main():
         tau_est = mc.estimate_tau(d["Tz"], d["T_o"], d.get("Qsrc"))
         cm_target = tau_est["tau_s"] * mc.model_h(p0) if tau_est else None
         if tau_est:
+            spec["_tau_meas_h"] = float(tau_est["tau_h"])
             print(f"  cooldown tau: {tau_est['tau_h']:.1f} h over {tau_est['n']} steps "
                   f"-> cm_target {cm_target / 1e6:.1f}e6 J/K")
         p_fit, plant, gate_info = fit_with_gate(d, p0, plant, tau_s=(tau_est or {}).get("tau_s"), iters=20)
