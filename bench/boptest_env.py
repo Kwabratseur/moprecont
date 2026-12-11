@@ -98,6 +98,7 @@ TESTCASES = {
         "p_hp": None,
         "p_pump": "boi_reaPpum_y",
         "q_energy": "boi_reaGasBoi_y",     # boiler gas use, already thermal W
+        "thermal_plan": True,              # MPC plans on the gas price per delivered kWh
         "t_sup": "reaTSup_y",
         "t_out": "weatherStation_reaWeaTDryBul_y",
         "solar": "weatherStation_reaWeaHGloHor_y",
@@ -117,6 +118,7 @@ TESTCASES = {
         "p_hp": None,
         "p_pump": "fcu_reaPFan_y",
         "q_energy": "fcu_reaPHea_y",       # thermal W delivered by the coil
+        "thermal_plan": True,
         "t_sup": "fcu_oveTSup_y",
         "t_out": "zon_weaSta_reaWeaTDryBul_y",
         "solar": "zon_weaSta_reaWeaHGloHor_y",
