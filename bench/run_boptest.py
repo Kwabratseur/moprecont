@@ -44,7 +44,7 @@ GATE_MAX_DELTA_COST_PCT = {
     "twozone_apartment_hydronic": 0.0,
     "multizone_residential_hydronic": 0.0,
     "bestest_air": 0.0,
-    "bestest_hydronic": 32.0,
+    "bestest_hydronic": 20.0,
 }
 
 
