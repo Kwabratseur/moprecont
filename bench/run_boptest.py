@@ -351,6 +351,10 @@ def main():
               f"k_env={float(p_fit['k_env'][0]):.2f} (prior {float(p0['k_env'][0]):.2f}) "
               f"Cm={float(np.sum(p_fit['Cm'])) / 1e6:.1f}e6")
 
+    try:
+        print(f"  mass tau {mc.mass_tau_h(p_fit):.1f} h, term retention {mc.term_retention(mc.mass_tau_h(p_fit)):.2f}")
+    except Exception as e:  # noqa: BLE001
+        print("  mass tau: n/a", e)
     print("baseline schedule scan ...")
     env = BoptestEnv(args.testcase, step_s=900)
     env.reset(start_time=start_eval, period_s=args.eval_days * DAY)

@@ -1686,7 +1686,8 @@ def optimise(sys, p, plant, x0, d0, inp, sp_base, sup_base, ctx, *,
     # needed. With a short mass time constant most of it leaks away first, so the terminal value is
     # scaled by the share that survives TERM_HOLD_H hours (a heavy building keeps nearly all of it;
     # a light one valued at the full gas price otherwise preheats)
-    eur_per_j *= term_retention(tau_mass_h)
+    if ctx.get("heat_carrier") == "gas" and ctx.get("price_gas") is not None:
+        eur_per_j *= term_retention(tau_mass_h)
     light = min(1.0, max(0.0, 1.0 - float(tau_mass_h) / TAU_HEAVY_H))
 
     def moves(d):
