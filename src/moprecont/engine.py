@@ -83,6 +83,12 @@ def migrate_act(act, house=None):
     return True
 
 
+def _ant_entities():
+    from .const import ENT_ANT_COLD, ENT_ANT_HEAT, ENT_PRECOOL, ENT_PREHEAT
+    return {"preheat": ENT_PREHEAT, "precool": ENT_PRECOOL,
+            "anticipate_cold_snap": ENT_ANT_COLD, "anticipate_heatwave": ENT_ANT_HEAT}
+
+
 def _numv(v):
     if v is None:
         return None
@@ -1185,11 +1191,34 @@ class EngineCore:
         the end of the horizon higher (1 + snap_boost x strength, max 3), so it pre-heats in cheap
         hours before the cold arrives. Otherwise: PLAN_H and 1.0.
         """
-        ev = ((getattr(self, "_act", None) or {}).get("outlook") or {})
+        ev = dict((getattr(self, "_act", None) or {}).get("outlook") or {})
+        sw = self._anticipation()
+        if not sw["anticipate_cold_snap"]:
+            ev.pop("cold_snap", None)
+        if not sw["anticipate_heatwave"]:
+            ev.pop("heatwave", None)
         ocfg = {**outlook_mod.OUTLOOK_DEFAULTS, **{k: v for k, v in (cfg or {}).items() if v is not None}}
         h, scale, precool = outlook_mod.plan_effect(ev, ocfg, PLAN_H)
-        self._precool_k = precool
+        if not sw["preheat"]:
+            scale = min(scale, 1.0)        # no extra value for heat stored ahead
+        self._precool_k = precool if sw["precool"] else 0.0
         return h, scale
+    def _anticipation(self):
+        """Goals-page switches; a missing/unknown entity counts as on (the old behaviour)."""
+        from .const import ENT_ANT_COLD, ENT_ANT_HEAT, ENT_PRECOOL, ENT_PREHEAT
+        ents = {"preheat": ENT_PREHEAT, "precool": ENT_PRECOOL,
+                "anticipate_cold_snap": ENT_ANT_COLD, "anticipate_heatwave": ENT_ANT_HEAT}
+        try:
+            return {k: self._state(e) != "off" for k, e in ents.items()}
+        except Exception:       # noqa: BLE001 - no HA (bench/tests)
+            return {k: True for k in ents}
+    def _pv_policy(self, cfg):
+        from .const import ENT_PV_POLICY
+        try:
+            v = self._state(ENT_PV_POLICY)
+        except Exception:       # noqa: BLE001
+            v = None
+        return v if v in ("auto", "self_consume", "export_first") else (cfg or {}).get("pv_policy") or "auto"
     def _shift_decisions(self, now=None):
         """Warm start: the previous plan's 2 h block decisions; on a 2 h boundary they move one block
         (AppDaemon shift_decisions). Dropped when older than an hour (a restart, a long gap)."""
@@ -1469,6 +1498,9 @@ class EngineCore:
                         "alpha": _numv(self._state(ENT_W_PRICE)),
                         "w_iaq": _numv(self._state(ENT_W_AIR))},
             "trm": trm, "atg": atg, "co2_target": co2_target, "co2_max": 1400,
+            "anticipation": self._anticipation(),
+            "anticipation_entities": _ant_entities(),
+            "pv_policy": self._pv_policy(cfg), "pv_policy_entity": "select.mpc_heating_pv_policy",
             "fan": {"toggle": fcfg.get("toggle"), "active": bool(fcfg.get("entity")),
                     "guard": fcfg.get("co2_guard_ppm"), "curve": None},
             "blind": {"zone": (ex.get("blinds") or {}).get("zone") or "huis", "guard": None,
@@ -1812,7 +1844,7 @@ class EngineCore:
                "dhw_P": dhw_P, "ev": ev, "sysd": (self._est.Ad, self._est.Bd), "p": self._p, "plant": self._sun_plant(cfg),
                "x0": np.asarray(self._est.T, float), "d0": np.asarray(self._est.d, float), "Pdd": Pd, "sd_b": sd_b,
                "zones": [{"id": z["id"], "name": z["name"]} for z in self.house.get("zones", [])],
-               "cfg": ocfg, "cal": (st.get("outlook_cal") or {}).get("factor") or {},
+               "cfg": {**ocfg, "pv_policy": self._pv_policy(cfg)}, "cal": (st.get("outlook_cal") or {}).get("factor") or {},
                "battery_soc": _numv(self._snum(cfg.get("battery_soc")))}
         t_start = time.time()
         ens = ens_mod.run(mc, ctx, members=int(float(cfg.get("outlook_members") or 40)))
