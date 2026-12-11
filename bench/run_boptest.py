@@ -257,8 +257,8 @@ def run_mpc(env, weather, schedule, p, plant, start, days, step_s, weather_start
         # thermally priced cases: plan on the price per delivered kWh (the env prices q_energy at
         # price x thermal_factor), not on a heat-pump COP (#27: heat source per end-use). Measured on the
         # CI gate window: multizone_residential_hydronic -22.4 -> -33.0 %, bestest_air -20.0 -> -26.6 %;
-        # bestest_hydronic -14.1 -> +3.4 % (light fitted mass: the terminal value at the gas price
-        # makes it preheat), so that case keeps the COP valuation until that is solved
+        # bestest_hydronic -14.1 -> +3.4 % at first (light fitted mass: the terminal value at the gas
+        # price made it preheat); #55 scales the terminal value by the mass retention (term_retention)
         if env.spec.get("thermal_plan"):
             th = (np.full(n_h, env.thermal_price) if env.thermal_price is not None
                   else price * env.thermal_factor)

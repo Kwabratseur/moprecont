@@ -468,6 +468,36 @@ class EngineCore:
             act["shower_events"][-1][1] = round(act["shower_events"][-1][1] + float(sh_w) * dt_s / 3.6e6, 2)
         cur["on"] = on
 
+    def _with_storage(self, cfg, inp, n, grid=None):
+        """(plant, inp) for this cycle with the water storage of cfg['storage'] (#54): the plant gets
+        its heat capacity, loss and the measured temperature now; inp the solar-collector heat and,
+        for a combi tank, the tap water drawn from it. Unchanged without storage."""
+        from . import storage as storage_mod
+        st = storage_mod.storage_cfg(cfg)
+        if st is None or self._plant is None:
+            return self._plant, inp
+        t_now = _num(self._st(st.get("sensor"))) if st.get("sensor") else None
+        t_sup = _num(self._st(cfg.get("hp_outlet"))) if cfg.get("hp_outlet") else None
+        plant = {**self._plant, **storage_mod.plant_params(cfg, t_now, t_sup)}
+        inp = dict(inp or {})
+        qcol = storage_mod.collector_heat(cfg, getattr(self, "_pv_raw", None), cfg.get("pv_peak_w"))
+        if qcol is not None:
+            import numpy as _np
+            inp["Qcol"] = _np.resize(qcol, n)
+        if st.get("kind") == "combi":
+            # tap water comes out of the same tank: its thermal draw (the week profile of the DHW
+            # heating power x a typical COP) leaves the storage, and the source no longer switches
+            # between taps and heating
+            week = getattr(self, "_week", None)
+            if week and "dhw_P" in week and grid is not None:
+                import numpy as _np
+                grid = _np.asarray(grid, float)
+                if len(grid) >= n:
+                    dhw = week_mod.week_profile(week, "dhw_P", grid[:n], 0.0)
+                    inp["Qdraw"] = _np.asarray(dhw, float) * 2.5
+            inp.pop("hp_avail", None)
+        return plant, inp
+
     def _plant_now(self):
         """Excess temperature (K) of tank + buffer over 20 °C now, for the plant room's standing loss;
         None without a plant room."""
@@ -965,17 +995,19 @@ class EngineCore:
                 ctx["term_scale"] = term_scale
             init = self._shift_decisions() if getattr(self, "_plan_h", PLAN_H) == plan_h else None
             self._plan_h = plan_h
+            plant_run, inp = self._with_storage(cfg, inp, n, grid)
             out = plan_mod.run_shadow_plan(self.house, self.floor_envelope, self.calibration,
                                            temps, sps, t_out, t_out + 5.0, price=price,
                                            horizon_h=plan_h, est=self._est, p=self._p,
-                                           plant=self._plant, inp=inp, grid=grid, sup_base=sup_base,
+                                           plant=plant_run, inp=inp, grid=grid, sup_base=sup_base,
                                            d_slow=self._persistent_disturbance(names),
                                            init=init,
                                            supply_control=bool(cfg.get("supply_setpoint")),
                                            ctx=ctx, weights=(cr or {}).get("w"),
                                            q_known=self._kalman_inputs(temps, t_out, inp))
             self._criteria = cr
-            self._est, self._p, self._plant = out["est"], out["p"], out["plant"]
+            self._est, self._p = out["est"], out["p"]
+            self._plant = {k: v for k, v in (out["plant"] or {}).items() if not str(k).startswith("storage_")}
             dec = (out.get("plan") or {}).get("decisions")
             self._prev_dec = (dec, time.time()) if dec else None
             self._apply_learning(out, inp, grid, price, cfg)
