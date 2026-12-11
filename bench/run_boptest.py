@@ -99,10 +99,10 @@ def run_identification(env, weather, start_ident, days, step_s, n_zones, base, l
             sp, sup = [12.0] * n_zones, 5.0
         else:
             sp, sup = excitation_setpoint(k, 900.0, n_zones, base)
-        if lumped:
-            sp = [sp[0]] * len(env.spec["zones"])
-        rec["sp"].append(list(sp))
+        sp_full = [sp[0]] * len(env.spec["zones"]) if lumped else sp
+        rec["sp"].append([sp[0]])               # the lumped model has one zone
         rec["sup_sp"].append(float(sup))
+        sp = sp_full
         obs, _, terminated, _, _ = env.step({"setpoints": sp, "supply": sup})
         w = weather[k]
         rec["T_o"].append(w["t_out"])
