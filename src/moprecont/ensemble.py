@@ -212,7 +212,13 @@ def measured_heating_kwh(week, date_iso):
     g = week["grid"]
     sel = (g >= a) & (g < b)
     P = week["P"][sel]
-    dhw = week["dhw"][sel] if "dhw" in week else np.zeros(sel.sum())
+    # tap-water share per step: the detected fraction (tank rise / outlet above the supply setpoint),
+    # the heat pump's own flag only as fallback: it is often off while the boiler is being loaded,
+    # which counted the boiler's electricity as space heating
+    if "dhw_frac" in week:
+        dhw = week["dhw_frac"][sel]
+    else:
+        dhw = week["dhw"][sel] if "dhw" in week else np.zeros(sel.sum())
     ok = np.isfinite(P)
     if ok.sum() < 72:                     # 18 of 24 h known: scaled up to the full day below
         return None

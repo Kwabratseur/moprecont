@@ -101,6 +101,27 @@ def week_spec(cfg, house):
     return [(k, e, m) for k, e, m in spec if e]
 
 
+TEMP_KEYS = ("T_o", "T_att", "outlet", "tank", "tank_sp", "sup_sp", "buffer")
+TEMP_RANGE = (-50.0, 110.0)      # °C: anything outside is a sensor glitch, not weather or water
+POWER_MAX = 1e5                  # W
+
+
+def _plausible_rows(key, rows, mapper):
+    """Drop recorder rows whose value cannot be real (a Tuya outlet read -1.8e8 °C once). Dropping the
+    row, not NaN-ing it, keeps the previous good value held instead of carrying the glitch."""
+    def ok(r):
+        try:
+            v = mapper(r) if mapper else float(r[1])
+        except (TypeError, ValueError):
+            return True                       # non-numeric states are handled by the mapper itself
+        if v is None or v != v:
+            return True
+        if key in TEMP_KEYS or key.endswith("|T") or key.endswith("|box"):
+            return TEMP_RANGE[0] <= v <= TEMP_RANGE[1]
+        return abs(v) <= POWER_MAX * 10       # generic: only absurd magnitudes
+    return [r for r in rows if ok(r)]
+
+
 def build_week(rows_by_entity, cfg, house, end, days=8):
     """Recorder rows -> {"grid", key: array, ...}. Missing series are absent (not NaN-filled)."""
     grid = hist.fit_grid(end, days)
@@ -112,6 +133,7 @@ def build_week(rows_by_entity, cfg, house, end, days=8):
         # climate entities and power meters only report on change: an idle heat pump can sit at the
         # same standby watts for hours, and a 2 h hold turned whole nights into gaps
         slow = "|" in key or key.startswith("master") or key in ("P", "Qhp")
+        rows = _plausible_rows(key, rows, mapper)
         arr = hist.series_from_rows(rows, grid, mapper=mapper, max_age=SLOW_MAX_AGE if slow else MAX_AGE)
         if np.isfinite(arr).any():
             out[key] = arr
