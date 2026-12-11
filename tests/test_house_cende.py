@@ -540,3 +540,14 @@ def test_week_drops_glitch_rows_and_calibration_uses_detected_tap_water():
     assert abs(E.measured_heating_kwh(week, "2026-12-09") - 19.0) < 0.01
     del week["dhw_frac"]
     assert abs(E.measured_heating_kwh(week, "2026-12-09") - 24.0) < 0.01
+
+
+def test_energy_balance_check_flags_a_model_that_needs_too_little_heat():
+    from moprecont import health as H
+    tr = {"outlook_state": {"outlook_cal": {"history": [
+        {"date": "2026-12-08", "measured": 18.0, "fc": {"1": 9.0}},
+        {"date": "2026-12-09", "measured": 17.0, "fc": {"1": 8.0, "2": 6.0}},
+        {"date": "2026-12-10", "measured": 15.0, "fc": {"1": 10.0}}]}}}
+    pct, n, meas = H.energy_balance(tr)
+    assert n == 3 and pct < -40
+    assert H.energy_balance({"outlook_state": {"outlook_cal": {"history": tr["outlook_state"]["outlook_cal"]["history"][:2]}}}) is None
