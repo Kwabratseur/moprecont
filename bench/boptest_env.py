@@ -16,9 +16,13 @@ Requires the optional extra: pip install "moprecont[bench]" (fmpy). The JModelic
 link against libgfortran.so.4: point MOPRECONT_BOPTEST_LIBDIR (or lib_dir=) at a directory
 containing it; it is preloaded with RTLD_GLOBAL before the FMU library is loaded.
 
-Known exclusion: singlezone_commercial_hydronic is NOT in TESTCASES — its v0.6.0 FMU fails
-fmi2DoStep with status 3 in plain passive scans (no controller overrides, mild and cold
-weather alike, any step size), so it cannot be benchmarked as-is.
+Known exclusions: singlezone_commercial_hydronic and multizone_office_simple_air are NOT in
+TESTCASES — their JModelica FMUs fail fmi2DoStep with status 3 in plain passive scans (any tag
+v0.6.0–v0.9.0, any step size, any start day). The v0.9.0 office cases multizone_office_simple_
+hydronic / multizone_office_complex_air are EnergyPlus-spawn hybrids: they need the `spawn`
+executable on PATH, which is not available here. The classic testcase1/2/3 BESTEST FMUs expose
+neither weather outputs nor setpoint overrides (actuator-only control), so the identification
+harness (weather scan + setpoint excitation) cannot drive them.
 """
 import ctypes
 import os
