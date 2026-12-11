@@ -79,7 +79,6 @@ TESTCASES = {
         "p_hp": None,
         "p_pump": "reaPPum_y",
         "q_energy": "reaQHea_y",          # gas-boiler case: thermal kWh count as energy
-        "thermal_plan": True,              # #55: terminal value scaled by the mass retention
         "t_sup": "oveTSetSup_y",
         "t_out": "weaSta_reaWeaTDryBul_y",
         "solar": "weaSta_reaWeaHGloHor_y",

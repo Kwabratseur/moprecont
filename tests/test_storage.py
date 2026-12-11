@@ -22,10 +22,6 @@ def test_plant_params_and_collector():
     assert "200 l system water" in storage.describe({"storage": {"volume_l": 200}})
 
 
-def test_retention_heavy_vs_light():
-    assert mc.term_retention(100) > 0.85 and mc.term_retention(5) < 0.1
-
-
 def test_storage_shifts_production():
     """With stored water, raising the supply now costs energy now and the emitters keep heating after
     the source stops; without storage the water follows the curve at once."""

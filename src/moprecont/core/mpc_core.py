@@ -1345,13 +1345,6 @@ DEFAULT_WEIGHTS = dict(PROFILES["Balans"], w_move=0.01, w_move_fan=0.01, w_move_
 # preheat penalty is zero, towards zero it grows to full strength (light direct-air rooms must not
 # be preheated: the heat does not store)
 TAU_HEAVY_H = 100.0
-TERM_HOLD_H = 12.0          # hours stored heat must last to be worth its delivery price (#55)
-
-
-def term_retention(tau_h):
-    """Share of heat stored at the horizon end that is still in the building TERM_HOLD_H later."""
-    tau_h = max(float(tau_h or 0.0), 0.1)
-    return float(math.exp(-TERM_HOLD_H / tau_h))
 AIR_TARGETS = {"Ruim": (800, 1000), "Normaal": (1000, 1200), "Zuinig": (1200, 1400)}     # target, maximum ppm
 ATG_CLASSES = {"I": (2.0, 3.0), "II": (3.0, 4.0), "III": (4.0, 5.0)}                    # +upper, -lower (EN 16798-1)
 
@@ -1682,12 +1675,6 @@ def optimise(sys, p, plant, x0, d0, inp, sp_base, sup_base, ctx, *,
     tau_mass_h = ctx.get("tau_mass_h")
     if tau_mass_h is None:
         tau_mass_h = mass_tau_h(p)
-    # #55: heat left in the building at the horizon end is only worth what is still there when it is
-    # needed. With a short mass time constant most of it leaks away first, so the terminal value is
-    # scaled by the share that survives TERM_HOLD_H hours (a heavy building keeps nearly all of it;
-    # a light one valued at the full gas price otherwise preheats)
-    if ctx.get("heat_carrier") == "gas" and ctx.get("price_gas") is not None:
-        eur_per_j *= term_retention(tau_mass_h)
     light = min(1.0, max(0.0, 1.0 - float(tau_mass_h) / TAU_HEAVY_H))
 
     def moves(d):
