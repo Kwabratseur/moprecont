@@ -521,3 +521,22 @@ def test_model_block_exposes_tau_history():
     blk = eng._model_block()
     assert blk["tau_hist"] == eng._track["tau_hist"]
     assert blk["tau_hist"][-1]["tau_h"] == 58.2
+
+
+def test_week_drops_glitch_rows_and_calibration_uses_detected_tap_water():
+    """A one-off -1.8e8 °C outlet row is dropped (the previous value is held), and the band calibration
+    takes the tap-water share from the detected fraction, not from the heat pump's unreliable flag."""
+    from datetime import datetime
+    from moprecont import week as W, ensemble as E
+    rows = [(0.0, "30"), (900.0, "-178935000"), (1800.0, "31")]
+    kept = W._plausible_rows("outlet", rows, lambda r: float(r[1]))
+    assert [r[1] for r in kept] == ["30", "31"]
+    assert len(W._plausible_rows("P", [(0.0, "2500")], lambda r: float(r[1]))) == 1
+    d = datetime(2026, 12, 9)
+    g = np.arange(d.timestamp(), d.timestamp() + 86400, 900.0)
+    P = np.full(len(g), 1000.0)                      # 24 kWh electric that day
+    frac = np.zeros(len(g)); frac[:20] = 1.0         # 5 h loading the boiler, flag never on
+    week = {"grid": g, "P": P, "dhw": np.zeros(len(g)), "dhw_frac": frac}
+    assert abs(E.measured_heating_kwh(week, "2026-12-09") - 19.0) < 0.01
+    del week["dhw_frac"]
+    assert abs(E.measured_heating_kwh(week, "2026-12-09") - 24.0) < 0.01
