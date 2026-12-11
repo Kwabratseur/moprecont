@@ -96,19 +96,21 @@ The JModelica-built FMUs link `libgfortran.so.4`; point `MOPRECONT_BOPTEST_LIBDI
 containing it. `tests/test_boptest.py` runs a short smoke episode when `MOPRECONT_BOPTEST=1` is set
 (skipped otherwise, so CI does not need the FMUs).
 
-First results (cold week around day 355, 1 h control step, synthetic day/night/peak prices,
-schedule-based comfort KPIs; baseline = the test case's own rule-based controller):
+First results (1 h control step, synthetic day/night/peak prices, schedule-based comfort KPIs;
+baseline = the test case's own rule-based controller; every case on two weather windows — cold week
+around day 350 and cold snap around day 340, 7-day eval after 3-day identification):
 
 ![BOPTEST benchmark results card](docs/boptest_benchmark.png)
 
-The floor-slab cases gain most from the per-room emitter split (heat pump −35.4 %, two-zone
-apartment −6.4 % cost); the radiator/boiler and prior-model cases still trail the baseline, and the
-air-heated `bestest_air` case (+25.7 %) runs setpoint-only with a mass-prior-dominated fit — the
-single mass node cannot capture the fast air-system response. For reference, published BOPTEST
-studies report MPC cost savings of ~27 % (Blum et al. 2021) to ~33 % (Zanetti et al. 2023) against
-the same baselines, so the heat-pump case is in the published range. `singlezone_commercial_hydronic`
-is excluded: its v0.6.0 FMU fails `fmi2DoStep` in passive scans (FMU defect, see
-`bench/boptest_env.py`).
+On v0.15.0 (validate-then-accept fit gate, closed-loop candidate selection), cost vs baseline:
+heat pump −41.2 % / −51.7 %, multizone −26.5 % / −26.9 %, `bestest_air` −52.1 % / −30.3 %,
+two-zone apartment −0.3 % / −5.8 % on the cold week / cold snap. The gas-boiler `bestest_hydronic`
+still trails on cost (+14.5 % / +48.8 %; −5.0 % energy on the cold week, +21.9 % on the snap) —
+the remaining gap is peak timing with a light fitted mass. For reference, published BOPTEST studies
+report MPC cost savings of ~27 % (Blum et al. 2021) to ~33 % (Zanetti et al. 2023) against the same
+baselines, so the heat-pump cases are beyond the published range. `singlezone_commercial_hydronic`,
+the office cases and classic `testcase1/2/3` are excluded (FMU defects / no setpoint or weather I/O,
+see `bench/boptest_env.py`).
 
 ## Citing
 
