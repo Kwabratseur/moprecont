@@ -571,9 +571,26 @@ def simulate(sys, p, plant, x0, d0, inp, sp, sup, tau_d=6 * 3600.0):
     Bp = Bq[:, NC:]
     zp = np.zeros(NZ - NC)
     Qp = np.zeros((N, NZ - NC))
+    # water storage (#54): buffer / system water / combi tank as a state. The heat source charges it
+    # towards the curve's water temperature (the supply decision), the emitters draw from it, so a
+    # higher supply in cheap hours stores heat that the emitters use later. Without storage_c the
+    # water follows the curve at once (the algebraic model).
+    Cs = float(plant.get("storage_c") or 0.0)
+    if Cs > 0:
+        Tw_tgt = Tw.copy()
+        tw = float(plant.get("storage_T0", Tw_tgt[0]))
+        Tw = np.empty(N)
+        q_src = np.zeros(N)
+        ua_s = float(plant.get("storage_ua", 0.0))
+        t_amb = float(plant.get("storage_amb", 20.0))
+        qcol = np.zeros(N) if inp.get("Qcol") is None else np.asarray(inp["Qcol"], float)[:N]
+        qdraw = np.zeros(N) if inp.get("Qdraw") is None else np.asarray(inp["Qdraw"], float)[:N]
+        t_max = float(plant.get("storage_t_max", 90.0))
     for k in range(N):
         xz = x[:NZ]
         free = Ad @ x + ext[k] + Bq @ (hv[k] * (T_o[k] - xz))
+        if Cs > 0:
+            Tw[k] = tw
         qmax = UA * np.maximum(Tw[k] - xz[:NC], 0.0)
         qz = np.clip(Minv @ (target[k] - free[:NC]), 0.0, qmax)
         tot = qz.sum()
@@ -584,7 +601,13 @@ def simulate(sys, p, plant, x0, d0, inp, sp, sup, tau_d=6 * 3600.0):
             tot = qz.sum()
         qp = upa * np.maximum(Tw[k] - xz[NC:], 0.0) if (has_p and tot > 1.0) else zp
         cap_k = qcap * avail[k]
-        if tot + qp.sum() > cap_k:
+        if Cs > 0:
+            # the emitters draw from the stored water; the source refills it up to the target
+            out_k = qz.sum() + qp.sum() + qdraw[k] + ua_s * (tw - t_amb)
+            need = Cs * (Tw_tgt[k] - tw) / DT + out_k - qcol[k]
+            q_src[k] = min(max(need, 0.0), cap_k)
+            tw = min(tw + (q_src[k] + qcol[k] - out_k) * DT / Cs, t_max)
+        elif tot + qp.sum() > cap_k:
             f = cap_k / (tot + qp.sum()) if tot + qp.sum() > 0 else 0.0
             qz, qp = qz * f, qp * f
         x = free + Bc @ qz + (Bp @ qp if has_p else 0.0)
@@ -592,6 +615,11 @@ def simulate(sys, p, plant, x0, d0, inp, sp, sup, tau_d=6 * 3600.0):
         Q[k] = qz
         Qp[k] = qp
     tot = Q.sum(axis=1) + Qp.sum(axis=1)
+    if Cs > 0:
+        q_hp = q_src + np.where(q_src > 1, plant["q_loss"], 0.0)
+        # the source works at the charge temperature (the higher of the target and the water)
+        P = q_hp / cop(plant, np.maximum(Tw_tgt, Tw), T_o) + plant["standby"]
+        return {"T": T, "Q": Q, "Qp": Qp, "P": P, "Tw": Tw, "Tw_end": tw, "Qsrc": q_src}
     q_hp = tot + np.where(tot > 1, plant["q_loss"], 0.0)
     P = q_hp / cop(plant, Tw, T_o) + plant["standby"]
     return {"T": T, "Q": Q, "Qp": Qp, "P": P, "Tw": Tw}
@@ -1665,6 +1693,9 @@ def optimise(sys, p, plant, x0, d0, inp, sp_base, sup_base, ctx, *,
         """Total cost of a plan: criteria terms, terminal value, move and preheat penalties."""
         t = plan_terms(res, ctx, w)
         term = -eur_per_j * float(Cap @ (res["T"][-1] - base_res["T"][-1]))
+        if res.get("Tw_end") is not None and base_res.get("Tw_end") is not None:
+            # heat left in the stored water counts like heat left in the building
+            term -= eur_per_j * float(plant.get("storage_c", 0.0)) * (res["Tw_end"] - base_res["Tw_end"])
         pre = w.get("w_preheat", 0.0) * light * (float(np.maximum(d["shift"], 0.0).sum())
                                                  + float(np.maximum(d["zoff"], 0.0).sum()))
         return t["totaal"] + term + moves(d) + pre, t, term

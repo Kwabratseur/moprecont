@@ -257,8 +257,8 @@ def run_mpc(env, weather, schedule, p, plant, start, days, step_s, weather_start
         # thermally priced cases: plan on the price per delivered kWh (the env prices q_energy at
         # price x thermal_factor), not on a heat-pump COP (#27: heat source per end-use). Measured on the
         # CI gate window: multizone_residential_hydronic -22.4 -> -33.0 %, bestest_air -20.0 -> -26.6 %;
-        # bestest_hydronic -14.1 -> +3.4 % (light fitted mass: the terminal value at the gas price
-        # makes it preheat), so that case keeps the COP valuation until that is solved
+        # bestest_hydronic -14.1 -> +3.4 % (see #55: a terminal-value retention by the mass time
+        # constant did not fix it and cost multizone its gain), so that case keeps the COP valuation
         if env.spec.get("thermal_plan"):
             th = (np.full(n_h, env.thermal_price) if env.thermal_price is not None
                   else price * env.thermal_factor)
@@ -351,6 +351,10 @@ def main():
               f"k_env={float(p_fit['k_env'][0]):.2f} (prior {float(p0['k_env'][0]):.2f}) "
               f"Cm={float(np.sum(p_fit['Cm'])) / 1e6:.1f}e6")
 
+    try:
+        print(f"  mass tau (fitted) {mc.mass_tau_h(p_fit):.1f} h")
+    except Exception as e:  # noqa: BLE001
+        print("  mass tau: n/a", e)
     print("baseline schedule scan ...")
     env = BoptestEnv(args.testcase, step_s=900)
     env.reset(start_time=start_eval, period_s=args.eval_days * DAY)
