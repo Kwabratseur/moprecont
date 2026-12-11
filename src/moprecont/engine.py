@@ -1098,12 +1098,12 @@ class EngineCore:
                                      export=float(cfg.get("export_price", 0.05)))
             if inp.get("price_gas") is not None:
                 ctx["price_gas"] = np.asarray(inp["price_gas"], float)[:n]
-            boiler = (cfg.get("extras") or {}).get("boiler") or cfg.get("boiler") or {}
-            hc = str(cfg.get("heat_carrier") or ("gas" if boiler.get("entity") else "electric")).lower()
-            ctx["heat_carrier"] = "gas" if hc == "gas" else "electric"
-            if ctx["heat_carrier"] == "gas":
-                ctx["gas_eta"] = float(cfg.get("gas_eta", 0.95))
-                ctx["q_loss_w"] = float((self._plant or {}).get("q_loss", 250.0))
+            # heat source per end-use (#27): gas, district heat or a resistive element price the
+            # delivered heat over their efficiency; a heat pump keeps the COP path
+            from . import sources as src_mod
+            ctx.update(src_mod.space_ctx(cfg, price_gas=ctx.get("price_gas"),
+                                         price_el=np.asarray(inp["price"], float)[:n] if inp.get("price") is not None else None,
+                                         q_loss_w=float((self._plant or {}).get("q_loss", 250.0))))
             self._actuator_models(cfg, ctx, grid, inp, cr)
             return ctx, cr
         except Exception as err:
@@ -2242,6 +2242,8 @@ class EngineCore:
             if price_series is None:
                 _p = self._snum(cfg.get("price"))
                 price_series = np.full(len(grid), 0.30 if _p is None else _p)
+            from . import sources as src_mod
+            price_series, bcfg2 = src_mod.dhw_settings(cfg, bcfg2, price_series, (inp or {}).get("price_gas"))
             plan = dhw_mod.boiler_plan(grid, price_series, bcfg2, until)
             prof = dhw_mod.tank_profile(self._week)
             # hot water ready for the evening showers: lift the price-band plan where the deadline

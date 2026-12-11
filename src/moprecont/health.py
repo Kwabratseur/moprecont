@@ -340,9 +340,13 @@ def checks(cfg, lv, week=None, track=None):
     if caps.get("dhw"):
         bcfg = (cfg.get("extras") or {}).get("boiler") or {}
         hp_max = bcfg.get("hp_max_c") or 55.0
-        _chk(out, "sources", "info", "Warmtebronnen: ruimte en tapwater via de warmtepomp",
-             f"tapwater tot {float(hp_max):.0f} °C met de warmtepomp, daarboven het elektrisch element (COP 1)",
-             "Een cv-ketel voor de ruimte naast elektrisch tapwater wordt ondersteund vanaf de plant-als-lijst (1.0).")
+        from . import sources as _src
+        d = _src.describe(cfg)
+        hp_dhw = _src.resolve(cfg)["dhw"]["type"] == "heat_pump"
+        _chk(out, "sources", "info", f"Warmtebronnen: ruimte {d['space']}, tapwater {d['dhw']}",
+             (f"tapwater tot {float(hp_max):.0f} °C met de warmtepomp, daarboven het elektrisch element (COP 1)"
+              if hp_dhw else "tapwater gepland op de prijs en het rendement van zijn eigen bron"),
+             "In te stellen per gebruik (ruimte / tapwater) in de opties onder Installatie.")
     return out
 
 
