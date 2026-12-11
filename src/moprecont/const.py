@@ -141,6 +141,12 @@ ENT_W_PRICE = "number.mpc_heating_w_price"
 ENT_W_CALM = "number.mpc_heating_w_calm"
 ENT_W_SUN = "number.mpc_heating_w_sun"
 # hot water ready for the evening showers (Goals page; dhw.deadline_plan, showers.stats)
+# anticipation switches (Goals page; default on when the entity is missing)
+ENT_PREHEAT = "switch.mpc_heating_preheat"                 # store heat ahead of cold/expensive spells
+ENT_PRECOOL = "switch.mpc_heating_precool"                 # cool ahead of a heatwave
+ENT_ANT_COLD = "switch.mpc_heating_anticipate_cold_snap"   # react to a cold snap in the outlook
+ENT_ANT_HEAT = "switch.mpc_heating_anticipate_heatwave"    # react to a heatwave in the outlook
+ENT_PV_POLICY = "select.mpc_heating_pv_policy"             # solar surplus policy (overrides the option)
 ENT_DHW_PLAN = "switch.mpc_heating_tapwater_plan"            # on: plan the boiler around the shower window
 ENT_DHW_READY = "time.mpc_heating_tapwater_klaar"            # hot water ready at (weekdays)
 ENT_DHW_UNTIL = "time.mpc_heating_tapwater_tot"              # ... and enough of it until
