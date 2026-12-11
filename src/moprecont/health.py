@@ -204,6 +204,25 @@ def _num(v):
         return None
 
 
+ENERGY_BALANCE_WARN = 30.0      # % difference forecast vs measured heating energy (1-day lead)
+ENERGY_BALANCE_MIN_DAYS = 3
+
+
+def energy_balance(track):
+    """(percent forecast vs measured, days, mean measured kWh) from the outlook calibration history,
+    1-day-ahead forecasts only; None with fewer than ENERGY_BALANCE_MIN_DAYS comparisons."""
+    cal = ((track or {}).get("outlook_state") or {}).get("outlook_cal") or {}
+    pairs = [(h["fc"]["1"], h["measured"]) for h in cal.get("history") or []
+             if (h.get("fc") or {}).get("1") is not None and h.get("measured")]
+    if len(pairs) < ENERGY_BALANCE_MIN_DAYS:
+        return None
+    fc = sum(f for f, _ in pairs) / len(pairs)
+    meas = sum(m for _, m in pairs) / len(pairs)
+    if meas < 1.0:                      # summer: no heating to compare
+        return None
+    return 100.0 * (fc - meas) / meas, len(pairs), meas
+
+
 def checks(cfg, lv, week=None, track=None):
     """Health checks; status ok / info / warn / fail.
 
@@ -385,6 +404,22 @@ def extra_checks(cfg, get_state, track=None, week=None, ring=None, summary=None,
         elif st:
             _chk(out, "internal_gains", "ok", "Interne warmte binnen aannemelijke grenzen",
                  f"mediaan {st['median']} W, 95 % {st['p95']} W")
+    # energy balance: forecast heating electricity per day against what the heat pump really used for
+    # heating (tap water removed). A model that needs far less heat than the house uses plans too little
+    # and coasts; the outlook calibration already holds the comparison per lead day.
+    eb = energy_balance(track)
+    if eb:
+        pct, n, meas = eb
+        if abs(pct) >= ENERGY_BALANCE_WARN:
+            word = "minder" if pct < 0 else "meer"
+            _chk(out, "energy_balance", "warn",
+                 f"Model voorspelt {abs(round(pct))} % {word} verwarmingsenergie dan gemeten",
+                 f"{n} dag(en) vergeleken, gemeten gemiddeld {meas:.1f} kWh/dag",
+                 "Te weinig: vaak een te hoge interne-warmtesensor (warmtepomp, laadpaal of zon erin) of "
+                 "zon die dubbel telt. Te veel: een ontbrekende warmtebron (houtkachel, zon door ramen).")
+        else:
+            _chk(out, "energy_balance", "ok", "Voorspelde en gemeten verwarmingsenergie kloppen",
+                 f"{n} dag(en), afwijking {round(pct)} %")
     # the last fit attempt (AppDaemon 'refit')
     fl = track.get("fit_last") or {}
     if fl.get("error"):
