@@ -254,6 +254,12 @@ def run_mpc(env, weather, schedule, p, plant, start, days, step_s, weather_start
         # setback — underheating into the setback is allowed (worst ATG band), preheating into it is not
         ctx = {"pref": sp_base, "lower": sp_base - 3.0, "upper": sp_base + 2.0,
                "warm": sp_base + 1.5, "price_eff": price}
+        # gas-boiler cases: plan on the gas price per delivered kWh (the env prices q_energy at
+        # price x thermal_factor), not on a heat-pump COP (#27: heat source per end-use)
+        if env.spec.get("q_energy") and not env.spec.get("p_hp"):
+            th = (np.full(n_h, env.thermal_price) if env.thermal_price is not None
+                  else price * env.thermal_factor)
+            ctx.update(heat_carrier="gas", price_gas=th, gas_eta=1.0, q_loss_w=0.0)
         opt = mc.optimise(mc.build_system(p), p, plant, x0, np.zeros(mc.NZ), inp,
                           sp_base, sup_base, ctx, sup_limits=(25.0, 50.0), init=init)
         init = opt["decisions"]
