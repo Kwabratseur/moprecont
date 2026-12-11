@@ -19,6 +19,7 @@ Requires: pip install "moprecont[bench]" and libgfortran.so.4 (see bench/boptest
 """
 import argparse
 import json
+import math
 import os
 import sys
 
@@ -146,6 +147,9 @@ def fit_with_gate(d, p0, plant, tau_s=None, val_days=0.75, iters=20):
     valid = ~np.isnan(val["Tz"][:, :mc.NC]).any(axis=1) & ~np.isnan(val["sp"]).any(axis=1)
     vstarts = mc.make_segments(len(val["T_o"]) - 1, 48, 24, valid)
     L_VAL = 48
+    # short windows (CI gate: 2.5 d ident): fall back to 12 h training segments so the fit has >= 3
+    n_train = len(train["T_o"])
+    L_TRAIN = 96 if len(mc.make_segments(n_train - 1, 96, 48, ~np.isnan(train["Tz"][:, :mc.NC]).any(axis=1))) >= 3 else 48
     # two-stage mass anchor like production fitpipe (h_target from the *fitted* model, not the
     # prior): fit once unanchored, then tau*H uses the learned heat-loss coefficient
     p_stage1, _sc1 = None, None
@@ -161,18 +165,18 @@ def fit_with_gate(d, p0, plant, tau_s=None, val_days=0.75, iters=20):
         try:
             if ct == "tau":
                 if p_stage1 is None:
-                    p_stage1, _sc1 = mc.fit_building(train, iters=iters, cm_target=None)
+                    p_stage1, _sc1 = mc.fit_building(train, iters=iters, cm_target=None, L=L_TRAIN)
                 ct = tau * mc.model_h(p_stage1)
-                p_c, sc = mc.fit_building(train, p_init=p_stage1, iters=iters, cm_target=ct)
+                p_c, sc = mc.fit_building(train, p_init=p_stage1, iters=iters, cm_target=ct, L=L_TRAIN)
             else:
-                p_c, sc = mc.fit_building(train, iters=iters, cm_target=None)
+                p_c, sc = mc.fit_building(train, iters=iters, cm_target=None, L=L_TRAIN)
                 if p_stage1 is None:
                     p_stage1, _sc1 = p_c, sc
             # emitter calibration like production fitpipe: with which UA do the emulated thermostats
             # reproduce the measured temperatures? then refit once on the calibrated plant
             plant_c, cinfo = mc.calibrate_emitters(p_c, plant, train)
             if "UA" in cinfo:
-                p_c, sc = mc.fit_building(train, p_init=p_c, iters=10, cm_target=ct)
+                p_c, sc = mc.fit_building(train, p_init=p_c, iters=10, cm_target=ct, L=L_TRAIN)
                 info.setdefault(name, {})["ua"] = [round(float(v), 1) for v in plant_c["UA"]]
             else:
                 plant_c = plant
@@ -188,9 +192,13 @@ def fit_with_gate(d, p0, plant, tau_s=None, val_days=0.75, iters=20):
         cl_new = mc.closed_loop_score(p_c, plant_c, val, vstarts, L=L_VAL)
         info[name] = {"rmse_train": sc["rmse_all"], "rmse_val": round(s_new, 3), "cl_val": round(cl_new, 3),
                       "unc": sc.get("unc")}
-        better = s_new < 0.95 * prior["rmse_all"] or (cl_new < 0.9 * prior["cl"] and s_new < 1.1 * prior["rmse_all"])
-        if better and (best is p0 or s_new < info.get("_best_val", float("inf"))):
-            best, best_plant, info["accepted"], info["_best_val"] = p_c, plant_c, name, s_new
+        # accept like fitpipe (open-loop clearly better, or closed-loop clearly better with open loop
+        # not much worse); among accepted candidates pick the best CLOSED-LOOP score: on the eval window
+        # the model that controls best wins, not the one with the lowest open-loop RMSE
+        better = s_new < 0.95 * prior["rmse_all"] or (cl_new < 0.9 * prior["cl"] and s_new < 1.2 * prior["rmse_all"])
+        if better and (best is p0 or (cl_new if math.isfinite(cl_new) else s_new) < info.get("_best_val", float("inf"))):
+            best, best_plant, info["accepted"] = p_c, plant_c, name
+            info["_best_val"] = cl_new if math.isfinite(cl_new) else s_new
     info.pop("_best_val", None)
     info["prior"] = {k: round(v, 3) for k, v in prior.items()}
     return best, best_plant, info

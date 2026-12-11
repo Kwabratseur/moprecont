@@ -98,3 +98,44 @@ def test_gate_falls_back_to_prior_on_too_little_train():
     tiny = {k: (v[:40] if isinstance(v, np.ndarray) else v) for k, v in d.items()}
     p, _pl, info = fit_with_gate(tiny, P, PLANT)
     assert p is P or info["accepted"] == "prior"
+
+
+def test_gate_short_window_uses_12h_train_segments():
+    """CI gate window: 2.5 d identification -> 1.75 d train. 24 h segments yield only 2 starts there,
+    so the gate must fall back to 12 h segments instead of erroring with 'too little data'."""
+    p_true = dict(P, k_env=np.asarray(P["k_env"], float) * 1.3,
+                  Cm=np.asarray(P["Cm"], float) * 1.8)
+    d = _dataset(p_true, days=2.5)
+    n_train = len(d["T_o"]) - int(0.75 * 96)
+    assert len(mc.make_segments(n_train - 1, 96, 48, ~np.isnan(d["Tz"][:n_train, :mc.NC]).any(axis=1))) < 3
+    _p, _pl, info = fit_with_gate(d, P, PLANT, tau_s=5.0e6 / mc.model_h(P))
+    for name in ("no_anchor", "cm_target"):
+        cand = info.get(name, {})
+        assert "error" not in cand, (name, cand)          # the 12 h fallback let the fit run
+        assert "rmse_val" in cand, (name, cand)           # and it was scored on the held-out stretch
+
+
+def test_gate_picks_best_closed_loop_candidate(monkeypatch):
+    """Among accepted candidates the one with the lowest closed-loop score wins, even when another
+    candidate has a slightly lower open-loop RMSE (that is what controls best on the eval window)."""
+    d = _dataset(P, days=3.0)
+
+    def fake_fit(train, p_init=None, iters=25, cm_target=None, L=96, **kw):
+        p = dict(P)
+        p["_name"] = "cm_target" if cm_target is not None else "no_anchor"
+        return p, {"rmse_all": 1.0, "unc": {}}
+
+    def fake_score(p, val, starts, L=48):
+        return {"rmse_all": {"prior": 3.122, "no_anchor": 3.375, "cm_target": 3.517}[p.get("_name", "prior")]}
+
+    def fake_cl(p, plant, val, starts, L=48):
+        return {"prior": 5.891, "no_anchor": 1.418, "cm_target": 1.389}[p.get("_name", "prior")]
+
+    monkeypatch.setattr(shared_mc, "fit_building", fake_fit)
+    monkeypatch.setattr(shared_mc, "calibrate_emitters", lambda p, plant, train: (plant, {}))
+    monkeypatch.setattr(shared_mc, "score", fake_score)
+    monkeypatch.setattr(shared_mc, "closed_loop_score", fake_cl)
+    p0 = dict(P)
+    p, _pl, info = fit_with_gate(d, p0, PLANT, tau_s=5.0e6 / mc.model_h(P))
+    assert info["accepted"] == "cm_target", info
+    assert p["_name"] == "cm_target"

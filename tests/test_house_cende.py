@@ -511,3 +511,13 @@ def test_engine_split_power_matches_model_and_state_persists():
     out2 = eng.run_cycle()
     sp2 = out2["extras"]["split"]
     assert set(sp2["on"]) == set(sp1["on"])          # same decision, state carried over
+
+
+def test_model_block_exposes_tau_history():
+    """The cooldown tau estimate is tracked per accepted fit and visible in mpc.json's model block."""
+    eng = CendeEngine(time.time())
+    eng._track["tau_hist"] = [{"t": 1700000000, "tau_h": 61.5, "n": 140, "cm_target": 8100000.0},
+                              {"t": 1700086400, "tau_h": 58.2, "n": 152, "cm_target": 7600000.0}]
+    blk = eng._model_block()
+    assert blk["tau_hist"] == eng._track["tau_hist"]
+    assert blk["tau_hist"][-1]["tau_h"] == 58.2
