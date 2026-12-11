@@ -1545,7 +1545,17 @@ class EngineCore:
             self._act.pop("presence_away_until", None)
             away_until = 0.0
         present = None
+        # optional holiday calendar (#96): an event running now = away, through the same away path
+        hol_ent = cfg.get("holiday_calendar")
+        hol = None
+        if hol_ent:
+            hst = self._st(hol_ent)
+            if hst is not None and hst.state in ("on", "off"):
+                hol = {"entity": hol_ent, "active": hst.state == "on",
+                       "until": hst.attributes.get("end_time"), "title": hst.attributes.get("message")}
         if away_until:   # "ik ben weg" timer actief
+            present = False
+        elif hol and hol["active"]:
             present = False
         elif ov:   # handmatige override (input_boolean/switch) wint boven de person-entiteit
             st = self._st(ov)
@@ -1573,7 +1583,8 @@ class EngineCore:
         factor = 1.0 if mass <= 200.0 else max(0.25, 200.0 / mass)
         drop = away_k * factor if present is False else 0.0
         hist = self._act.setdefault("presence_hist", [])
-        hist.append({"t": int(now), "present": present})
+        # holiday days are not normal weeks: keep them out of the learned presence pattern
+        hist.append({"t": int(now), "present": None if (hol and hol["active"]) else present})
         del hist[:-24 * 7 * 4]   # keep a week of quarter-hour samples
         self._dirty = True       # presence_hist moet de store in, anders leeg na een restart
         ent_label = ", ".join(ents) if ents else None
@@ -1588,7 +1599,7 @@ class EngineCore:
                                  "predict": predict_on, "predicted": predicted,
                                  "hist": self._presence_hourly(hist, now), "pred": self._presence_forecast(now),
                                  "present": present, "away_k": away_k, "mass_factor": round(factor, 3),
-                                 "drop_applied_k": round(drop, 2), "t": now}
+                                 "drop_applied_k": round(drop, 2), "t": now, "holiday": hol}
         if present is not False:
             return sps
         return [round(float(s) - drop, 2) if s is not None else s for s in sps]

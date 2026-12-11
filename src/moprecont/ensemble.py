@@ -59,6 +59,46 @@ def dhw_shift(dhw_P, price, grid, cap_w=3000.0):
     return out_P, saving, per_day
 
 
+PV_POLICIES = ("auto", "self_consume", "export_first")
+
+
+def solar_price(price, surplus, cfg):
+    """Price a flexible load pays per step: in surplus steps the export value of the own PV it uses
+    instead of the grid price, per the pv_policy (auto / self_consume / export_first)."""
+    price = np.asarray(price, float)
+    pol = (cfg or {}).get("pv_policy") or "auto"
+    if pol == "export_first":
+        return price
+    feed = (cfg or {}).get("feed_in_price")
+    fi = float(feed) if feed is not None else 0.0
+    sun = np.asarray(surplus, float) > 50.0
+    if pol == "self_consume":
+        return np.where(sun, np.minimum(price, fi), price)
+    return np.where(sun & (fi < price), fi, price)
+
+
+def solar_split(surplus, dhw_P, ev, grid, cfg, soc=None):
+    """Per day: PV surplus (kWh) and where it goes: tap water and EV in surplus steps, then the
+    battery up to its free capacity, the rest exported."""
+    dates = [datetime.fromtimestamp(t).date() for t in grid]
+    cap = float((cfg or {}).get("battery_capacity_kwh") or 0.0)
+    free = cap * max(0.0, 1.0 - float(soc or 0) / 100.0) if cap else 0.0
+    out = []
+    for d in sorted(set(dates)):
+        idx = np.array([k for k, x in enumerate(dates) if x == d])
+        sur = np.asarray(surplus, float)[idx]
+        if sur.sum() * DT / 3.6e6 < 0.05:
+            continue
+        flex = np.minimum(sur, np.asarray(dhw_P, float)[idx] + np.asarray(ev, float)[idx])
+        used = float(flex.sum() * DT / 3.6e6)
+        rest = float(sur.sum() * DT / 3.6e6) - used
+        bat = min(rest, free)
+        free -= bat
+        out.append({"date": d.isoformat(), "surplus_kwh": round(float(sur.sum() * DT / 3.6e6), 1),
+                    "self_kwh": round(used, 1), "battery_kwh": round(bat, 1), "export_kwh": round(rest - bat, 1)})
+    return {"policy": (cfg or {}).get("pv_policy") or "auto", "days": out}
+
+
 def ev_windows(price_h, p90_h, ev_h, t0, cfg):
     """Recommended EV charge windows per day (cheapest hours, penalised for heat-pump p90 load)."""
     max_w = float(cfg.get("ev_max_w", 7400.0))
@@ -336,12 +376,18 @@ def run(mc, ctx, members=40, seed=None, attr_members=6):
     pr_hi = np.asarray(ctx.get("price_hi") if ctx.get("price_hi") is not None else price, float)
     known = np.asarray(ctx.get("price_known") if ctx.get("price_known") is not None else np.ones(N, bool), bool)
     dhw_P = np.asarray(ctx["dhw_P"], float)
+    base_w = float(cfg.get("base_load_w", 400.0))
+    # solar surplus policy (#97): what a kWh of own PV is worth decides where flexible loads go.
+    # auto = use it yourself when exporting earns less than buying (almost always without net
+    # metering); self_consume = always; export_first = plan on the grid price only.
+    pv_on = ctx.get("pv50") is not None
+    surplus = np.clip(S50 - base_w, 0.0, None) if pv_on else np.zeros(N)
+    eff_price = solar_price(price, surplus, cfg) if pv_on else price
     dhw_shift_out = None
     if cfg.get("dhw_shift", True) and dhw_P.sum() > 0:
-        dhw_P, sav, days = dhw_shift(dhw_P, price, grid, float(cfg.get("dhw_max_w", 3000.0)))
+        dhw_P, sav, days = dhw_shift(dhw_P, eff_price, grid, float(cfg.get("dhw_max_w", 3000.0)))
         dhw_shift_out = {"saving_eur": round(sav, 2), "days": days}
     ev = np.nan_to_num(np.asarray(ctx["ev"], float))
-    base_w = float(cfg.get("base_load_w", 400.0))
     extra_w = ev + base_w
 
     def run1(To, S, Ii, dz, bias):
@@ -436,7 +482,8 @@ def run(mc, ctx, members=40, seed=None, attr_members=6):
     load_out = {"p10": _r1(np.maximum(Lq10, 0), 0), "p50": _r1(np.maximum(Lq50, 0), 0),
                 "p90": _r1(np.maximum(Lq90, 0), 0), "net50": _r1(np.maximum(Lq50, 0) - pv_h, 0),
                 "ev50": _r1(hr(ev), 0), "pv50": _r1(pv_h, 0), "base_w": round(base_w, 0)}
-    ev_days = ev_windows(price_h, q90, hr(ev), grid[0], cfg)
+    ev_days = ev_windows(hr(eff_price), q90, hr(ev), grid[0], cfg)
+    solar = solar_split(surplus, dhw_P, ev, grid, cfg, ctx.get("battery_soc")) if pv_on else None
     bat = battery_plan(price_h, np.maximum(Lq50, 0), pv_h, cfg, ctx.get("battery_soc"))
     island = island_rows(mc, sysd, p, plant, ctx["x0"], d0, grid, T_o, np.repeat(toq[0], SPH),
                          np.repeat(sq[0], SPH), I, Qv, att_off, cfg, ctx.get("battery_soc"))
@@ -479,7 +526,7 @@ def run(mc, ctx, members=40, seed=None, attr_members=6):
                        "p90": _r1(tq[2][:, i]), "sp": _r1(sp[:H * SPH:SPH, i])} for i, z in enumerate(ctx["zones"][:NC])],
             "price": {"p10": _r1(hr(pr_lo), 3), "p50": _r1(price_h, 3), "p90": _r1(hr(pr_hi), 3),
                       "known_h": int(known[:H * SPH].sum() // SPH)},
-            "daily": daily, "ev_windows": ev_days, "battery": bat, "island": island,
+            "daily": daily, "ev_windows": ev_days, "battery": bat, "island": island, "solar": solar,
             "alerts": alerts, "comfort_alerts": alerts, "dhw_shift": dhw_shift_out, "autonomy": autonomy,
             "sources": {"sd_bias_w": _r1(sd_b, 0), "sd_d_w": _r1(sd_d, 0),
                         "week_kwh_sd": {"T_o": src_sd.get("T_o"), "zon": src_sd.get("zon"),

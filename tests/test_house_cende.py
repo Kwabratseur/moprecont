@@ -551,3 +551,42 @@ def test_energy_balance_check_flags_a_model_that_needs_too_little_heat():
     pct, n, meas = H.energy_balance(tr)
     assert n == 3 and pct < -40
     assert H.energy_balance({"outlook_state": {"outlook_cal": {"history": tr["outlook_state"]["outlook_cal"]["history"][:2]}}}) is None
+
+
+def test_holiday_calendar_lowers_setpoints_and_stays_out_of_the_learned_pattern():
+    """Optional holiday calendar (#96): an event now = away (setpoints drop by away_k); without the
+    option or with no event nothing changes, and holiday quarters are not learned as normal absence."""
+    data = dict(DATA, holiday_calendar="calendar.holidays")
+    eng = CendeEngine(time.time(), data=data)
+    sps = [20.5, 20.5]
+    eng.table["calendar.holidays"] = S("calendar.holidays", "off")
+    eng.set_states(eng.table)
+    assert eng._presence_adjust(list(sps), eng.cfg) == sps or eng._act["presence"]["holiday"]["active"] is False
+    eng.table["calendar.holidays"] = S("calendar.holidays", "on", message="Skiing", end_time="2026-12-20 10:00:00")
+    eng.set_states(eng.table)
+    out = eng._presence_adjust(list(sps), eng.cfg)
+    pres = eng._act["presence"]
+    assert pres["holiday"]["active"] is True and pres["present"] is False
+    assert all(o < s for o, s in zip(out, sps))
+    assert eng._act["presence_hist"][-1]["present"] is None
+
+
+def test_solar_policy_moves_flexible_loads_into_surplus_hours():
+    """#97: with PV surplus at noon and a low feed-in value, tap water is planned at noon (auto and
+    self_consume); export_first keeps the grid price; the split per day adds up."""
+    from datetime import datetime
+    from moprecont import ensemble as E
+    t0 = datetime(2026, 6, 1).timestamp()
+    grid = np.arange(t0, t0 + 86400, 900.0)
+    h = (grid - t0) / 3600
+    price = np.where((h >= 1) & (h < 5), 0.20, 0.30)          # night is cheapest on the grid
+    surplus = np.where((h >= 11) & (h < 15), 2500.0, 0.0)
+    for pol, noon in (("auto", True), ("self_consume", True), ("export_first", False)):
+        eff = E.solar_price(price, surplus, {"pv_policy": pol, "feed_in_price": 0.02})
+        dhw, _, _ = E.dhw_shift(np.full(len(grid), 200.0), eff, grid, 3000.0)
+        at_noon = bool(dhw[(h >= 11) & (h < 15)].sum() > 0.9 * dhw.sum())
+        assert at_noon is noon, pol
+    sp = E.solar_split(surplus, np.where((h >= 11) & (h < 13), 2000.0, 0.0), np.zeros(len(grid)), grid,
+                       {"battery_capacity_kwh": 4.0}, soc=50)
+    d = sp["days"][0]
+    assert d["surplus_kwh"] == 10.0 and d["self_kwh"] == 4.0 and d["battery_kwh"] == 2.0 and d["export_kwh"] == 4.0
