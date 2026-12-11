@@ -102,13 +102,14 @@ around day 350 and cold snap around day 340, 7-day eval after 3-day identificati
 
 ![BOPTEST benchmark results card](docs/boptest_benchmark.png)
 
-On v0.15.0 (validate-then-accept fit gate, closed-loop candidate selection), cost vs baseline:
-heat pump −41.2 % / −51.7 %, multizone −26.5 % / −26.9 %, `bestest_air` −52.1 % / −30.3 %,
-two-zone apartment −0.3 % / −5.8 % on the cold week / cold snap. The gas-boiler `bestest_hydronic`
-still trails on cost (+14.5 % / +48.8 %; −5.0 % energy on the cold week, +21.9 % on the snap) —
-the remaining gap is peak timing with a light fitted mass. For reference, published BOPTEST studies
-report MPC cost savings of ~27 % (Blum et al. 2021) to ~33 % (Zanetti et al. 2023) against the same
-baselines, so the heat-pump cases are beyond the published range. `singlezone_commercial_hydronic`,
+On v1.0.0, cost vs baseline (cold week / cold snap): heat pump −41.2 % / −51.7 %, `bestest_air`
+−52.1 % / −34.9 %, two-zone apartment −0.3 % / −5.8 %, multizone gas boiler −8.6 % / +4.8 %,
+and the single-zone gas boiler `bestest_hydronic` still trails on cost (+14.5 % / +48.8 %;
+−5.0 % energy on the cold week, +21.9 % on the snap) — the gap is peak timing with a light fitted
+mass, and the multizone gas case regressed versus v0.15.0 after thermal-price planning was
+limited to where it measured better. For reference, published BOPTEST studies report MPC cost
+savings of ~27 % (Blum et al. 2021) to ~33 % (Zanetti et al. 2023) against the same baselines,
+so the heat-pump cases are beyond the published range. `singlezone_commercial_hydronic`,
 the office cases and classic `testcase1/2/3` are excluded (FMU defects / no setpoint or weather I/O,
 see `bench/boptest_env.py`).
 
