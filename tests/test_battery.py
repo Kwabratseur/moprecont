@@ -71,3 +71,11 @@ def test_ledger_value():
     assert abs(led["kwh"] - 3.0) < 1e-9 and abs(led["eur"] - 0.2) < 1e-9
     v = b.value_summary(led, 3.0, np.array([0.2, 0.4]), 0.05)
     assert v["avg_cost_eur_kwh"] == round(0.2 / 3, 3) and v["solar_share"] == round(2 / 3, 2)
+
+
+def test_peak_shaving():
+    buy, sell, load, pv = _day()
+    load = load.copy(); load[18] = 6000.0
+    s = b.settings({"battery_capacity_kwh": 10, "battery_mode": "own_use", "battery_grid_cap_w": 3000, "battery_safety_pct": 0})
+    r = b.optimise(buy, sell, load, np.zeros_like(pv), s, soc_kwh=8.0)
+    assert r["grid_w"][18] <= 3000 + 1

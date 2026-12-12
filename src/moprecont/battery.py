@@ -11,6 +11,7 @@ Settings (``settings()`` merges the config with the live control entities)::
     battery_safety_pct: 20          # never planned below this (power cuts); raised on a cold snap/storm
     battery_reserve_ev_kwh: 0       # kept for the EV until its charging hours
     battery_reserve_flex_kwh: 0     # kept for flexible loads (hot water, buffer) until they run
+    battery_grid_cap_w: 0           # optional peak shaving: import above this costs a penalty (0 = off)
 
 Modes:
   own_use    the battery only takes solar surplus and only covers the house's own use
@@ -26,7 +27,7 @@ import numpy as np
 MODES = ("own_use", "bill", "arbitrage")
 DEFAULTS = {"battery_max_w": 5000.0, "battery_eta": 0.95, "battery_wear_eur_kwh": 0.02,
             "battery_mode": "bill", "battery_safety_pct": 10.0,
-            "battery_reserve_ev_kwh": 0.0, "battery_reserve_flex_kwh": 0.0}
+            "battery_reserve_ev_kwh": 0.0, "battery_reserve_flex_kwh": 0.0, "battery_grid_cap_w": 0.0}
 STEP_KWH = 0.1
 
 
@@ -60,6 +61,7 @@ def settings(cfg, live=None):
     s["safety_kwh"] = cap * min(100.0, max(0.0, _f(s["battery_safety_pct"], 10.0))) / 100.0
     s["ev_kwh"] = max(0.0, _f(s["battery_reserve_ev_kwh"], 0.0))
     s["flex_kwh"] = max(0.0, _f(s["battery_reserve_flex_kwh"], 0.0))
+    s["grid_cap_w"] = max(0.0, _f(s["battery_grid_cap_w"], 0.0) or 0.0)
     return s
 
 
@@ -121,6 +123,9 @@ def optimise(buy, sell, load, pv, s, soc_kwh=None, ev_h=None, flex_h=None, snap_
                 ok &= dis <= need_kwh + 1e-9
             g = net[h] / 1000.0 + ch - dis               # grid kWh (+ import)
             cost = np.where(g > 0, g * buy[h], g * sell[h]) + dis / eta * wear
+            if s.get("grid_cap_w"):
+                # peak shaving: every kWh imported above the cap costs 1 EUR (soft: stays feasible)
+                cost = cost + np.maximum(g - s["grid_cap_w"] / 1000.0, 0.0) * 1.0
             tot = np.where(ok, cost + V[js], INF)
             k = int(np.argmin(tot))
             Vn[i], bn[i] = tot[k], js[k]
@@ -137,7 +142,7 @@ def optimise(buy, sell, load, pv, s, soc_kwh=None, ev_h=None, flex_h=None, snap_
         p = d / eta * 1000.0 if d > 0 else d * eta * 1000.0
         plan[h], socs[h] = p, levels[j]
         grid[h] = net[h] + p
-        reasons.append(_reason(h, p, net[h], buy, sell, levels[j], fl[h], mode))
+        reasons.append(_reason(h, p, net[h], buy, sell, levels[j], fl[h], mode, s.get("grid_cap_w", 0.0)))
         i = j
     base_cost = float(np.sum(np.where(net > 0, net * buy, net * sell)) / 1000.0)
     with_cost = float(np.sum(np.where(grid > 0, grid * buy, grid * sell)) / 1000.0)
@@ -149,7 +154,7 @@ def optimise(buy, sell, load, pv, s, soc_kwh=None, ev_h=None, flex_h=None, snap_
             "reserve_ev_kwh": s["ev_kwh"], "reserve_flex_kwh": s["flex_kwh"]}
 
 
-def _reason(h, p, net, buy, sell, soc, floor, mode):
+def _reason(h, p, net, buy, sell, soc, floor, mode, cap_w=0.0):
     """Short reason for hour h (English; the dashboard translates)."""
     nxt = buy[h:h + 24]
     peak = float(nxt.max()) if len(nxt) else buy[h]
@@ -157,6 +162,8 @@ def _reason(h, p, net, buy, sell, soc, floor, mode):
         if net < -50 and p <= -net + 50:
             return "charge: solar surplus"
         return f"charge: {buy[h]:.2f} €/kWh now, up to {peak:.2f} later"
+    if p < -50 and cap_w and net > cap_w:
+        return "discharge: keeps the grid import under the cap"
     if p < -50:
         if net + p < -50:
             return f"sell: {sell[h]:.2f} €/kWh"
