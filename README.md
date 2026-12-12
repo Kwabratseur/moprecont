@@ -4,6 +4,8 @@
 It is the engine behind [HeatMind](https://github.com/Kwabratseur/HeatMind), the Home Assistant
 integration, split out so it can be tested, reused and simulated outside Home Assistant.
 
+> 📖 **Setting up HeatMind? Follow the [step-by-step Setup guide](https://github.com/Kwabratseur/HeatMind/wiki/Setup-guide)** — every wizard screen and field explained.
+
 ```
 pip install moprecont
 ```
