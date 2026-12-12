@@ -87,3 +87,29 @@ def test_backup_floor_and_flex():
     r = b.optimise(buy, sell, load, pv, s, soc_kwh=20.0)
     assert min(r["floor_kwh"][:12]) > 10.0
     assert b.flex_windows(buy)[2]["avg_price"] == 0.10
+
+
+def test_backup_mode_lowers_setpoints():
+    from moprecont import engine as eng
+
+    class _St:
+        def __init__(self, s):
+            self.state, self.attributes = s, {}
+
+    class E(eng.EngineCore):
+        def __init__(self, states):
+            self.states_, self._act, self.events = states, {}, []
+
+        def _st(self, e):
+            v = self.states_.get(e)
+            return None if v is None else _St(v)
+
+        def event(self, msg, *a, **k):
+            self.events.append(msg)
+
+    e = E({"binary_sensor.grid": "off"})
+    cfg = {"grid_status": "binary_sensor.grid", "backup_setpoint": 17.5}
+    assert e._backup_adjust([21.0, 19.0], cfg) == [17.5, 17.5] and e._act["backup"]["active"]
+    e.states_["binary_sensor.grid"] = "on"
+    assert e._backup_adjust([21.0], cfg) == [21.0] and not e._act["backup"]["active"]
+    assert len(e.events) == 2

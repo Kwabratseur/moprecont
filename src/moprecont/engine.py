@@ -985,6 +985,7 @@ class EngineCore:
         sps = self._preference_setpoints(sps)
         sps = self._presence_adjust(sps, cfg)
         sps = self._controls_adjust(sps, cfg)
+        sps = self._backup_adjust(sps, cfg)
         try:
             plan_h, term_scale = self._snap_horizon(cfg)
             n = int(plan_h * plan_mod.STEPS_PER_H)
@@ -1095,6 +1096,36 @@ class EngineCore:
             return summary
         except Exception as err:
             return {"optimised": False, "error": repr(err), "t_out": t_out, "price": price}
+    # ------------------------------------------------------------------ power failure / backup
+    def _grid_down(self, cfg):
+        """True while the grid is down: cfg grid_status (binary_sensor/sensor/switch) in its down state
+        (grid_down_state, default 'off'; a list is allowed). None without a grid-status entity."""
+        e = cfg.get("grid_status")
+        if not e:
+            return None
+        st = self._st(e)
+        if st is None:
+            return None
+        down = cfg.get("grid_down_state") or "off"
+        down = [down] if isinstance(down, str) else list(down)
+        return str(st.state).lower() in [str(d).lower() for d in down]
+
+    def _backup_adjust(self, sps, cfg):
+        """On backup power: every room down to backup_setpoint (default 18 °C) so the battery lasts;
+        the event log records start and end."""
+        down = self._grid_down(cfg)
+        b = self._act.setdefault("backup", {"active": False})
+        if down and not b.get("active"):
+            b.update(active=True, since=int(time.time()))
+            self.event("Stroomstoring: op de thuisbatterij, verwarming naar het noodniveau")
+        elif down is False and b.get("active"):
+            b.update(active=False, ended=int(time.time()))
+            self.event("Stroom terug: normale regeling")
+        if not b.get("active"):
+            return sps
+        t = float(cfg.get("backup_setpoint") or 18.0)
+        return [min(float(v), t) if v is not None else v for v in sps]
+
     # ------------------------------------------------------------------ home battery
     def _battery_settings(self, cfg):
         """Battery settings: config + the Electric-goals entities (mode, safety %, reserves)."""
@@ -1103,7 +1134,8 @@ class EngineCore:
         try:
             live = {"battery_mode": self._state(ENT_BAT_MODE), "battery_safety_pct": _numv(self._state(ENT_BAT_SAFETY)),
                     "battery_reserve_ev_kwh": _numv(self._state(ENT_BAT_RES_EV)),
-                    "battery_reserve_flex_kwh": _numv(self._state(ENT_BAT_RES_FLEX))}
+                    "battery_reserve_flex_kwh": _numv(self._state(ENT_BAT_RES_FLEX)),
+                    "battery_backup_hours": _numv(self._state("number.mpc_heating_battery_backup_hours"))}
         except Exception:       # noqa: BLE001 - no HA
             live = {}
         return bat_mod.settings(cfg, live)
@@ -1174,12 +1206,30 @@ class EngineCore:
         if isinstance(pr, dict) and pr.get("p50"):
             price_next = np.asarray(pr["p50"], float)[h:h + 24]
         val = bat_mod.value_summary(led, soc_kwh, price_next, sell_now, s["eta"], s["wear"])
-        return {"mode": s["mode"], "cap_kwh": s["cap"], "soc_pct": soc_pct, "soc_kwh": None if soc_kwh is None else round(soc_kwh, 2),
+        backup = dict(self._act.get("backup") or {"active": False})
+        if backup.get("active"):
+            p_now, reason = 0.0, "backup: the inverter runs the house, HeatMind writes nothing"
+            # hours left at the current use (from the outlook's p50 load)
+            ld = ((self._act.get("outlook") or {}).get("load") or {}).get("p50") or []
+            if soc_kwh is not None and ld:
+                left, hrs = soc_kwh - 0.0, 0
+                for w in ld[h:]:
+                    left -= max(0.0, float(w)) / 1000.0 / s["eta"]
+                    if left <= 0:
+                        break
+                    hrs += 1
+                backup["hours_left"] = hrs
+        return {"mode": s["mode"], "cap_kwh": s["cap"], "soc_pct": soc_pct, "backup": backup,
+                "backup_hours": s.get("backup_h"), "grid_cap_w": s.get("grid_cap_w"),
+                "plan": {k: bp.get(k) for k in ("plan_w", "soc_kwh", "grid_w", "floor_kwh", "reasons", "buy_h", "sell_h",
+                                                "week_saving_eur", "cost_with_eur", "cost_without_eur") if bp.get(k) is not None},
+                "plan_t0": t0, "soc_kwh": None if soc_kwh is None else round(soc_kwh, 2),
                 "safety_pct": round(100.0 * s["safety_kwh"] / s["cap"], 1), "reserve_ev_kwh": s["ev_kwh"],
                 "reserve_flex_kwh": s["flex_kwh"], "sell_now": sell_now, "price_now": price_now,
                 "now": {"power_w": round(float(p_now)), "reason": reason, "hour": h},
                 "control": control, "value": val,
-                "cmd": {"power_w": round(float(p_now)), "min_soc_pct": round(100.0 * s["safety_kwh"] / s["cap"], 1),
+                "cmd": None if backup.get("active") else
+                       {"power_w": round(float(p_now)), "min_soc_pct": round(100.0 * s["safety_kwh"] / s["cap"], 1),
                         "grid_charge": s["mode"] != "own_use"}}
 
     def _sources_block(self, cfg):
@@ -2389,6 +2439,9 @@ class EngineCore:
         except Exception as err:            # never let the water meter break the control step
             out["water"] = {"error": repr(err)}
         bcfg2 = dhw_mod.merge_dhw(ex.get("boiler"))
+        if bcfg2 and self._act.get("backup", {}).get("active"):
+            # on backup power the boiler is only kept at its minimum (no price preloading)
+            bcfg2 = dict(bcfg2, max=bcfg2.get("min", bcfg2.get("max")))
         if bcfg2:
             tank = self._snum(bcfg2.get("tank"))
             hist = act.setdefault("tank_hist", [])
