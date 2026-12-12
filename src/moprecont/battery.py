@@ -11,6 +11,8 @@ Settings (``settings()`` merges the config with the live control entities)::
     battery_safety_pct: 20          # never planned below this (power cuts); raised on a cold snap/storm
     battery_reserve_ev_kwh: 0       # kept for the EV until its charging hours
     battery_reserve_flex_kwh: 0     # kept for flexible loads (hot water, buffer) until they run
+    battery_backup_hours: 0         # >0: safety floor = the house's p90 use (heat, hot water,
+                                    # essentials) over this many hours, instead of a fixed %
     battery_grid_cap_w: 0           # optional peak shaving: import above this costs a penalty (0 = off)
 
 Modes:
@@ -27,7 +29,8 @@ import numpy as np
 MODES = ("own_use", "bill", "arbitrage")
 DEFAULTS = {"battery_max_w": 5000.0, "battery_eta": 0.95, "battery_wear_eur_kwh": 0.02,
             "battery_mode": "bill", "battery_safety_pct": 10.0,
-            "battery_reserve_ev_kwh": 0.0, "battery_reserve_flex_kwh": 0.0, "battery_grid_cap_w": 0.0}
+            "battery_reserve_ev_kwh": 0.0, "battery_reserve_flex_kwh": 0.0, "battery_grid_cap_w": 0.0,
+            "battery_backup_hours": 0.0}
 STEP_KWH = 0.1
 
 
@@ -62,16 +65,30 @@ def settings(cfg, live=None):
     s["ev_kwh"] = max(0.0, _f(s["battery_reserve_ev_kwh"], 0.0))
     s["flex_kwh"] = max(0.0, _f(s["battery_reserve_flex_kwh"], 0.0))
     s["grid_cap_w"] = max(0.0, _f(s["battery_grid_cap_w"], 0.0) or 0.0)
+    s["backup_h"] = max(0.0, _f(s["battery_backup_hours"], 0.0) or 0.0)
     return s
 
 
-def floors(s, H, ev_h=None, flex_h=None, snap_strength=0.0):
+def backup_floor(s, load_p90_w):
+    """Safety floor for backup_h hours of the house's p90 use ahead (kWh after discharge losses),
+    capped at the capacity; None when backup hours are not set."""
+    hrs = int(round(s.get("backup_h") or 0))
+    if hrs <= 0 or load_p90_w is None:
+        return None
+    L = np.maximum(np.asarray(load_p90_w, float), 0.0) / 1000.0
+    win = np.array([L[h:h + hrs].sum() for h in range(len(L))]) / s["eta"]
+    return np.minimum(win, s["cap"])
+
+
+def floors(s, H, ev_h=None, flex_h=None, snap_strength=0.0, backup=None):
     """Lowest planned charge per hour (kWh): the safety floor (up to +50 % of the gap to full on a
     cold snap), plus the EV reserve until its next charging hour and the flex reserve until the next
     hour a flexible load runs (the reserve is released in those hours)."""
     cap = s["cap"]
     safety = s["safety_kwh"] + max(0.0, min(1.0, snap_strength)) * 0.5 * max(0.0, cap - s["safety_kwh"])
     fl = np.full(H, safety)
+    if backup is not None and len(backup):
+        fl = np.maximum(fl, np.resize(np.asarray(backup, float), H))
     for res, use in ((s["ev_kwh"], ev_h), (s["flex_kwh"], flex_h)):
         if res <= 0:
             continue
@@ -81,7 +98,7 @@ def floors(s, H, ev_h=None, flex_h=None, snap_strength=0.0):
     return np.minimum(fl, cap)
 
 
-def optimise(buy, sell, load, pv, s, soc_kwh=None, ev_h=None, flex_h=None, snap_strength=0.0):
+def optimise(buy, sell, load, pv, s, soc_kwh=None, ev_h=None, flex_h=None, snap_strength=0.0, load_p90=None):
     """Hourly schedule for len(buy) hours. Returns plan_w (+ charge), soc_kwh (end of each hour),
     grid_w, reasons, costs with and without the battery, floor_kwh."""
     buy = np.asarray(buy, float)
@@ -93,7 +110,8 @@ def optimise(buy, sell, load, pv, s, soc_kwh=None, ev_h=None, flex_h=None, snap_
     n = int(round(cap / STEP_KWH)) + 1
     levels = np.arange(n) * STEP_KWH
     soc0 = 0.5 * cap if soc_kwh is None else min(cap, max(0.0, float(soc_kwh)))
-    fl = floors(s, H, ev_h, flex_h, snap_strength)
+    fl = floors(s, H, ev_h, flex_h, snap_strength,
+                backup_floor(s, load if load_p90 is None else np.resize(np.asarray(load_p90, float), H)))
     # below the floor now: the floor rises as fast as the battery can charge (stays feasible)
     fl = np.minimum(fl, soc0 + np.arange(1, H + 1) * s["max_c"] / 1000.0 * eta)
     net = load - pv                                      # W the house needs (+) or has spare (-)
@@ -151,7 +169,7 @@ def optimise(buy, sell, load, pv, s, soc_kwh=None, ev_h=None, flex_h=None, snap_
             "reasons": reasons, "cost_without_eur": round(base_cost, 2), "cost_with_eur": round(with_cost, 2),
             "week_saving_eur": round(base_cost - with_cost, 2), "end_soc_kwh": round(float(socs[-1]), 1),
             "cap_kwh": s["cap"], "max_w": s["max_c"], "mode": mode, "safety_kwh": round(s["safety_kwh"], 2),
-            "reserve_ev_kwh": s["ev_kwh"], "reserve_flex_kwh": s["flex_kwh"]}
+            "reserve_ev_kwh": s["ev_kwh"], "reserve_flex_kwh": s["flex_kwh"], "backup_hours": s["backup_h"], "grid_cap_w": s["grid_cap_w"]}
 
 
 def _reason(h, p, net, buy, sell, soc, floor, mode, cap_w=0.0):
@@ -204,3 +222,17 @@ def value_summary(led, soc_kwh, buy_next, sell_now, eta=0.95, wear=0.02):
             "value_sell_eur": None if sell_now is None else round(kwh * eta * float(sell_now), 2),
             "value_peak_eur": None if peak is None else round(kwh * (eta * peak - wear), 2),
             "solar_share": None if not tot else round(led.get("solar_kwh", 0.0) / tot, 2)}
+
+
+def flex_windows(price_eff_h, hours=(2, 3), horizon=24):
+    """Best start for a flexible appliance (dryer, washer, oven) in the next horizon hours on the
+    effective price (solar surplus at its export value): {hours: {start_h, avg_price}}."""
+    p = np.asarray(price_eff_h, float)[:horizon]
+    out = {}
+    for d in hours:
+        if len(p) < d:
+            continue
+        avg = np.convolve(p, np.ones(d) / d, mode="valid")
+        k = int(np.argmin(avg))
+        out[int(d)] = {"start_h": k, "avg_price": round(float(avg[k]), 3)}
+    return out

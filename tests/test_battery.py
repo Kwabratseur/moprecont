@@ -79,3 +79,11 @@ def test_peak_shaving():
     s = b.settings({"battery_capacity_kwh": 10, "battery_mode": "own_use", "battery_grid_cap_w": 3000, "battery_safety_pct": 0})
     r = b.optimise(buy, sell, load, np.zeros_like(pv), s, soc_kwh=8.0)
     assert r["grid_w"][18] <= 3000 + 1
+
+
+def test_backup_floor_and_flex():
+    buy, sell, load, pv = _day()
+    s = b.settings({"battery_capacity_kwh": 32, "battery_backup_hours": 24, "battery_safety_pct": 0})
+    r = b.optimise(buy, sell, load, pv, s, soc_kwh=20.0)
+    assert min(r["floor_kwh"][:12]) > 10.0
+    assert b.flex_windows(buy)[2]["avg_price"] == 0.10

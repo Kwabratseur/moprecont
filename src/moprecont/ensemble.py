@@ -99,6 +99,30 @@ def solar_split(surplus, dhw_P, ev, grid, cfg, soc=None):
     return {"policy": (cfg or {}).get("pv_policy") or "auto", "days": out}
 
 
+FLEX_LOADS = [{"name": "washer", "kwh": 1.0, "hours": 2}, {"name": "dryer", "kwh": 2.5, "hours": 2},
+              {"name": "dishwasher", "kwh": 1.2, "hours": 2}]
+
+
+def flex_windows(price_h, t0, cfg, hours_ahead=48):
+    """Best start time per shiftable appliance for today and tomorrow: the cheapest run of its
+    length on the effective price (own solar valued at the feed-in price, per the pv_policy).
+    cfg['flex_loads'] overrides the default washer / dryer / dishwasher."""
+    loads = (cfg or {}).get("flex_loads") or FLEX_LOADS
+    pr = np.asarray(price_h, float)[:hours_ahead]
+    out = []
+    for ld in loads:
+        n = max(1, int(round(float(ld.get("hours") or 1))))
+        if len(pr) < n:
+            continue
+        run = np.convolve(pr, np.ones(n), "valid") / n
+        k = int(np.argmin(run))
+        kwh = float(ld.get("kwh") or 1.0)
+        out.append({"name": ld.get("name") or "load", "start": int(t0 + 3600 * k), "hours": n,
+                    "avg_price": round(float(run[k]), 3), "cost_eur": round(float(run[k]) * kwh, 2),
+                    "saving_eur": round(float(run[0] - run[k]) * kwh, 2)})
+    return out
+
+
 def ev_windows(price_h, p90_h, ev_h, t0, cfg):
     """Recommended EV charge windows per day (cheapest hours, penalised for heat-pump p90 load)."""
     max_w = float(cfg.get("ev_max_w", 7400.0))
@@ -492,8 +516,10 @@ def run(mc, ctx, members=40, seed=None, attr_members=6):
         sell = ctx.get("sell")
         sell_h = hr(np.resize(np.asarray(sell, float), N)) if sell is not None else np.zeros(H)
         bat = bat_mod.optimise(price_h, sell_h, np.maximum(Lq50, 0), pv_h, bs, soc_k,
-                               ev_h=hr(ev), flex_h=hr(dhw_P), snap_strength=float(ctx.get("snap_strength") or 0.0))
+                               ev_h=hr(ev), flex_h=hr(dhw_P), snap_strength=float(ctx.get("snap_strength") or 0.0),
+                               load_p90=np.maximum(Lq90, 0))
         bat["sell_h"] = _r1(sell_h, 3)
+        bat["buy_h"] = _r1(price_h, 3)
     else:
         bat = battery_plan(price_h, np.maximum(Lq50, 0), pv_h, cfg, ctx.get("battery_soc"))
     island = island_rows(mc, sysd, p, plant, ctx["x0"], d0, grid, T_o, np.repeat(toq[0], SPH),
@@ -537,7 +563,7 @@ def run(mc, ctx, members=40, seed=None, attr_members=6):
                        "p90": _r1(tq[2][:, i]), "sp": _r1(sp[:H * SPH:SPH, i])} for i, z in enumerate(ctx["zones"][:NC])],
             "price": {"p10": _r1(hr(pr_lo), 3), "p50": _r1(price_h, 3), "p90": _r1(hr(pr_hi), 3),
                       "known_h": int(known[:H * SPH].sum() // SPH)},
-            "daily": daily, "ev_windows": ev_days, "battery": bat, "island": island, "solar": solar,
+            "daily": daily, "ev_windows": ev_days, "flex_windows": flex_windows(hr(eff_price), grid[0], cfg), "battery": bat, "island": island, "solar": solar,
             "alerts": alerts, "comfort_alerts": alerts, "dhw_shift": dhw_shift_out, "autonomy": autonomy,
             "sources": {"sd_bias_w": _r1(sd_b, 0), "sd_d_w": _r1(sd_d, 0),
                         "week_kwh_sd": {"T_o": src_sd.get("T_o"), "zon": src_sd.get("zon"),
