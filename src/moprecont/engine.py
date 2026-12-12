@@ -1090,14 +1090,14 @@ class EngineCore:
                 summary["network"] = self._network_block(out, inp, summary, cfg)
             except Exception as err:          # the network view is diagnostics; never break the cycle
                 summary["network_error"] = repr(err)
+            summary["model"] = self._model_block()
+            summary["sources"] = self._sources_block(cfg)
+            self._maybe_outlook(cfg, summary)
             try:
                 summary["battery"] = self._battery_block(cfg)
             except Exception as err:          # never break the cycle for the battery view
                 summary["battery"] = {"error": repr(err)}
-            summary["health"] = self._health(cfg, summary)
-            summary["model"] = self._model_block()
-            summary["sources"] = self._sources_block(cfg)
-            self._maybe_outlook(cfg, summary)
+            summary["health"] = self._health(cfg, summary)       # after the battery: electric checks
             self._dirty = True
             return summary
         except Exception as err:
