@@ -1148,7 +1148,7 @@ class EngineCore:
         if v is None:
             v = _numv(cfg.get("feed_in_price"))
         if v is None:
-            v = _numv(cfg.get("export_price"))
+            v = _numv(cfg.get("export_price", 0.05))      # the control-settings default
         return v
 
     def _sell_series(self, cfg, grid):
@@ -1181,17 +1181,20 @@ class EngineCore:
         # produces more than the house uses, else from the grid
         led = self._track.get("battery_ledger")
         last = self._track.get("battery_last_kwh")
+        if led and led.get("kwh") and not led.get("eur") and price_now:
+            led = dict(led, eur=led["kwh"] * price_now)    # started without a price (1.4.0)
         if soc_kwh is not None:
             if last is not None and abs(soc_kwh - last) < s["cap"]:
                 pv_w = _numv(self._snum(cfg.get("pv"))) or 0.0
                 house_w = _numv(self._snum(cfg.get("house_power"))) or 0.0
                 src = "solar" if pv_w > house_w + 100 else "grid"
                 led = bat_mod.ledger_step(led, soc_kwh - last, src, price_now, sell_now)
-            elif led is None:
+            elif led is None and price_now is not None:
                 # first reading: the energy already in it at today's buy price, source unknown
                 led = {"kwh": soc_kwh, "eur": soc_kwh * float(price_now or 0.0), "solar_kwh": 0.0, "grid_kwh": soc_kwh}
-            self._track["battery_ledger"] = led
-            self._track["battery_last_kwh"] = soc_kwh
+            if led is not None:
+                self._track["battery_ledger"] = led
+                self._track["battery_last_kwh"] = soc_kwh
         bp = (self._act.get("outlook") or {}).get("battery") or {}
         t0 = float((self._act.get("outlook") or {}).get("t0") or (self._act.get("outlook") or {}).get("t") or now)
         h = max(0, int((now - t0) // 3600))
