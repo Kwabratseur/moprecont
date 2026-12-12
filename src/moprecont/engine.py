@@ -1907,7 +1907,10 @@ class EngineCore:
     def _maybe_outlook(self, cfg, summary):
         """Run the 7-day outlook at most once an hour (AppDaemon OutlookMixin, hourly job)."""
         now = time.time()
-        if now - float(self._act.get("outlook_t") or 0.0) < 3600 and self._act.get("outlook"):
+        prev = self._act.get("outlook") or {}
+        # an outlook that failed (e.g. asked for right after a restart, before the first plan) is
+        # retried on the next cycle instead of being kept for an hour
+        if now - float(self._act.get("outlook_t") or 0.0) < 3600 and prev and not prev.get("error"):
             summary["outlook"] = self._act["outlook"]
             return
         try:
