@@ -19,6 +19,7 @@ LEVEL_TEXT = {
     2: "+ temperatuur en klepstand per kamer",
     3: "+ interne warmtepompdata en aanvoer-setpoint",
     4: "+ ventilatie, zon, interne winst en prijsverwachting",
+    5: "+ thuisbatterij, PV en EV-lader: alles elektrisch",
 }
 LEVEL_GAINS = {
     0: "RC-model, voorverwarmtijd, afkoeltijd bij stroomuitval",
@@ -26,6 +27,7 @@ LEVEL_GAINS = {
     2: "gekoppeld netwerk per kamer, voorspelfout per kamer",
     3: "stooklijn- en COP-fit, tapwaterdetectie, aanvoertemperatuur sturen",
     4: "volledig model incl. eilandbedrijf",
+    5: "warmte en stroom samen gepland: batterij sturen, EV en flexibele lasten op prijs en zon",
 }
 
 # role, config key, needed for level, critical for a fit
@@ -49,7 +51,9 @@ ROLES = [
     ("PV-verwachting", "solcast_days", None, False),
     ("Vrijgave-thermostaat", "master", None, False),
     ("Thuisbatterij", "battery_soc", None, False),
-    ("EV-laadplan", "ev_plan", None, False),
+    ("EV-laadplan", "ev_plan", 5, False),
+    ("PV-vermogen", "pv", 5, False),
+    ("Batterij-vermogen (schrijven)", "battery_power", 5, False),
 ]
 
 
@@ -119,6 +123,8 @@ def detect(cfg, zones, uncontrolled=(), get_state=None):
         "solcast_days": cfg.get("solcast_days") or cfg.get("solcast_now"),
         "master": cfg.get("master"), "battery_soc": cfg.get("battery_soc"),
         "ev_plan": ev.get("plan") or ev.get("entity"), "ev_soc": ev.get("soc"),
+        "pv": cfg.get("pv") or cfg.get("solcast_now"),
+        "battery_power": (ex.get("battery") or {}).get("power"),
     }
     ents = lambda k: [e for e in (c.get(k) if isinstance(c.get(k), list) else [c.get(k)]) if e]
     has = lambda k: any(_exists(get_state, e) for e in ents(k))
@@ -144,6 +150,8 @@ def detect(cfg, zones, uncontrolled=(), get_state=None):
         "master": has("master"),
         "battery": has("battery_soc") and bool(cfg.get("battery_capacity_kwh")),
         "ev": has("ev_plan") or has("ev_soc"),
+        "pv": has("pv"),
+        "battery_control": has("battery_power"),
     }
     need = {
         0: caps["zones"] >= 1 and caps["outdoor"],
@@ -151,15 +159,17 @@ def detect(cfg, zones, uncontrolled=(), get_state=None):
         2: caps["zones"] >= 2 and caps["valves"] >= 2,
         3: caps["hp_thermal"] and caps["hp_internal"] and caps["supply_control"],
         4: caps["ventilation"] and caps["solar"] and caps["internal"] and caps["price_forecast"],
+        # all electric: heat pump + PV + a controllable home battery + EV charger
+        5: caps["battery"] and caps["battery_control"] and caps["pv"] and caps["ev"] and caps["hp_electric"],
     }
     level = -1
-    for lv in range(5):
+    for lv in range(6):
         if need[lv]:
             level = lv
         else:
             break
     missing_next = []
-    if level < 4:
+    if level < 5:
         nxt = level + 1
         for role, key, lv, _ in ROLES:
             if lv == nxt and not has(key):
@@ -169,6 +179,8 @@ def detect(cfg, zones, uncontrolled=(), get_state=None):
         if nxt == 4 and caps["price"] and not caps["price_forecast"]:
             # the price sensor exists, so the role loop above skips it, but level 4 needs its forecast
             missing_next.append(PRICE_FORECAST_MISSING)
+        if nxt == 5 and not caps["battery"]:
+            missing_next.append("Thuisbatterij (laadtoestand + capaciteit)")
         if nxt == 2:
             if caps["zones"] < 2:
                 missing_next.append("tweede kamer met thermostaat")

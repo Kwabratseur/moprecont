@@ -27,6 +27,7 @@ pip install moprecont
 | `moprecont.health`, `moprecont.cycles`, `moprecont.ring`, `moprecont.forecast`, `moprecont.house` | Health checks, compressor cycles, past ring buffer, forecast parsing, house description |
 | `moprecont.engine` | **`EngineCore`**: the whole cycle (read states → estimate → plan → decide fan/blinds/cooling/DHW/EV), outlook, fit bookkeeping, trust, presence, learning. A host subclasses it and supplies the I/O (see below) |
 | `moprecont.series`, `moprecont.week` | History rows → grid series; the 8-day measured dataset |
+| `moprecont.battery` | Home battery: 7-day optimised schedule (own use / lower bill / arbitrage) on buy and sell price, safety floor (raised on a cold snap), EV and flexible-load reserves, a reason per hour, and the value of the stored energy (cost basis by source, worth sold now, worth at the next peak) |
 | `moprecont.sources`, `moprecont.storage` | Heat source per end-use (heat pump, gas boiler, electric, district) with its price and efficiency; water storage for space heating (buffer, system water, combi tank with tap water, solar collector) as a model state the optimiser can charge |
 | `moprecont.companions`, `moprecont.const` | HAEO/HAFO links and suggestions; shared constants (control entity ids, data-format version) |
 

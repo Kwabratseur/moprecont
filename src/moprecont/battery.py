@@ -1,0 +1,238 @@
+"""Home battery: a 7-day optimised schedule, a safety floor, reserves per goal, and the value of the
+energy it holds.
+
+Settings (``settings()`` merges the config with the live control entities)::
+
+    battery_capacity_kwh: 10        # usable capacity
+    battery_max_w: 5000             # charge power; battery_max_discharge_w defaults to the same
+    battery_eta: 0.95               # one-way efficiency (charge and discharge each)
+    battery_wear_eur_kwh: 0.02      # wear per kWh through the battery (discharge side)
+    battery_mode: bill              # own_use | bill | arbitrage
+    battery_safety_pct: 20          # never planned below this (power cuts); raised on a cold snap/storm
+    battery_reserve_ev_kwh: 0       # kept for the EV until its charging hours
+    battery_reserve_flex_kwh: 0     # kept for flexible loads (hot water, buffer) until they run
+    battery_backup_hours: 0         # >0: safety floor = the house's p90 use (heat, hot water,
+                                    # essentials) over this many hours, instead of a fixed %
+    battery_grid_cap_w: 0           # optional peak shaving: import above this costs a penalty (0 = off)
+
+Modes:
+  own_use    the battery only takes solar surplus and only covers the house's own use
+  bill       also charges from the grid when that is cheaper later (no export from the battery)
+  arbitrage  also sells back to the grid when the spread beats losses and wear
+
+The schedule is a dynamic programme over the state of charge (0.1 kWh grid, hourly, 7 days) on the
+buy and sell price per hour, the p50 house load (heat pump, hot water, EV included) and the p50
+solar forecast. Every hour gets a short reason, so the dashboard can say what was decided and why.
+"""
+import numpy as np
+
+MODES = ("own_use", "bill", "arbitrage")
+DEFAULTS = {"battery_max_w": 5000.0, "battery_eta": 0.95, "battery_wear_eur_kwh": 0.02,
+            "battery_mode": "bill", "battery_safety_pct": 10.0,
+            "battery_reserve_ev_kwh": 0.0, "battery_reserve_flex_kwh": 0.0, "battery_grid_cap_w": 0.0,
+            "battery_backup_hours": 0.0}
+STEP_KWH = 0.1
+
+
+def _f(v, d=None):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return d
+
+
+def settings(cfg, live=None):
+    """Battery settings from the config, overridden by live values (the control entities);
+    None without a capacity."""
+    cfg = dict(cfg or {})
+    cap = _f(cfg.get("battery_capacity_kwh"), 0.0) or 0.0
+    if cap <= 0:
+        return None
+    s = {k: cfg.get(k, v) for k, v in DEFAULTS.items()}
+    # the old outlook key battery_reserve (fraction) is the safety floor when no pct is set
+    if cfg.get("battery_safety_pct") is None and cfg.get("battery_reserve") is not None:
+        s["battery_safety_pct"] = 100.0 * float(cfg["battery_reserve"])
+    for k, v in (live or {}).items():
+        if v is not None:
+            s[k] = v
+    s["cap"] = cap
+    s["max_c"] = _f(s["battery_max_w"], 5000.0)
+    s["max_d"] = _f(cfg.get("battery_max_discharge_w"), s["max_c"])
+    s["eta"] = min(1.0, max(0.5, _f(s["battery_eta"], 0.95)))
+    s["wear"] = max(0.0, _f(s["battery_wear_eur_kwh"], 0.02))
+    s["mode"] = s["battery_mode"] if s["battery_mode"] in MODES else "bill"
+    s["safety_kwh"] = cap * min(100.0, max(0.0, _f(s["battery_safety_pct"], 10.0))) / 100.0
+    s["ev_kwh"] = max(0.0, _f(s["battery_reserve_ev_kwh"], 0.0))
+    s["flex_kwh"] = max(0.0, _f(s["battery_reserve_flex_kwh"], 0.0))
+    s["grid_cap_w"] = max(0.0, _f(s["battery_grid_cap_w"], 0.0) or 0.0)
+    s["backup_h"] = max(0.0, _f(s["battery_backup_hours"], 0.0) or 0.0)
+    return s
+
+
+def backup_floor(s, load_p90_w):
+    """Safety floor for backup_h hours of the house's p90 use ahead (kWh after discharge losses),
+    capped at the capacity; None when backup hours are not set."""
+    hrs = int(round(s.get("backup_h") or 0))
+    if hrs <= 0 or load_p90_w is None:
+        return None
+    L = np.maximum(np.asarray(load_p90_w, float), 0.0) / 1000.0
+    win = np.array([L[h:h + hrs].sum() for h in range(len(L))]) / s["eta"]
+    return np.minimum(win, s["cap"])
+
+
+def floors(s, H, ev_h=None, flex_h=None, snap_strength=0.0, backup=None):
+    """Lowest planned charge per hour (kWh): the safety floor (up to +50 % of the gap to full on a
+    cold snap), plus the EV reserve until its next charging hour and the flex reserve until the next
+    hour a flexible load runs (the reserve is released in those hours)."""
+    cap = s["cap"]
+    safety = s["safety_kwh"] + max(0.0, min(1.0, snap_strength)) * 0.5 * max(0.0, cap - s["safety_kwh"])
+    fl = np.full(H, safety)
+    if backup is not None and len(backup):
+        fl = np.maximum(fl, np.resize(np.asarray(backup, float), H))
+    for res, use in ((s["ev_kwh"], ev_h), (s["flex_kwh"], flex_h)):
+        if res <= 0:
+            continue
+        use = np.zeros(H, bool) if use is None else (np.asarray(use, float)[:H] > 50.0)
+        use = np.pad(use, (0, max(0, H - len(use))))
+        fl = fl + np.where(use, 0.0, res)
+    return np.minimum(fl, cap)
+
+
+def optimise(buy, sell, load, pv, s, soc_kwh=None, ev_h=None, flex_h=None, snap_strength=0.0, load_p90=None):
+    """Hourly schedule for len(buy) hours. Returns plan_w (+ charge), soc_kwh (end of each hour),
+    grid_w, reasons, costs with and without the battery, floor_kwh."""
+    buy = np.asarray(buy, float)
+    H = len(buy)
+    sell = np.full(H, 0.0) if sell is None else np.resize(np.asarray(sell, float), H)
+    load = np.maximum(np.resize(np.asarray(load, float), H), 0.0)
+    pv = np.maximum(np.resize(np.asarray(pv, float), H), 0.0) if pv is not None else np.zeros(H)
+    cap, eta, wear, mode = s["cap"], s["eta"], s["wear"], s["mode"]
+    n = int(round(cap / STEP_KWH)) + 1
+    levels = np.arange(n) * STEP_KWH
+    soc0 = 0.5 * cap if soc_kwh is None else min(cap, max(0.0, float(soc_kwh)))
+    fl = floors(s, H, ev_h, flex_h, snap_strength,
+                backup_floor(s, load if load_p90 is None else np.resize(np.asarray(load_p90, float), H)))
+    # below the floor now: the floor rises as fast as the battery can charge (stays feasible)
+    fl = np.minimum(fl, soc0 + np.arange(1, H + 1) * s["max_c"] / 1000.0 * eta)
+    net = load - pv                                      # W the house needs (+) or has spare (-)
+    # terminal value: what a kWh left over is worth later (median buy price after losses)
+    v_end = float(np.median(buy)) * eta - wear
+    INF = 1e18
+    V = np.where(levels >= fl[-1] - 1e-9, levels * max(v_end, 0.0) * -1.0, INF)   # cost-to-go
+    best = np.zeros((H, n), dtype=np.int32)
+    dmax_c = int(s["max_c"] / 1000.0 / STEP_KWH)
+    dmax_d = int(s["max_d"] / 1000.0 / STEP_KWH)
+    for h in range(H - 1, -1, -1):
+        Vn = np.full(n, INF)
+        bn = np.zeros(n, dtype=np.int32)
+        surplus_kwh = max(0.0, -net[h]) / 1000.0
+        need_kwh = max(0.0, net[h]) / 1000.0
+        for i in range(n):
+            lo = max(0, i - dmax_d)
+            hi = min(n - 1, i + dmax_c)
+            js = np.arange(lo, hi + 1)
+            d = (js - i) * STEP_KWH                      # change of stored energy (kWh)
+            ch = np.maximum(d, 0.0) / eta                # drawn to charge
+            dis = np.maximum(-d, 0.0) * eta              # delivered by discharge
+            ok = levels[js] >= fl[h] - 1e-9
+            if mode == "own_use":
+                ok &= ch <= surplus_kwh + 1e-9
+            if mode != "arbitrage":
+                ok &= dis <= need_kwh + 1e-9
+            g = net[h] / 1000.0 + ch - dis               # grid kWh (+ import)
+            cost = np.where(g > 0, g * buy[h], g * sell[h]) + dis / eta * wear
+            if s.get("grid_cap_w"):
+                # peak shaving: every kWh imported above the cap costs 1 EUR (soft: stays feasible)
+                cost = cost + np.maximum(g - s["grid_cap_w"] / 1000.0, 0.0) * 1.0
+            tot = np.where(ok, cost + V[js], INF)
+            k = int(np.argmin(tot))
+            Vn[i], bn[i] = tot[k], js[k]
+        V = Vn
+        best[h] = bn
+    i = min(n - 1, int(round(soc0 / STEP_KWH)))
+    plan = np.zeros(H)
+    socs = np.zeros(H)
+    grid = np.zeros(H)
+    reasons = []
+    for h in range(H):
+        j = int(best[h, i])
+        d = (j - i) * STEP_KWH
+        p = d / eta * 1000.0 if d > 0 else d * eta * 1000.0
+        plan[h], socs[h] = p, levels[j]
+        grid[h] = net[h] + p
+        reasons.append(_reason(h, p, net[h], buy, sell, levels[j], fl[h], mode, s.get("grid_cap_w", 0.0)))
+        i = j
+    base_cost = float(np.sum(np.where(net > 0, net * buy, net * sell)) / 1000.0)
+    with_cost = float(np.sum(np.where(grid > 0, grid * buy, grid * sell)) / 1000.0)
+    return {"plan_w": [round(float(x)) for x in plan], "soc_kwh": [round(float(x), 2) for x in socs],
+            "grid_w": [round(float(x)) for x in grid], "floor_kwh": [round(float(x), 2) for x in fl],
+            "reasons": reasons, "cost_without_eur": round(base_cost, 2), "cost_with_eur": round(with_cost, 2),
+            "week_saving_eur": round(base_cost - with_cost, 2), "end_soc_kwh": round(float(socs[-1]), 1),
+            "cap_kwh": s["cap"], "max_w": s["max_c"], "mode": mode, "safety_kwh": round(s["safety_kwh"], 2),
+            "reserve_ev_kwh": s["ev_kwh"], "reserve_flex_kwh": s["flex_kwh"], "backup_hours": s["backup_h"], "grid_cap_w": s["grid_cap_w"]}
+
+
+def _reason(h, p, net, buy, sell, soc, floor, mode, cap_w=0.0):
+    """Short reason for hour h (English; the dashboard translates)."""
+    nxt = buy[h:h + 24]
+    peak = float(nxt.max()) if len(nxt) else buy[h]
+    if p > 50:
+        if net < -50 and p <= -net + 50:
+            return "charge: solar surplus"
+        return f"charge: {buy[h]:.2f} €/kWh now, up to {peak:.2f} later"
+    if p < -50 and cap_w and net > cap_w:
+        return "discharge: keeps the grid import under the cap"
+    if p < -50:
+        if net + p < -50:
+            return f"sell: {sell[h]:.2f} €/kWh"
+        return f"discharge: covers the house at {buy[h]:.2f} €/kWh"
+    if soc <= floor + 0.05:
+        return "hold: at the safety/reserve floor"
+    return "hold: no price gain after losses" if mode != "own_use" else "hold: no surplus to store"
+
+
+def ledger_step(led, d_kwh, source, price_buy, price_sell):
+    """Value of the stored energy: running energy and cost basis. ``d_kwh`` is the change of the
+    stored energy since the last step (+ charge); ``source`` 'solar' (valued at the sell price given
+    up) or 'grid' (the buy price paid). Discharge removes energy at the average cost."""
+    led = dict(led or {"kwh": 0.0, "eur": 0.0, "solar_kwh": 0.0, "grid_kwh": 0.0})
+    if d_kwh > 0:
+        price = price_sell if source == "solar" else price_buy
+        led["kwh"] += d_kwh
+        led["eur"] += d_kwh * float(price or 0.0)
+        led[f"{source}_kwh"] = led.get(f"{source}_kwh", 0.0) + d_kwh
+    elif d_kwh < 0 and led["kwh"] > 0:
+        f = max(0.0, (led["kwh"] + d_kwh) / led["kwh"])
+        for k in ("kwh", "eur", "solar_kwh", "grid_kwh"):
+            led[k] = led.get(k, 0.0) * f
+    return led
+
+
+def value_summary(led, soc_kwh, buy_next, sell_now, eta=0.95, wear=0.02):
+    """What the stored energy cost, is worth sold now, and saves at the next expensive moment."""
+    if soc_kwh is None:
+        return None
+    led = led or {}
+    kwh = float(soc_kwh)
+    avg = (led.get("eur", 0.0) / led["kwh"]) if led.get("kwh") else None
+    peak = float(np.max(buy_next)) if buy_next is not None and len(buy_next) else None
+    tot = led.get("solar_kwh", 0.0) + led.get("grid_kwh", 0.0)
+    return {"kwh": round(kwh, 2),
+            "avg_cost_eur_kwh": None if avg is None else round(avg, 3),
+            "value_sell_eur": None if sell_now is None else round(kwh * eta * float(sell_now), 2),
+            "value_peak_eur": None if peak is None else round(kwh * (eta * peak - wear), 2),
+            "solar_share": None if not tot else round(led.get("solar_kwh", 0.0) / tot, 2)}
+
+
+def flex_windows(price_eff_h, hours=(2, 3), horizon=24):
+    """Best start for a flexible appliance (dryer, washer, oven) in the next horizon hours on the
+    effective price (solar surplus at its export value): {hours: {start_h, avg_price}}."""
+    p = np.asarray(price_eff_h, float)[:horizon]
+    out = {}
+    for d in hours:
+        if len(p) < d:
+            continue
+        avg = np.convolve(p, np.ones(d) / d, mode="valid")
+        k = int(np.argmin(avg))
+        out[int(d)] = {"start_h": k, "avg_price": round(float(avg[k]), 3)}
+    return out

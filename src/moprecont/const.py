@@ -147,6 +147,12 @@ ENT_PRECOOL = "switch.mpc_heating_precool"                 # cool ahead of a hea
 ENT_ANT_COLD = "switch.mpc_heating_anticipate_cold_snap"   # react to a cold snap in the outlook
 ENT_ANT_HEAT = "switch.mpc_heating_anticipate_heatwave"    # react to a heatwave in the outlook
 ENT_PV_POLICY = "select.mpc_heating_pv_policy"             # solar surplus policy (overrides the option)
+# home battery (Electric goals)
+ENT_BAT_MODE = "select.mpc_heating_battery_mode"              # own_use | bill | arbitrage
+ENT_BAT_SAFETY = "number.mpc_heating_battery_safety"          # % kept for power cuts
+ENT_BAT_RES_EV = "number.mpc_heating_battery_reserve_ev"      # kWh kept for the EV
+ENT_BAT_RES_FLEX = "number.mpc_heating_battery_reserve_flex"  # kWh kept for flexible loads
+ENT_BAT_CONTROL = "switch.mpc_heating_battery_control"        # off = plan only (shadow)
 ENT_DHW_PLAN = "switch.mpc_heating_tapwater_plan"            # on: plan the boiler around the shower window
 ENT_DHW_READY = "time.mpc_heating_tapwater_klaar"            # hot water ready at (weekdays)
 ENT_DHW_UNTIL = "time.mpc_heating_tapwater_tot"              # ... and enough of it until
