@@ -787,7 +787,15 @@ def electric_checks(out, cfg, get_state, bat, outlook):
     gp = cfg.get("grid_power")
     if gp and get_state is not None:
         ents = [gp] if isinstance(gp, str) else list(gp)
-        vals = [_val(get_state, e) for e in ents]
+
+        def _w(e):
+            v = _val(get_state, e)
+            try:
+                u = str(get_state(e, "unit_of_measurement") or "").lower()
+            except TypeError:
+                u = ""
+            return None if v is None else (v * 1000.0 if u == "kw" else v)
+        vals = [_w(e) for e in ents]
         vals = [v for v in vals if v is not None]
         pv, house = _val(get_state, cfg.get("pv")), _val(get_state, cfg.get("house_power"))
         if not vals:
