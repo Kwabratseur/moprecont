@@ -4,6 +4,8 @@
 It is the engine behind [HeatMind](https://github.com/Kwabratseur/HeatMind), the Home Assistant
 integration, split out so it can be tested, reused and simulated outside Home Assistant.
 
+> 📖 **Setting up HeatMind? Follow the [step-by-step Setup guide](https://github.com/Kwabratseur/HeatMind/wiki/Setup-guide)** — every wizard screen and field explained.
+
 ```
 pip install moprecont
 ```
@@ -106,6 +108,14 @@ keeps the car off the battery; `grid_power` decides solar vs grid charging; a st
 (`storm_warning` or forecast wind ≥ `storm_wind_kmh`) raises the safety floor like a cold snap;
 `backup_shed` lists switches to turn off during a power cut; the block carries today's savings and
 the next changes.
+
+Since 1.6: `grid_power` may be a list (a smart meter's import per tariff, summed; kW scaled to W)
+with `grid_export` (export per tariff) subtracted; the heat pump's compressor frequency is optional
+(without it the electric power above `hp_running_w`, 300 W, says when it runs); `moprecont.compare`
+puts HAEO's planned charge (`compare_battery_soc`), HAFO's load forecasts (`compare_load`, summed) and
+HAEO's cost (`compare_cost`) next to HeatMind's plan; health has electric sanity checks (charge entity
+and unit, capacity in Wh, grid-meter sign, sell above buy, control without a power entity, grid
+status, comparison entities without a forecast).
 
 Every hour gets a reason ("charge: 0.10 €/kWh now, up to 0.38 later"); `ledger_step` / `value_summary`
 track what the stored energy cost (by source) and is worth; `tradeoff()` sweeps trading x safety for

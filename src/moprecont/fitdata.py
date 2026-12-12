@@ -34,7 +34,7 @@ def caps(cfg):
     """What the installation measures (AppDaemon level caps)."""
     cfg = cfg or {}
     return {"hp_thermal": bool(cfg.get("hp_capacity_kw")), "hp_electric": bool(cfg.get("hp_power")),
-            "hp_internal": bool(cfg.get("hp_outlet") and cfg.get("hp_compressor")),
+            "hp_internal": bool(cfg.get("hp_outlet") and (cfg.get("hp_compressor") or cfg.get("hp_power"))),
             "supply_control": bool(cfg.get("supply_setpoint"))}
 
 
@@ -68,12 +68,30 @@ def heat_source(cfg, week=None):
     return "nominal"
 
 
+HP_RUNNING_W = 300.0       # without a compressor-frequency sensor: running above this electric power
+
+
+def run_col(week, cfg=None):
+    """The 'is it running' signal: the compressor frequency when there is one, else the heat pump's
+    electric power above hp_running_w (300 W) mapped to 30 / 0 (a frequency is not required)."""
+    week = week or {}
+    comp = week.get("comp")
+    if comp is not None:
+        return np.asarray(comp, float)
+    P = week.get("P")
+    if P is None:
+        return None
+    thr = float((cfg or {}).get("hp_running_w") or HP_RUNNING_W)
+    P = np.asarray(P, float)
+    return np.where(np.isfinite(P), np.where(P > thr, 30.0, 0.0), np.nan)
+
+
 def data_caps(cfg, week):
     """caps() narrowed to what the week dataset really measured."""
     c = caps(cfg)
     c["hp_thermal"] = c["hp_thermal"] and _covered(week, "Qhp")
     c["hp_electric"] = c["hp_electric"] and _covered(week, "P")
-    c["hp_internal"] = c["hp_internal"] and _covered(week, "outlet") and (week or {}).get("comp") is not None
+    c["hp_internal"] = c["hp_internal"] and _covered(week, "outlet") and run_col(week, cfg) is not None
     return c
 
 
@@ -215,7 +233,7 @@ def dhw_series(week, cfg, n):
         rise = np.concatenate([[np.nan], np.diff(np.asarray(tank, float)) * 4.0])
         if np.isfinite(rise).mean() > 0.5:
             flags = np.where(np.isnan(rise), np.nan, (rise > thr).astype(float))
-    out, ssp, comp = week.get("outlet"), week.get("sup_sp"), week.get("comp")
+    out, ssp, comp = week.get("outlet"), week.get("sup_sp"), run_col(week, cfg)
     if out is not None and ssp is not None and comp is not None:
         ok = np.isfinite(out) & np.isfinite(ssp) & np.isfinite(comp)
         hot = np.where(ok, ((out - ssp > k) & (comp > 5)).astype(float), np.nan)
@@ -264,7 +282,8 @@ def build(week, cfg, house, mc, plant):
     T_o = col("T_o")
     if np.isnan(T_o).mean() > 0.2 and "T_o_fb" in week:
         T_o = np.where(np.isnan(T_o), col("T_o_fb") - 1.7, T_o)
-    comp, outlet = col("comp"), col("outlet")
+    rc = run_col(week, cfg)
+    comp, outlet = (np.asarray(rc, float) if rc is not None else nan.copy()), col("outlet")
     sup_sp = col("sup_sp")
     c = caps(cfg)
     av = {"thermostaten": float(np.isfinite(Tz[:, :len(zones)]).mean()),
