@@ -176,3 +176,12 @@ def test_short_replan_ends_near_the_long_plan():
     s = b.settings({"battery_capacity_kwh": 10})
     r = b.optimise(buy[:12], sell[:12], load[:12], pv[:12], s, soc_kwh=2.0, end_soc_kwh=8.0)
     assert r["soc_kwh"][-1] >= 7.9
+
+
+def test_trading_from_the_config_counts():
+    """The battery benchmark found settings() ignored battery_trading from the config (only the live
+    slider value counted), so a config-only setup always ran at 'lower bill'."""
+    assert b.settings({"battery_capacity_kwh": 10, "battery_trading": 1.0})["trading"] == 1.0
+    assert b.settings({"battery_capacity_kwh": 10, "battery_trading": 1.0})["mode"] == "arbitrage"
+    assert b.settings({"battery_capacity_kwh": 10})["trading"] == 0.5          # mode default: bill
+    assert b.settings({"battery_capacity_kwh": 10, "battery_trading": 1.0}, {"battery_trading": 0.0})["trading"] == 0.0

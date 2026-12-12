@@ -1,0 +1,32 @@
+# Battery gate: moprecont's battery planner against naive / self-consumption / LP-on-forecasts /
+# perfect-foresight controllers on 4 synthetic houses x 4 weeks of Dutch day-ahead prices
+# (bench/battery_bench.py). Fails when moprecont keeps less than GATE_MIN_CAPTURE of the maximum
+# saving on any house, or does worse than plain self-consumption. Seeded: results are reproducible.
+name: battery-gate
+on:
+  pull_request:
+    paths: [src/moprecont/battery.py, src/moprecont/engine.py, bench/**, pyproject.toml,
+            .github/workflows/battery-gate.yml]
+  workflow_dispatch:
+
+concurrency:
+  group: battery-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[bench]"
+      - run: python -m bench.battery_bench --gate --out /tmp/battery_bench.json
+      - run: python -m bench.cards battery --out /tmp/battery_benchmark.png /tmp/battery_bench.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: battery-bench
+          path: /tmp/battery_bench*

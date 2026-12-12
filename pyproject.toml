@@ -31,7 +31,7 @@ Issues = "https://github.com/Kwabratseur/moprecont/issues"
 
 [project.optional-dependencies]
 test = ["pytest>=8"]
-bench = ["fmpy>=0.3.20"]   # BOPTEST benchmark: drive the test-case FMUs without Docker (bench/)
+bench = ["fmpy>=0.3.20", "scipy>=1.11", "matplotlib>=3.8"]   # BOPTEST + battery benchmarks and their cards (bench/)
 
 [tool.hatch.version]
 path = "src/moprecont/__init__.py"
