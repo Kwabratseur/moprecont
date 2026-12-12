@@ -78,6 +78,32 @@ A release is a change of `__version__` in `src/moprecont/__init__.py` on `main`:
 workflow then tests, builds, tags `vX.Y.Z`, creates a GitHub release and publishes to PyPI.
 Pull requests labelled `automerge` merge themselves once they are out of draft and the tests pass.
 
+## Home battery (1.3, 1.4)
+
+`moprecont.battery.optimise()` plans the battery hour by hour over 7 days (dynamic programme over the
+state of charge) on the buy and sell price, the p50 house load and solar:
+
+```yaml
+battery_capacity_kwh: 32
+battery_max_w: 5000             # battery_max_discharge_w defaults to the same
+battery_eta: 0.95               # one way
+battery_wear_eur_kwh: 0.02
+battery_trading: 0.5            # 0 own use .. 0.5 lower bill .. 1 arbitrage (continuous)
+battery_safety_pct: 20          # kept for power cuts, raised before a cold snap
+battery_backup_hours: 24        # >0: keep this many hours of the house's p90 use instead
+battery_reserve_ev_kwh: 5       # kept until the EV charges
+battery_reserve_flex_kwh: 2     # kept until hot water / flexible loads run
+battery_grid_cap_w: 0           # peak shaving (0 = off)
+feed_in_entity: sensor.sell     # dynamic sell price (forecast attributes like the buy price)
+grid_status: binary_sensor.grid # power failure -> backup mode
+```
+
+Every hour gets a reason ("charge: 0.10 €/kWh now, up to 0.38 later"); `ledger_step` / `value_summary`
+track what the stored energy cost (by source) and is worth; `tradeoff()` sweeps trading x safety for
+the dashboard's cross chart; `flex_windows` gives the cheapest start for appliances. In backup mode
+(grid down) the engine lowers the rooms to `backup_setpoint`, keeps the boiler at its minimum and
+reports the hours left. Health level 5 = heat pump + PV + controllable battery + EV.
+
 ## Water storage (1.2)
 
 Hot water that heats up with the supply — a buffer tank, the water in pipes and radiators, or a
