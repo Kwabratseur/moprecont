@@ -371,3 +371,14 @@ def test_electric_sanity_checks():
     assert c["grid_status"]["status"] == "warn"
     c = _checks({"compare_load": "sensor.hafo"}, {}, {"compare": {}})
     assert c["compare_load"]["status"] == "info"
+
+
+def test_backup_ends_when_grid_status_is_removed_but_not_when_unreadable():
+    """Cende 2026-12-12: the inverter showed 'no grid' before it was wired to the grid; removing
+    grid_status in the options must end backup mode. An unreadable entity keeps it on."""
+    h = Host({"binary_sensor.grid": "off"})
+    cfg = dict(CFG, grid_status="binary_sensor.grid", backup_setpoint=18.0)
+    assert h._backup_adjust([21.0], cfg) == [18.0]
+    assert h._backup_adjust([21.0], dict(cfg, grid_status="sensor.gone")) == [18.0]
+    assert h._backup_adjust([21.0], dict(CFG, backup_setpoint=18.0)) == [21.0]
+    assert h._act["backup"]["active"] is False and "ended" in h._act["backup"]
