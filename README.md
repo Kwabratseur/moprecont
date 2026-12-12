@@ -27,6 +27,7 @@ pip install moprecont
 | `moprecont.health`, `moprecont.cycles`, `moprecont.ring`, `moprecont.forecast`, `moprecont.house` | Health checks, compressor cycles, past ring buffer, forecast parsing, house description |
 | `moprecont.engine` | **`EngineCore`**: the whole cycle (read states → estimate → plan → decide fan/blinds/cooling/DHW/EV), outlook, fit bookkeeping, trust, presence, learning. A host subclasses it and supplies the I/O (see below) |
 | `moprecont.series`, `moprecont.week` | History rows → grid series; the 8-day measured dataset |
+| `moprecont.sources`, `moprecont.storage` | Heat source per end-use (heat pump, gas boiler, electric, district) with its price and efficiency; water storage for space heating (buffer, system water, combi tank with tap water, solar collector) as a model state the optimiser can charge |
 | `moprecont.companions`, `moprecont.const` | HAEO/HAFO links and suggestions; shared constants (control entity ids, data-format version) |
 
 ## Minimal example
@@ -76,6 +77,29 @@ A release is a change of `__version__` in `src/moprecont/__init__.py` on `main`:
 workflow then tests, builds, tags `vX.Y.Z`, creates a GitHub release and publishes to PyPI.
 Pull requests labelled `automerge` merge themselves once they are out of draft and the tests pass.
 
+## Water storage (1.2)
+
+Hot water that heats up with the supply — a buffer tank, the water in pipes and radiators, or a
+tank that serves both the taps and the heating — is a state in the model when the config has a
+`storage` block:
+
+```yaml
+storage:
+  volume_l: 200          # litres that heat up with the supply (buffer + pipes + emitters)
+  kind: system           # system | buffer | combi (combi: tap water comes out of the same tank)
+  sensor: sensor.buffer  # optional: its temperature now (else the supply temperature)
+  ua_w_k: 2.0            # optional standing loss, W/K (default 0.01 W/K per litre)
+  t_max: 75              # optional highest water temperature (°C)
+  collector_m2: 4        # optional solar collector on this water (PV forecast as irradiance proxy)
+  collector_eta: 0.5
+```
+
+Whatever heats it (heat pump, gas boiler as after-heater, electric element, district heat: the
+source per end-use sets price and efficiency) charges it towards the supply decision; the emitters
+draw from it, so a higher supply in cheap hours stores heat for later, and the water left at the
+end of the horizon counts in the terminal value. Without the block the model is unchanged. The
+standing loss is not fitted yet (default or `ua_w_k`).
+
 ## Benchmarking against BOPTEST
 
 `bench/` contains a Docker-free BOPTEST harness: the test-case FMUs (committed in the
@@ -118,10 +142,13 @@ see `bench/boptest_env.py`).
 `CITATION.cff` is included, so GitHub's "Cite this repository" button works. 
 DOI: https://doi.org/10.5281/zenodo.25056047
 
+CI gate (3-day evaluation, `.github/workflows/boptest-gate.yml`) on 1.2.0, cost vs baseline:
+heat pump −39.5 %, `bestest_air` −26.6 %, multizone gas boiler −33.0 %, two-zone apartment
+−28.3 %, `bestest_hydronic` −14.1 % (still planned on the COP valuation, see issue #55).
+
 ## Status
 
-0.x: the API follows what HeatMind needs and may change between minor versions. The modules were
-moved from the HeatMind integration unchanged apart from package-relative imports; HeatMind will
-depend on a pinned version.
+1.x (Production/Stable since 1.0.0): HeatMind pins an exact version. Minor versions add features;
+the config keys stay backwards compatible.
 
 MIT licensed. AI assistance in development is disclosed in the HeatMind repository.
