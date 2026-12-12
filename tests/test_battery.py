@@ -1,0 +1,73 @@
+import os
+import sys
+import time
+
+import numpy as np
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+from moprecont import battery as b
+
+
+def _day(n_days=2):
+    h = np.arange(24 * n_days) % 24
+    buy = np.where((h >= 1) & (h <= 5), 0.10, np.where((h >= 17) & (h <= 20), 0.40, 0.25))
+    sell = buy - 0.05
+    load = np.full(len(h), 500.0)
+    pv = np.where((h >= 10) & (h <= 15), 2500.0, 0.0)
+    return buy, sell, load, pv
+
+
+def test_settings_and_modes():
+    assert b.settings({}) is None
+    s = b.settings({"battery_capacity_kwh": 10, "battery_reserve": 0.2}, {"battery_mode": "arbitrage"})
+    assert s["mode"] == "arbitrage" and abs(s["safety_kwh"] - 2.0) < 1e-9
+
+
+def test_bill_mode_charges_cheap_never_exports():
+    buy, sell, load, pv = _day()
+    s = b.settings({"battery_capacity_kwh": 10, "battery_mode": "bill", "battery_safety_pct": 20})
+    t = time.time()
+    r = b.optimise(buy, sell, load, pv, s, soc_kwh=5.0)
+    assert time.time() - t < 5
+    assert r["week_saving_eur"] > 0
+    assert min(r["soc_kwh"]) >= 2.0 - 1e-6                  # safety floor
+    g = np.array(r["grid_w"]); p = np.array(r["plan_w"])
+    assert not np.any((p < -50) & (g < -50 - 1))             # battery never pushes to the grid
+    assert max(p[1:6]) > 50                                  # charges in the cheap night
+    assert all(isinstance(x, str) for x in r["reasons"])
+
+
+def test_own_use_only_stores_solar():
+    buy, sell, load, pv = _day()
+    s = b.settings({"battery_capacity_kwh": 10, "battery_mode": "own_use", "battery_safety_pct": 0})
+    r = b.optimise(buy, sell, load, pv, s, soc_kwh=0.0)
+    p = np.array(r["plan_w"]); net = load - pv
+    assert np.all(p <= np.maximum(-net, 0) + 1e-6 + 1000 * b.STEP_KWH / s["eta"])
+
+
+def test_arbitrage_sells_on_big_spread():
+    buy, sell, load, pv = _day()
+    sell = np.where(buy >= 0.4, 0.38, sell)
+    s = b.settings({"battery_capacity_kwh": 10, "battery_mode": "arbitrage", "battery_safety_pct": 10})
+    r = b.optimise(buy, sell, load, pv, s, soc_kwh=5.0)
+    assert min(r["grid_w"]) < -100                           # exports in the peak
+    rb = b.optimise(buy, sell, load, pv, b.settings({"battery_capacity_kwh": 10, "battery_mode": "bill"}), soc_kwh=5.0)
+    assert r["cost_with_eur"] <= rb["cost_with_eur"] + 1e-6
+
+
+def test_reserves_and_snap():
+    s = b.settings({"battery_capacity_kwh": 10, "battery_safety_pct": 10, "battery_reserve_ev_kwh": 3})
+    ev = np.zeros(48); ev[20] = 7000
+    fl = b.floors(s, 48, ev_h=ev)
+    assert fl[0] == 4.0 and fl[20] == 1.0
+    assert b.floors(s, 48, snap_strength=1.0)[0] > fl[0]
+
+
+def test_ledger_value():
+    led = b.ledger_step(None, 4.0, "solar", 0.30, 0.05)
+    led = b.ledger_step(led, 2.0, "grid", 0.10, 0.05)
+    assert abs(led["eur"] - (0.2 + 0.2)) < 1e-9
+    led = b.ledger_step(led, -3.0, "grid", 0.3, 0.05)
+    assert abs(led["kwh"] - 3.0) < 1e-9 and abs(led["eur"] - 0.2) < 1e-9
+    v = b.value_summary(led, 3.0, np.array([0.2, 0.4]), 0.05)
+    assert v["avg_cost_eur_kwh"] == round(0.2 / 3, 3) and v["solar_share"] == round(2 / 3, 2)

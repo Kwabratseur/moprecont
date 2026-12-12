@@ -484,7 +484,18 @@ def run(mc, ctx, members=40, seed=None, attr_members=6):
                 "ev50": _r1(hr(ev), 0), "pv50": _r1(pv_h, 0), "base_w": round(base_w, 0)}
     ev_days = ev_windows(hr(eff_price), q90, hr(ev), grid[0], cfg)
     solar = solar_split(surplus, dhw_P, ev, grid, cfg, ctx.get("battery_soc")) if pv_on else None
-    bat = battery_plan(price_h, np.maximum(Lq50, 0), pv_h, cfg, ctx.get("battery_soc"))
+    bs = ctx.get("battery")
+    if bs:
+        from . import battery as bat_mod
+        cap = bs["cap"]
+        soc_k = None if ctx.get("battery_soc") is None else float(ctx["battery_soc"]) / 100.0 * cap
+        sell = ctx.get("sell")
+        sell_h = hr(np.resize(np.asarray(sell, float), N)) if sell is not None else np.zeros(H)
+        bat = bat_mod.optimise(price_h, sell_h, np.maximum(Lq50, 0), pv_h, bs, soc_k,
+                               ev_h=hr(ev), flex_h=hr(dhw_P), snap_strength=float(ctx.get("snap_strength") or 0.0))
+        bat["sell_h"] = _r1(sell_h, 3)
+    else:
+        bat = battery_plan(price_h, np.maximum(Lq50, 0), pv_h, cfg, ctx.get("battery_soc"))
     island = island_rows(mc, sysd, p, plant, ctx["x0"], d0, grid, T_o, np.repeat(toq[0], SPH),
                          np.repeat(sq[0], SPH), I, Qv, att_off, cfg, ctx.get("battery_soc"))
     # expected COP per hour: the central run's water temperature against the outdoor band

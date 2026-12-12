@@ -1087,10 +1087,101 @@ class EngineCore:
             summary["model"] = self._model_block()
             summary["sources"] = self._sources_block(cfg)
             self._maybe_outlook(cfg, summary)
+            try:
+                summary["battery"] = self._battery_block(cfg)
+            except Exception as err:          # never break the cycle for the battery view
+                summary["battery"] = {"error": repr(err)}
             self._dirty = True
             return summary
         except Exception as err:
             return {"optimised": False, "error": repr(err), "t_out": t_out, "price": price}
+    # ------------------------------------------------------------------ home battery
+    def _battery_settings(self, cfg):
+        """Battery settings: config + the Electric-goals entities (mode, safety %, reserves)."""
+        from . import battery as bat_mod
+        from .const import ENT_BAT_MODE, ENT_BAT_RES_EV, ENT_BAT_RES_FLEX, ENT_BAT_SAFETY
+        try:
+            live = {"battery_mode": self._state(ENT_BAT_MODE), "battery_safety_pct": _numv(self._state(ENT_BAT_SAFETY)),
+                    "battery_reserve_ev_kwh": _numv(self._state(ENT_BAT_RES_EV)),
+                    "battery_reserve_flex_kwh": _numv(self._state(ENT_BAT_RES_FLEX))}
+        except Exception:       # noqa: BLE001 - no HA
+            live = {}
+        return bat_mod.settings(cfg, live)
+
+    def _sell_now(self, cfg):
+        """Feed-in (sell) price now: the feed_in_entity, else the feed_in_price number, else export_price."""
+        e = cfg.get("feed_in_entity")
+        v = _num(self._st(e)) if e else None
+        if v is None:
+            v = _numv(cfg.get("feed_in_price"))
+        if v is None:
+            v = _numv(cfg.get("export_price"))
+        return v
+
+    def _sell_series(self, cfg, grid):
+        """Sell price per step: the feed-in entity's forecast attributes (same shapes as the buy price),
+        else its state / the fixed feed-in price."""
+        now = self._sell_now(cfg)
+        e = cfg.get("feed_in_entity")
+        st = self._st(e) if e else None
+        if st is not None:
+            try:
+                return fc.price_to_series(st.attributes, grid, default=0.0 if now is None else now)
+            except Exception:   # noqa: BLE001
+                pass
+        return None if now is None else np.full(len(grid), float(now))
+
+    def _battery_block(self, cfg):
+        """Electric goals: settings, the current hour of the 7-day plan (what to do now and why), the
+        command for the host, and the value of the stored energy (ledger kept across cycles)."""
+        from . import battery as bat_mod
+        from .const import ENT_BAT_CONTROL
+        s = self._battery_settings(cfg)
+        if s is None:
+            return None
+        now = time.time()
+        soc_pct = _numv(self._snum(cfg.get("battery_soc")))
+        soc_kwh = None if soc_pct is None else soc_pct / 100.0 * s["cap"]
+        price_now = _numv(self._snum(cfg.get("price")))
+        sell_now = self._sell_now(cfg)
+        # ledger: the change of the stored energy since the last cycle, from solar when the PV
+        # produces more than the house uses, else from the grid
+        led = self._track.get("battery_ledger")
+        last = self._track.get("battery_last_kwh")
+        if soc_kwh is not None:
+            if last is not None and abs(soc_kwh - last) < s["cap"]:
+                pv_w = _numv(self._snum(cfg.get("pv"))) or 0.0
+                house_w = _numv(self._snum(cfg.get("house_power"))) or 0.0
+                src = "solar" if pv_w > house_w + 100 else "grid"
+                led = bat_mod.ledger_step(led, soc_kwh - last, src, price_now, sell_now)
+            elif led is None:
+                # first reading: the energy already in it at today's buy price, source unknown
+                led = {"kwh": soc_kwh, "eur": soc_kwh * float(price_now or 0.0), "solar_kwh": 0.0, "grid_kwh": soc_kwh}
+            self._track["battery_ledger"] = led
+            self._track["battery_last_kwh"] = soc_kwh
+        bp = (self._act.get("outlook") or {}).get("battery") or {}
+        t0 = float((self._act.get("outlook") or {}).get("t0") or (self._act.get("outlook") or {}).get("t") or now)
+        h = max(0, int((now - t0) // 3600))
+        plan_w = bp.get("plan_w") or []
+        p_now = plan_w[h] if h < len(plan_w) else 0.0
+        reason = (bp.get("reasons") or [None] * (h + 1))[h] if h < len(bp.get("reasons") or []) else None
+        try:
+            control = self._state(ENT_BAT_CONTROL) == "on"
+        except Exception:       # noqa: BLE001
+            control = False
+        price_next = None
+        pr = (self._act.get("outlook") or {}).get("price") or {}
+        if isinstance(pr, dict) and pr.get("p50"):
+            price_next = np.asarray(pr["p50"], float)[h:h + 24]
+        val = bat_mod.value_summary(led, soc_kwh, price_next, sell_now, s["eta"], s["wear"])
+        return {"mode": s["mode"], "cap_kwh": s["cap"], "soc_pct": soc_pct, "soc_kwh": None if soc_kwh is None else round(soc_kwh, 2),
+                "safety_pct": round(100.0 * s["safety_kwh"] / s["cap"], 1), "reserve_ev_kwh": s["ev_kwh"],
+                "reserve_flex_kwh": s["flex_kwh"], "sell_now": sell_now, "price_now": price_now,
+                "now": {"power_w": round(float(p_now)), "reason": reason, "hour": h},
+                "control": control, "value": val,
+                "cmd": {"power_w": round(float(p_now)), "min_soc_pct": round(100.0 * s["safety_kwh"] / s["cap"], 1),
+                        "grid_charge": s["mode"] != "own_use"}}
+
     def _sources_block(self, cfg):
         """Data sources for the health page: per series of the 8-day history the entity and its
         coverage, plus the heat source the fit uses (replaces AppDaemon's heat_flows data quality)."""
@@ -1531,6 +1622,10 @@ class EngineCore:
                         "w_iaq": _numv(self._state(ENT_W_AIR))},
             "trm": trm, "atg": atg, "co2_target": co2_target, "co2_max": 1400,
             "anticipation": self._anticipation(),
+            "battery_entities": {"mode": "select.mpc_heating_battery_mode", "safety": "number.mpc_heating_battery_safety",
+                                 "reserve_ev": "number.mpc_heating_battery_reserve_ev",
+                                 "reserve_flex": "number.mpc_heating_battery_reserve_flex",
+                                 "control": "switch.mpc_heating_battery_control"},
             "anticipation_entities": _ant_entities(),
             "pv_policy": self._pv_policy(cfg), "pv_policy_entity": "select.mpc_heating_pv_policy",
             "fan": {"toggle": fcfg.get("toggle"), "active": bool(fcfg.get("entity")),
@@ -1877,7 +1972,9 @@ class EngineCore:
                "x0": np.asarray(self._est.T, float), "d0": np.asarray(self._est.d, float), "Pdd": Pd, "sd_b": sd_b,
                "zones": [{"id": z["id"], "name": z["name"]} for z in self.house.get("zones", [])],
                "cfg": {**ocfg, "pv_policy": self._pv_policy(cfg)}, "cal": (st.get("outlook_cal") or {}).get("factor") or {},
-               "battery_soc": _numv(self._snum(cfg.get("battery_soc")))}
+               "battery_soc": _numv(self._snum(cfg.get("battery_soc"))),
+               "battery": self._battery_settings(cfg), "sell": self._sell_series(cfg, grid),
+               "snap_strength": ((self._act.get("outlook") or {}).get("cold_snap") or {}).get("strength") or 0.0}
         t_start = time.time()
         ens = ens_mod.run(mc, ctx, members=int(float(cfg.get("outlook_members") or 40)))
         ens["seconds"] = round(time.time() - t_start, 1)
