@@ -113,3 +113,16 @@ def test_backup_mode_lowers_setpoints():
     e.states_["binary_sensor.grid"] = "on"
     assert e._backup_adjust([21.0], cfg) == [21.0] and not e._act["backup"]["active"]
     assert len(e.events) == 2
+
+
+def test_trading_slider_and_tradeoff():
+    buy, sell, load, pv = _day()
+    sell = np.where(buy >= 0.4, 0.38, sell)
+    base = {"battery_capacity_kwh": 10, "battery_safety_pct": 10}
+    sav = [b.optimise(buy, sell, load, pv, b.settings(base, {"battery_trading": t}), 5.0)["week_saving_eur"] for t in (0.0, 0.5, 1.0)]
+    assert sav[0] <= sav[1] + 1e-6 <= sav[2] + 2e-6          # more trading never saves less
+    assert b.settings(base, {"battery_trading": 0.9})["mode"] == "arbitrage"
+    tr = b.tradeoff(buy, sell, load, pv, b.settings(base), 5.0, trading=(0, 1), safety_pct=(10, 60))
+    pts = {(p["trading"], p["safety_pct"]): p for p in tr["points"]}
+    assert len(pts) == 4 and pts[(1.0, 10.0)]["saving_eur"] >= pts[(1.0, 60.0)]["saving_eur"]
+    assert pts[(0.0, 60.0)]["kept_kwh"] >= 6.0 - 1e-6
