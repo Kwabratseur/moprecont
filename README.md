@@ -126,7 +126,7 @@ around day 350 and cold snap around day 340, 7-day eval after 3-day identificati
 
 ![BOPTEST benchmark results card](docs/boptest_benchmark.png)
 
-On v1.0.0, cost vs baseline (cold week / cold snap): heat pump −41.2 % / −51.7 %, `bestest_air`
+On v1.2.0, cost vs baseline, cold week / cold snap (identical to v1.0.0 on these cases — the storage/goals changes do not touch the bench path): heat pump −41.2 % / −51.7 %, `bestest_air`
 −52.1 % / −34.9 %, two-zone apartment −0.3 % / −5.8 %, multizone gas boiler −8.6 % / +4.8 %,
 and the single-zone gas boiler `bestest_hydronic` still trails on cost (+14.5 % / +48.8 %;
 −5.0 % energy on the cold week, +21.9 % on the snap) — the gap is peak timing with a light fitted
