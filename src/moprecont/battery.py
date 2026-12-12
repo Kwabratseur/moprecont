@@ -34,7 +34,7 @@ DEFAULTS = {"battery_max_w": 5000.0, "battery_eta": 0.95, "battery_wear_eur_kwh"
             "battery_mode": "bill", "battery_safety_pct": 10.0,
             "battery_reserve_ev_kwh": 0.0, "battery_reserve_flex_kwh": 0.0, "battery_grid_cap_w": 0.0,
             "battery_backup_hours": 0.0, "battery_taper_pct": 10.0, "battery_ev_from_battery": True,
-            "battery_derate": 1.0}
+            "battery_derate": 1.0, "battery_trading": None}
 STEP_KWH = 0.1
 
 

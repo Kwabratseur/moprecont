@@ -109,6 +109,9 @@ keeps the car off the battery; `grid_power` decides solar vs grid charging; a st
 `backup_shed` lists switches to turn off during a power cut; the block carries today's savings and
 the next changes.
 
+Since 1.6.2: `battery_trading` from the config counts (before, only the live slider value did), and the
+home battery has its own benchmark and CI gate (see below).
+
 Since 1.6: `grid_power` may be a list (a smart meter's import per tariff, summed; kW scaled to W)
 with `grid_export` (export per tariff) subtracted; the heat pump's compressor frequency is optional
 (without it the electric power above `hp_running_w`, 300 W, says when it runs); `moprecont.compare`
@@ -172,25 +175,48 @@ around day 350 and cold snap around day 340, 7-day eval after 3-day identificati
 
 ![BOPTEST benchmark results card](docs/boptest_benchmark.png)
 
-On v1.0.0, cost vs baseline (cold week / cold snap): heat pump −41.2 % / −51.7 %, `bestest_air`
-−52.1 % / −34.9 %, two-zone apartment −0.3 % / −5.8 %, multizone gas boiler −8.6 % / +4.8 %,
-and the single-zone gas boiler `bestest_hydronic` still trails on cost (+14.5 % / +48.8 %;
-−5.0 % energy on the cold week, +21.9 % on the snap) — the gap is peak timing with a light fitted
-mass, and the multizone gas case regressed versus v0.15.0 after thermal-price planning was
-limited to where it measured better. For reference, published BOPTEST studies report MPC cost
-savings of ~27 % (Blum et al. 2021) to ~33 % (Zanetti et al. 2023) against the same baselines,
-so the heat-pump cases are beyond the published range. `singlezone_commercial_hydronic`,
-the office cases and classic `testcase1/2/3` are excluded (FMU defects / no setpoint or weather I/O,
-see `bench/boptest_env.py`).
+The card is regenerated after every release by `.github/workflows/benchmark-cards.yml` (full
+suite: 5 cases × 2 weather windows, 3-day identification + 7-day evaluation), so it always shows the
+latest version (top right). For reference, published BOPTEST studies report MPC cost savings of ~27 %
+(Blum et al. 2021) to ~33 % (Zanetti et al. 2023) against the same baselines.
+`singlezone_commercial_hydronic`, the office cases and classic `testcase1/2/3` are excluded (FMU
+defects / no setpoint or weather I/O, see `bench/boptest_env.py`). Every pull request runs a 3-day
+CI gate per case (`.github/workflows/boptest-gate.yml`).
+
+## Benchmarking the home battery
+
+There is no BOPTEST for home batteries, so `bench/battery_bench.py` builds the same kind of ladder.
+One simulated house runs a week per season under five controllers:
+
+| controller | what it does |
+|---|---|
+| no battery | buys what the house needs, exports what it doesn't — the cost to beat (0 %) |
+| self-consumption | charges from solar surplus, discharges to cover the house — what most batteries do out of the box |
+| LP on forecasts | a linear programme on the forecasts, 36 h ahead, re-planned every hour (the textbook receding-horizon controller, as HAEO does) |
+| perfect foresight | the same LP over the whole week with the real prices, use and solar — the most anyone could save (100 %) |
+| **moprecont** | `battery.optimise()` exactly as HeatMind runs it, on the same forecasts, re-planned every hour |
+
+Score = share of the maximum saving: (no battery − x) / (no battery − perfect foresight). Prices are
+four representative weeks of hourly Dutch day-ahead market prices (public data, dates removed,
+`bench/data`); houses, use, solar and forecast errors are synthetic and seeded — no data from any
+real home. Buy = market + tax/markup + VAT, sell = market.
+
+![Home battery benchmark results card](docs/battery_benchmark.png)
+
+```bash
+pip install -e ".[bench]"
+python -m bench.battery_bench --out /tmp/battery_bench.json --gate
+python -m bench.cards battery --out /tmp/battery_benchmark.png /tmp/battery_bench.json
+```
+
+The battery gate (`.github/workflows/battery-gate.yml`) runs on every pull request that touches the
+planner: moprecont must keep ≥ 85 % of the maximum saving on every house and never do worse than
+self-consumption. The card is regenerated after every release, like the BOPTEST card.
 
 ## Citing
 
 `CITATION.cff` is included, so GitHub's "Cite this repository" button works. 
 DOI: https://doi.org/10.5281/zenodo.25056047
-
-CI gate (3-day evaluation, `.github/workflows/boptest-gate.yml`) on 1.2.0, cost vs baseline:
-heat pump −39.5 %, `bestest_air` −26.6 %, multizone gas boiler −33.0 %, two-zone apartment
-−28.3 %, `bestest_hydronic` −14.1 % (still planned on the COP valuation, see issue #55).
 
 ## Status
 
