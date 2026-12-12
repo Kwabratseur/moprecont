@@ -133,3 +133,46 @@ def test_reason_when_charging_back_to_the_floor():
     s = b.settings({"battery_capacity_kwh": 10, "battery_safety_pct": 50})
     r = b.optimise(buy, sell, load, pv, s, soc_kwh=1.0)
     assert r["reasons"][0] == "charge: back up to the safety/reserve floor"
+
+
+def test_taper_and_cold_derate_limit_power():
+    s = b.settings({"battery_capacity_kwh": 10, "battery_max_w": 5000, "battery_taper_pct": 10})
+    lv = np.arange(101) * b.STEP_KWH
+    c, d = b.step_limits(s, lv)
+    assert c[0] == 50 and c[95] < 50 and c[100] >= 1          # charge slows over the top 10 %
+    assert d[100] == 50 and d[5] < 50                          # discharge slows near empty
+    assert b.derate_for_temp(20) == 1.0 and b.derate_for_temp(0) < 0.6 and b.derate_for_temp(-20) == 0.2
+    sc = b.settings({"battery_capacity_kwh": 10, "battery_max_w": 5000}, {"battery_derate": 0.5})
+    assert b.step_limits(sc, lv)[0][0] == 25
+    buy, sell, load, pv = _day()
+    r = b.optimise(buy, sell, load, pv, sc, soc_kwh=1.0)
+    assert max(r["plan_w"]) <= 2500 / 0.95 + 1
+
+
+def test_shadow_and_heat_price_follow_the_battery():
+    buy, sell, load, pv = _day()
+    s = b.settings({"battery_capacity_kwh": 10, "battery_trading": 0.5, "battery_safety_pct": 10})
+    r = b.optimise(buy, sell, load, pv, s, soc_kwh=5.0)
+    hp, by = np.array(r["heat_price_h"]), np.array(buy)
+    assert len(hp) == len(by) and np.all(hp <= by + 1e-9)       # never dearer than the grid
+    assert hp[18] < by[18]                                      # evening peak: served cheaper from the battery
+    assert all(np.isfinite(r["shadow_eur_kwh"]))
+
+
+def test_ev_not_fed_by_battery_when_disabled():
+    buy, sell, load, pv = _day()
+    ev = np.zeros(len(buy)); ev[18:21] = 7000
+    load2 = load + ev
+    s = b.settings({"battery_capacity_kwh": 10, "battery_ev_from_battery": False, "battery_trading": 0.5})
+    r = b.optimise(buy, sell, load2, pv, s, soc_kwh=8.0, ev_h=ev)
+    p = np.array(r["plan_w"])
+    assert np.all(-p[18:21] <= 500 + 1e-6)                      # only the house's own 500 W
+    r2 = b.optimise(buy, sell, load2, pv, b.settings({"battery_capacity_kwh": 10, "battery_trading": 0.5}), soc_kwh=8.0, ev_h=ev)
+    assert min(r2["plan_w"][18:21]) < -1000
+
+
+def test_short_replan_ends_near_the_long_plan():
+    buy, sell, load, pv = _day()
+    s = b.settings({"battery_capacity_kwh": 10})
+    r = b.optimise(buy[:12], sell[:12], load[:12], pv[:12], s, soc_kwh=2.0, end_soc_kwh=8.0)
+    assert r["soc_kwh"][-1] >= 7.9

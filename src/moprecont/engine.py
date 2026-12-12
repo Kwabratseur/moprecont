@@ -990,6 +990,7 @@ class EngineCore:
             plan_h, term_scale = self._snap_horizon(cfg)
             n = int(plan_h * plan_mod.STEPS_PER_H)
             inp, grid = self._forecast_inputs(n)
+            inp = self._joint_price(cfg, inp, grid)
             sup_base = self._supply_baseline(n, grid)
             ctx, cr = self._plan_ctx(cfg, grid, sps, inp, price)
             if ctx is not None:
@@ -1126,6 +1127,52 @@ class EngineCore:
         t = float(cfg.get("backup_setpoint") or 18.0)
         return [min(float(v), t) if v is not None else v for v in sps]
 
+    # ------------------------------------------------------------------ joint heat + battery, storms
+    def _joint_price(self, cfg, inp, grid):
+        """Joint planning (#1): with a battery, the heat plan sees the battery's marginal price per hour
+        (heat_price_h of the last 7-day battery plan: the grid price, or the battery's shadow price
+        when discharging a bit more is cheaper) instead of the raw grid price, so pre-heating moves to
+        the hours where energy is cheap counting the battery. Off with battery_joint: false."""
+        if not inp or inp.get("price") is None or cfg.get("battery_joint") is False:
+            return inp
+        bat = (self._act.get("outlook") or {}).get("battery") or {}
+        hp = bat.get("heat_price_h")
+        t0 = (self._act.get("outlook") or {}).get("t0")
+        if not hp or t0 is None:
+            return inp
+        idx = ((np.asarray(grid, float) - float(t0)) // 3600).astype(int)
+        ok = (idx >= 0) & (idx < len(hp))
+        if not ok.any():
+            return inp
+        pr = np.asarray(inp["price"], float).copy()
+        hpa = np.asarray(hp, float)
+        pr[ok[:len(pr)]] = hpa[idx[:len(pr)][ok[:len(pr)]]]
+        out = dict(inp)
+        out["price"] = pr
+        out["price_grid"] = inp["price"]
+        return out
+
+    def _storm_strength(self, cfg):
+        """0..1 storm signal for the battery's safety floor: a warning entity that is on (e.g. a
+        weather-alert binary sensor), or forecast wind at/above storm_wind_kmh (75) in 48 h."""
+        e = cfg.get("storm_warning")
+        if e:
+            st = self._st(e)
+            if st is not None and str(st.state).lower() in ("on", "true", "yes", "warning", "orange", "red"):
+                return 1.0
+        try:
+            lim = float(cfg.get("storm_wind_kmh") or 75.0)
+            wf = self._weather_attrs(cfg) or {}
+            now = time.time()
+            winds = [_numv(f.get("wind_speed")) for f in (wf.get("forecast") or [])
+                     if (price_mod._ts(f.get("datetime")) or 0) < now + 48 * 3600]
+            winds = [w for w in winds if w is not None]
+            if winds and max(winds) >= lim:
+                return min(1.0, 0.5 + (max(winds) - lim) / 40.0)
+        except Exception:       # noqa: BLE001
+            pass
+        return 0.0
+
     # ------------------------------------------------------------------ home battery
     def _battery_settings(self, cfg):
         """Battery settings: config + the Electric-goals entities (mode, safety %, reserves)."""
@@ -1136,7 +1183,8 @@ class EngineCore:
                     "battery_reserve_ev_kwh": _numv(self._state(ENT_BAT_RES_EV)),
                     "battery_reserve_flex_kwh": _numv(self._state(ENT_BAT_RES_FLEX)),
                     "battery_backup_hours": _numv(self._state("number.mpc_heating_battery_backup_hours")),
-                    "battery_trading": _numv(self._state("number.mpc_heating_battery_trading"))}
+                    "battery_trading": _numv(self._state("number.mpc_heating_battery_trading")),
+                    "battery_derate": bat_mod.derate_for_temp(_num(self._st(cfg.get("battery_temp")))) if cfg.get("battery_temp") else None}
         except Exception:       # noqa: BLE001 - no HA
             live = {}
         return bat_mod.settings(cfg, live)
@@ -1181,14 +1229,38 @@ class EngineCore:
         # produces more than the house uses, else from the grid
         led = self._track.get("battery_ledger")
         last = self._track.get("battery_last_kwh")
+        grid_w = _numv(self._snum(cfg.get("grid_power"))) if cfg.get("grid_power") else None
         if led and led.get("kwh") and not led.get("eur") and price_now:
             led = dict(led, eur=led["kwh"] * price_now)    # started without a price (1.4.0)
         if soc_kwh is not None:
             if last is not None and abs(soc_kwh - last) < s["cap"]:
-                pv_w = _numv(self._snum(cfg.get("pv"))) or 0.0
-                house_w = _numv(self._snum(cfg.get("house_power"))) or 0.0
-                src = "solar" if pv_w > house_w + 100 else "grid"
-                led = bat_mod.ledger_step(led, soc_kwh - last, src, price_now, sell_now)
+                # the grid meter decides when there is one: exporting while the battery charges means
+                # it charges from the sun; else PV above the house use
+                if grid_w is not None:
+                    src = "solar" if grid_w < 50 else "grid"
+                else:
+                    pv_w = _numv(self._snum(cfg.get("pv"))) or 0.0
+                    house_w = _numv(self._snum(cfg.get("house_power"))) or 0.0
+                    src = "solar" if pv_w > house_w + 100 else "grid"
+                d_kwh = soc_kwh - last
+                avg_before = (led["eur"] / led["kwh"]) if led and led.get("kwh") else None
+                led = bat_mod.ledger_step(led, d_kwh, src, price_now, sell_now)
+                # today's money: energy out of the battery is worth the price it replaces (buy, or
+                # the sell price when the house exports at the same time) minus what it cost
+                day = time.strftime("%Y-%m-%d", time.localtime(now))
+                td = self._track.get("battery_today") or {}
+                if td.get("date") != day:
+                    td = {"date": day, "saved_eur": 0.0, "sold_eur": 0.0, "charged_kwh": 0.0, "discharged_kwh": 0.0}
+                if d_kwh > 0:
+                    td["charged_kwh"] += d_kwh
+                elif d_kwh < 0:
+                    out_kwh = -d_kwh * s["eta"]
+                    td["discharged_kwh"] += -d_kwh
+                    exporting = grid_w is not None and grid_w < -50
+                    worth = (sell_now if exporting else price_now) or 0.0
+                    gain = out_kwh * worth - (-d_kwh) * (avg_before or 0.0)
+                    td["sold_eur" if exporting else "saved_eur"] += gain
+                self._track["battery_today"] = td
             elif led is None and price_now is not None:
                 # first reading: the energy already in it at today's buy price, source unknown
                 led = {"kwh": soc_kwh, "eur": soc_kwh * float(price_now or 0.0), "solar_kwh": 0.0, "grid_kwh": soc_kwh}
@@ -1201,6 +1273,9 @@ class EngineCore:
         plan_w = bp.get("plan_w") or []
         p_now = plan_w[h] if h < len(plan_w) else 0.0
         reason = (bp.get("reasons") or [None] * (h + 1))[h] if h < len(bp.get("reasons") or []) else None
+        short = self._battery_replan(cfg, s, bp, h, soc_kwh)
+        if short:
+            p_now, reason = short["plan_w"][0], short["reasons"][0]
         try:
             control = self._state(ENT_BAT_CONTROL) == "on"
         except Exception:       # noqa: BLE001
@@ -1209,7 +1284,15 @@ class EngineCore:
         pr = (self._act.get("outlook") or {}).get("price") or {}
         if isinstance(pr, dict) and pr.get("p50"):
             price_next = np.asarray(pr["p50"], float)[h:h + 24]
+        # (#4) the stored energy is worth the price of the hours it is planned to replace
+        if bp.get("plan_w") and bp.get("buy_h"):
+            pw = np.asarray(bp["plan_w"][h:h + 24], float)
+            bh = np.asarray(bp["buy_h"][h:h + 24], float)[:len(pw)]
+            if (pw < -50).any():
+                price_next = bh[pw[:len(bh)] < -50]
         val = bat_mod.value_summary(led, soc_kwh, price_next, sell_now, s["eta"], s["wear"])
+        if val is not None and price_next is not None and len(price_next):
+            val["value_peak_eur"] = round(float(soc_kwh) * (s["eta"] * float(np.mean(price_next)) - s["wear"]), 2)
         backup = dict(self._act.get("backup") or {"active": False})
         if backup.get("active"):
             p_now, reason = 0.0, "backup: the inverter runs the house, HeatMind writes nothing"
@@ -1223,7 +1306,19 @@ class EngineCore:
                         break
                     hrs += 1
                 backup["hours_left"] = hrs
+        nxt = []
+        if short:
+            last = None
+            for k, (pw, rs) in enumerate(zip(short["plan_w"], short["reasons"])):
+                d = "charge" if pw > 50 else "discharge" if pw < -50 else "hold"
+                if d != last:
+                    nxt.append({"t": int(t0 + (h + k) * 3600), "dir": d, "power_w": int(pw), "reason": rs})
+                    last = d
         return {"mode": s["mode"], "cap_kwh": s["cap"], "soc_pct": soc_pct, "backup": backup,
+                "next": nxt[:6], "replan": bool(short), "derate": s.get("derate"),
+                "today": {k: (round(v, 2) if isinstance(v, float) else v) for k, v in (self._track.get("battery_today") or {}).items()},
+                "shed": list(cfg.get("backup_shed") or []) if backup.get("active") else [],
+                "backup_hours_now": self._hours_left(soc_kwh, s, bp, h),
                 "backup_hours": s.get("backup_h"), "grid_cap_w": s.get("grid_cap_w"), "trading": s.get("trading"),
                 "tradeoff": bp.get("tradeoff"),
                 "plan": {k: bp.get(k) for k in ("plan_w", "soc_kwh", "grid_w", "floor_kwh", "reasons", "buy_h", "sell_h",
@@ -1236,6 +1331,48 @@ class EngineCore:
                 "cmd": None if backup.get("active") else
                        {"power_w": round(float(p_now)), "min_soc_pct": round(100.0 * s["safety_kwh"] / s["cap"], 1),
                         "grid_charge": s["mode"] != "own_use"}}
+
+    def _battery_replan(self, cfg, s, bp, h, soc_kwh, hours=12):
+        """Every cycle (#2): re-plan the next hours from the measured charge, with the measured house
+        use and solar for this hour, ending where the 7-day plan wants to be. None without the
+        7-day inputs or a charge reading."""
+        from . import battery as bat_mod
+        need = ("buy_h", "load_h", "pv_h")
+        if soc_kwh is None or not all(bp.get(k) for k in need) or h >= len(bp["buy_h"]) - 1:
+            return None
+        k1 = min(len(bp["buy_h"]), h + hours)
+        buy = np.asarray(bp["buy_h"][h:k1], float)
+        sell = np.asarray((bp.get("sell_h") or [0.0] * len(bp["buy_h"]))[h:k1], float)
+        load = np.asarray(bp["load_h"][h:k1], float)
+        pv = np.asarray(bp["pv_h"][h:k1], float)
+        house = _numv(self._snum(cfg.get("house_power"))) if cfg.get("house_power") else None
+        pv_now = _numv(self._snum(cfg.get("pv"))) if cfg.get("pv") else None
+        if house is not None:
+            load[0] = max(0.0, house)
+        if pv_now is not None:
+            pv[0] = max(0.0, pv_now)
+        soc_end = (bp.get("soc_kwh") or [None] * k1)[k1 - 1] if k1 - 1 < len(bp.get("soc_kwh") or []) else None
+        ev = np.asarray((bp.get("ev_h") or [0.0] * len(bp["buy_h"]))[h:k1], float)
+        dhw = np.asarray((bp.get("dhw_h") or [0.0] * len(bp["buy_h"]))[h:k1], float)
+        try:
+            return bat_mod.optimise(buy, sell, load, pv, s, soc_kwh, ev_h=ev, flex_h=dhw, end_soc_kwh=soc_end,
+                                    snap_strength=self._storm_strength(cfg))
+        except Exception:       # noqa: BLE001
+            return None
+
+    @staticmethod
+    def _hours_left(soc_kwh, s, bp, h):
+        """Backup time now: hours the charge carries the planned use (p50) after losses."""
+        ld = bp.get("load_h") or []
+        if soc_kwh is None or not ld:
+            return None
+        left, hrs = float(soc_kwh), 0
+        for w in ld[h:h + 72]:
+            left -= max(0.0, float(w)) / 1000.0 / s["eta"]
+            if left <= 0:
+                break
+            hrs += 1
+        return hrs
 
     def _sources_block(self, cfg):
         """Data sources for the health page: per series of the 8-day history the entity and its
@@ -2034,7 +2171,8 @@ class EngineCore:
                "cfg": {**ocfg, "pv_policy": self._pv_policy(cfg)}, "cal": (st.get("outlook_cal") or {}).get("factor") or {},
                "battery_soc": _numv(self._snum(cfg.get("battery_soc"))),
                "battery": self._battery_settings(cfg), "sell": self._sell_series(cfg, grid),
-               "snap_strength": ((self._act.get("outlook") or {}).get("cold_snap") or {}).get("strength") or 0.0}
+               "snap_strength": max(float(((self._act.get("outlook") or {}).get("cold_snap") or {}).get("strength") or 0.0),
+                                    self._storm_strength(cfg))}
         t_start = time.time()
         ens = ens_mod.run(mc, ctx, members=int(float(cfg.get("outlook_members") or 40)))
         ens["seconds"] = round(time.time() - t_start, 1)
