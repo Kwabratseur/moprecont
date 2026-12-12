@@ -312,7 +312,9 @@ class EngineCore:
         t_att = f(att[0]) if att else None
         # heat pump: thermal output while running and not loading the boiler
         comp = f(cfg.get("hp_compressor"))
-        running = comp is None or comp > 5
+        p_hp = f(cfg.get("hp_power"))
+        # running: the compressor frequency when there is one, else the electric power (no frequency needed)
+        running = (comp > 5) if comp is not None else (p_hp > float(cfg.get("hp_running_w") or 300.0)) if p_hp is not None else True
         out_t, sup = f(cfg.get("hp_outlet")), f(cfg.get("supply_setpoint"))
         dhw = (get(cfg.get("dhw")) == "on") or (out_t is not None and sup is not None and running and out_t - sup > 8.0)
         q = None
@@ -602,6 +604,9 @@ class EngineCore:
                 fv = get(fe)
                 flowing = not (fv == "off" or (_numv(fv) is not None and _numv(fv) <= 0))
             comp = _num(self._st(cfg.get("hp_compressor"))) if cfg.get("hp_compressor") else None
+            if comp is None and cfg.get("hp_power"):
+                pw = _num(self._st(cfg.get("hp_power")))
+                comp = None if pw is None else (30.0 if pw > float(cfg.get("hp_running_w") or 300.0) else 0.0)
             ua = np.asarray(self._plant.get("UA") or [], float)
             q = np.zeros(mc.NZ)
             calling = False
@@ -1085,14 +1090,14 @@ class EngineCore:
                 summary["network"] = self._network_block(out, inp, summary, cfg)
             except Exception as err:          # the network view is diagnostics; never break the cycle
                 summary["network_error"] = repr(err)
-            summary["health"] = self._health(cfg, summary)
-            summary["model"] = self._model_block()
-            summary["sources"] = self._sources_block(cfg)
-            self._maybe_outlook(cfg, summary)
             try:
                 summary["battery"] = self._battery_block(cfg)
             except Exception as err:          # never break the cycle for the battery view
                 summary["battery"] = {"error": repr(err)}
+            summary["health"] = self._health(cfg, summary)
+            summary["model"] = self._model_block()
+            summary["sources"] = self._sources_block(cfg)
+            self._maybe_outlook(cfg, summary)
             self._dirty = True
             return summary
         except Exception as err:
@@ -1189,6 +1194,33 @@ class EngineCore:
             live = {}
         return bat_mod.settings(cfg, live)
 
+    def _compare(self, cfg, t0, bp, cap):
+        """HAEO / HAFO next to HeatMind's plan (compare_battery_soc, compare_load, compare_cost)."""
+        from . import compare as cmp_mod
+        try:
+            return cmp_mod.compare(self._st, cfg, t0, bp, cap)
+        except Exception as err:   # noqa: BLE001 - a read-only view never breaks the cycle
+            return {"error": repr(err)}
+
+    def _grid_w(self, cfg):
+        """Net grid power (W, + = import): the sum of grid_power (one entity or a list, e.g. a smart
+        meter's import per tariff) minus the sum of grid_export (export per tariff, positive numbers).
+        kW sensors are scaled to W. None when nothing is configured or nothing reads."""
+        def total(es):
+            vals = []
+            for e in entity_list(es):
+                st = self._st(e)
+                v = _num(st)
+                if v is None:
+                    continue
+                unit = str((getattr(st, "attributes", {}) or {}).get("unit_of_measurement") or "").lower()
+                vals.append(v * 1000.0 if unit == "kw" else v)
+            return sum(vals) if vals else None
+        imp, exp = total(cfg.get("grid_power")), total(cfg.get("grid_export"))
+        if imp is None and exp is None:
+            return None
+        return (imp or 0.0) - (exp or 0.0)
+
     def _sell_now(self, cfg):
         """Feed-in (sell) price now: the feed_in_entity, else the feed_in_price number, else export_price."""
         e = cfg.get("feed_in_entity")
@@ -1229,7 +1261,7 @@ class EngineCore:
         # produces more than the house uses, else from the grid
         led = self._track.get("battery_ledger")
         last = self._track.get("battery_last_kwh")
-        grid_w = _numv(self._snum(cfg.get("grid_power"))) if cfg.get("grid_power") else None
+        grid_w = self._grid_w(cfg)
         if led and led.get("kwh") and not led.get("eur") and price_now:
             led = dict(led, eur=led["kwh"] * price_now)    # started without a price (1.4.0)
         if soc_kwh is not None:
@@ -1316,6 +1348,7 @@ class EngineCore:
                     last = d
         return {"mode": s["mode"], "cap_kwh": s["cap"], "soc_pct": soc_pct, "backup": backup,
                 "next": nxt[:6], "replan": bool(short), "derate": s.get("derate"),
+                "compare": self._compare(cfg, t0, bp, s["cap"]),
                 "today": {k: (round(v, 2) if isinstance(v, float) else v) for k, v in (self._track.get("battery_today") or {}).items()},
                 "shed": list(cfg.get("backup_shed") or []) if backup.get("active") else [],
                 "backup_hours_now": self._hours_left(soc_kwh, s, bp, h),

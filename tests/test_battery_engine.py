@@ -308,3 +308,66 @@ def test_today_money_and_grid_meter_source():
     td = blk["today"]
     avg = (5 * 0.30 + 2 * 0.05) / 7
     assert abs(td["saved_eur"] - round(0.95 * 0.40 - avg, 2)) < 0.011 and td["discharged_kwh"] == 1.0
+
+
+def test_grid_power_sums_tariff_meters_and_subtracts_export():
+    h = Host({"sensor.p_t1": _St("0.4", {"unit_of_measurement": "kW"}), "sensor.p_t2": _St("300", {"unit_of_measurement": "W"}),
+              "sensor.e_t1": _St("0", {"unit_of_measurement": "W"}), "sensor.e_t2": _St("1.2", {"unit_of_measurement": "kW"})})
+    cfg = {"grid_power": ["sensor.p_t1", "sensor.p_t2"], "grid_export": ["sensor.e_t1", "sensor.e_t2"]}
+    assert h._grid_w(cfg) == 400.0 + 300.0 - 1200.0
+    assert h._grid_w({"grid_power": "sensor.p_t2"}) == 300.0
+    assert h._grid_w({}) is None
+    h.states_["sensor.p_t1"] = _St("unavailable")
+    assert h._grid_w(cfg) == 300.0 - 1200.0                 # an unavailable tariff meter is skipped
+
+
+def test_heat_pump_frequency_is_optional():
+    from moprecont import fitdata
+    P = np.array([100.0, 800.0, np.nan, 250.0])
+    rc = fitdata.run_col({"P": P}, {})
+    assert list(rc[:2]) == [0.0, 30.0] and np.isnan(rc[2]) and rc[3] == 0.0
+    assert list(fitdata.run_col({"P": P}, {"hp_running_w": 50})[:2]) == [30.0, 30.0]
+    assert list(fitdata.run_col({"comp": [0, 45], "P": [900, 900]})) == [0.0, 45.0]   # frequency wins
+    assert fitdata.run_col({}) is None
+    c = fitdata.caps({"hp_outlet": "sensor.o", "hp_power": "sensor.p"})
+    assert c["hp_internal"] is True
+    # health: level 3 without a compressor sensor
+    st = {"climate.a": ("heat", {"hvac_action": "idle"}), "climate.b": ("heat", {"hvac_action": "heating"}),
+          "sensor.t": "5", "sensor.hp": "800", "sensor.cap": "6", "sensor.out": "35", "number.sup": "35"}
+    cfg = {"t_out": "sensor.t", "hp_power": "sensor.hp", "hp_capacity_kw": "sensor.cap", "hp_outlet": "sensor.out",
+           "supply_setpoint": "number.sup"}
+    r = health.detect(cfg, [{"id": "a", "name": "A", "climate": "climate.a"}, {"id": "b", "name": "B", "climate": "climate.b"}],
+                      get_state=_get(st))
+    assert r["level"] >= 3 and not any("Compressor" in n for n in r["next"])
+
+
+def _checks(cfg, states, bat=None):
+    out = []
+    health.electric_checks(out, cfg, lambda e: states.get(e), bat or {}, {})
+    return {c["id"]: c for c in out}
+
+
+def test_electric_sanity_checks():
+    c = _checks({"battery_capacity_kwh": 32}, {})
+    assert c["battery_soc"]["status"] == "warn"                                   # no charge entity
+    c = _checks({"battery_capacity_kwh": 32, "battery_soc": "sensor.soc"}, {"sensor.soc": "19200"})
+    assert c["battery_soc"]["status"] == "fail"                                   # Wh, not %
+    c = _checks({"battery_capacity_kwh": 32000, "battery_soc": "sensor.soc"}, {"sensor.soc": "50"})
+    assert c["battery_cap"]["status"] == "warn"
+    c = _checks({"battery_capacity_kwh": 32, "battery_soc": "sensor.soc"}, {"sensor.soc": "50"})
+    assert c["battery_soc"]["status"] == "ok"
+    c = _checks({}, {}, {"control": True})
+    assert c["battery_control"]["status"] == "warn"
+    c = _checks({"extras": {"battery": {"power": "number.p"}}}, {}, {"control": True})
+    assert c["battery_follow"]["status"] == "info"
+    c = _checks({}, {}, {"price_now": 0.20, "sell_now": 0.30})
+    assert c["sell_price"]["status"] == "warn"
+    st = {"sensor.g": "2000", "sensor.pv": "4000", "sensor.h": "500"}
+    c = _checks({"grid_power": "sensor.g", "pv": "sensor.pv", "house_power": "sensor.h"}, st)
+    assert c["grid_power"]["status"] == "warn" and "teken" in c["grid_power"]["title"]
+    st["sensor.g"] = "-3500"
+    assert "grid_power" not in _checks({"grid_power": "sensor.g", "pv": "sensor.pv", "house_power": "sensor.h"}, st)
+    c = _checks({"grid_status": "binary_sensor.grid"}, {"binary_sensor.grid": "unavailable"})
+    assert c["grid_status"]["status"] == "warn"
+    c = _checks({"compare_load": "sensor.hafo"}, {}, {"compare": {}})
+    assert c["compare_load"]["status"] == "info"

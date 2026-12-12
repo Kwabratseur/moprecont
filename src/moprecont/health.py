@@ -38,7 +38,8 @@ ROLES = [
     ("Elektrisch vermogen warmtepomp", "hp_power", 1, False),
     ("Thermisch vermogen warmtepomp", "hp_capacity_kw", 3, True),
     ("Aanvoertemperatuur", "hp_outlet", 3, True),
-    ("Compressorfrequentie", "hp_compressor", 3, True),
+    # optional: without it the heat pump's electric power tells when it runs (hp_running_w)
+    ("Compressorfrequentie", "hp_compressor", None, False),
     ("Aanvoer-setpoint (schrijven)", "supply_setpoint", 3, False),
     ("Stooklijn-baseline (weersafhankelijk)", "supply_baseline", None, False),
     ("Boilertemperatuur", "dhw_tank", None, False),
@@ -137,7 +138,7 @@ def detect(cfg, zones, uncontrolled=(), get_state=None):
         "weather_forecast": bool(get_state(c.get("weather_forecast"), attribute="forecast")) if c.get("weather_forecast") else False,
         "hp_electric": has("hp_power"),
         "hp_thermal": has("hp_capacity_kw"),
-        "hp_internal": has("hp_outlet") and has("hp_compressor"),
+        "hp_internal": has("hp_outlet") and (has("hp_compressor") or has("hp_power")),
         "supply_control": has("supply_setpoint"),
         "supply_baseline": has("supply_baseline"),
         "dhw": has("dhw_tank") or has("dhw"),
@@ -389,6 +390,7 @@ def extra_checks(cfg, get_state, track=None, week=None, ring=None, summary=None,
     summary = summary or {}
     names = [z.get("name") for z in zones] + [u.get("name") for u in uncontrolled]
     water_check(out, (act or {}).get("water_last"))
+    electric_checks(out, cfg, get_state, summary.get("battery") or {}, outlook or {})
     cooling_check(out, cfg, get_state, act if act is not None else {}, now)
     shower_check(out, act or {})
     kalman_check(out, (act or {}).get("kalman_in"), now)
@@ -734,6 +736,81 @@ def price_timing(ring, now, hours=(24, 48)):
          "prijsgewicht (profiel 'Eigen') of meer voorverwarmen in goedkope uren helpt; een kort "
          "verschil tussen dure en goedkope uren laat weinig te winnen.")
     return out[0]
+
+
+def _val(get_state, e):
+    if not e or get_state is None:
+        return None
+    try:
+        return _num(get_state(e))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def electric_checks(out, cfg, get_state, bat, outlook):
+    """Sanity of the electric side: battery entities and numbers, grid-meter sign, sell vs buy price,
+    control without a power entity, backup and comparison entities that do not report."""
+    cap = _num(cfg.get("battery_capacity_kwh"))
+    soc_e = cfg.get("battery_soc")
+    if cap and cap > 0:
+        soc = _val(get_state, soc_e)
+        if not soc_e:
+            _chk(out, "battery_soc", "warn", "Batterij zonder laadtoestand",
+                 f"Capaciteit {cap:g} kWh is ingesteld maar geen laadtoestand-entiteit.",
+                 "Kies onder Opties → Energie de sensor met de laadtoestand (%), anders plant HeatMind vanaf een aanname.")
+        elif soc is None:
+            _chk(out, "battery_soc", "warn", "Laadtoestand van de batterij leest niet", f"{soc_e} heeft geen getal.",
+                 "Controleer de omvormer-koppeling (Modbus/ESPHome).")
+        elif not 0 <= soc <= 100:
+            _chk(out, "battery_soc", "fail", "Laadtoestand buiten 0–100 %", f"{soc_e} = {soc:g}",
+                 "HeatMind verwacht een percentage; is dit een sensor in kWh of Wh? Kies de %-sensor.")
+        elif cap > 200:
+            _chk(out, "battery_cap", "warn", "Batterijcapaciteit lijkt in Wh", f"{cap:g} kWh",
+                 "Vul de bruikbare capaciteit in kWh in (bijv. 32, niet 32000).")
+        else:
+            _chk(out, "battery_soc", "ok", "Batterij leest", f"{soc:.0f} % van {cap:g} kWh")
+    # control on but nothing to write to
+    ex = cfg.get("extras") or {}
+    bcfg = ex.get("battery") or {}
+    if (bat or {}).get("control") and not bcfg.get("power"):
+        _chk(out, "battery_control", "warn", "Batterijsturing staat aan zonder vermogen-entiteit",
+             "Er wordt niets geschreven.", "Kies onder Opties → Apparaten → Thuisbatterij het vermogen-setpoint, of zet Batterijsturing uit.")
+    if (bat or {}).get("control") and bcfg.get("power") and not bcfg.get("actual"):
+        _chk(out, "battery_follow", "info", "Batterij wordt gestuurd zonder controle van het gemeten vermogen",
+             "", "Kies het gemeten batterijvermogen in de batterij-instellingen: dan zet HeatMind de sturing uit als de batterij niet volgt.")
+    # sell above buy: arbitrage without limit
+    pn, sn = (bat or {}).get("price_now"), (bat or {}).get("sell_now")
+    if pn is not None and sn is not None and sn > pn + 0.02:
+        _chk(out, "sell_price", "warn", "Verkoopprijs hoger dan de koopprijs", f"koop {pn:.3f}, verkoop {sn:.3f} €/kWh",
+             "Klopt de teruglever-entiteit (inclusief/exclusief belasting)? Zo niet, dan plant de batterij om te verkopen.")
+    # grid meter sign: exporting solar must show negative
+    gp = cfg.get("grid_power")
+    if gp and get_state is not None:
+        ents = [gp] if isinstance(gp, str) else list(gp)
+        vals = [_val(get_state, e) for e in ents]
+        vals = [v for v in vals if v is not None]
+        pv, house = _val(get_state, cfg.get("pv")), _val(get_state, cfg.get("house_power"))
+        if not vals:
+            _chk(out, "grid_power", "warn", "Netvermogen leest niet", ", ".join(ents), "Controleer de slimme-meter-entiteiten.")
+        elif pv is not None and house is not None and pv > house + 1500 and sum(vals) > 500 and not cfg.get("grid_export"):
+            _chk(out, "grid_power", "warn", "Netvermogen lijkt het verkeerde teken te hebben",
+                 f"zon {pv:.0f} W, huis {house:.0f} W, net {sum(vals):.0f} W",
+                 "Bij teruglevering hoort het netvermogen negatief te zijn. Meet je meter teruglevering apart? Vul die in bij 'teruglevering'.")
+    # power-failure sensor and comparison entities
+    gs = cfg.get("grid_status")
+    if gs and get_state is not None:
+        try:
+            v = get_state(gs)
+        except Exception:  # noqa: BLE001
+            v = None
+        if v in (None, "unknown", "unavailable"):
+            _chk(out, "grid_status", "warn", "Netstatus-entiteit leest niet", gs,
+                 "Zonder deze herkent HeatMind een stroomstoring niet.")
+    cmp_ = (bat or {}).get("compare") or {}
+    for key, title in (("compare_battery_soc", "HAEO-vergelijking"), ("compare_load", "HAFO-vergelijking")):
+        if cfg.get(key) and not cmp_.get("soc" if key == "compare_battery_soc" else "load"):
+            _chk(out, key, "info", f"{title}: geen voorspelling gevonden", str(cfg.get(key)),
+                 "De entiteit heeft geen 'forecast'-attribuut met tijd en waarde, of loopt niet in de komende uren.")
 
 
 def water_check(out, w):
