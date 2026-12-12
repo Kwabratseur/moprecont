@@ -126,3 +126,10 @@ def test_trading_slider_and_tradeoff():
     pts = {(p["trading"], p["safety_pct"]): p for p in tr["points"]}
     assert len(pts) == 4 and pts[(1.0, 10.0)]["saving_eur"] >= pts[(1.0, 60.0)]["saving_eur"]
     assert pts[(0.0, 60.0)]["kept_kwh"] >= 6.0 - 1e-6
+
+
+def test_reason_when_charging_back_to_the_floor():
+    buy, sell, load, pv = _day()
+    s = b.settings({"battery_capacity_kwh": 10, "battery_safety_pct": 50})
+    r = b.optimise(buy, sell, load, pv, s, soc_kwh=1.0)
+    assert r["reasons"][0] == "charge: back up to the safety/reserve floor"

@@ -168,7 +168,9 @@ def optimise(buy, sell, load, pv, s, soc_kwh=None, ev_h=None, flex_h=None, snap_
         p = d / eta * 1000.0 if d > 0 else d * eta * 1000.0
         plan[h], socs[h] = p, levels[j]
         grid[h] = net[h] + p
-        reasons.append(_reason(h, p, net[h], buy, sell, levels[j], fl[h], mode, s.get("grid_cap_w", 0.0)))
+        reasons.append("charge: back up to the safety/reserve floor" if p > 50 and levels[i] < fl[h] - 1e-6
+                       and not (net[h] < -50 and p <= -net[h] + 50)
+                       else _reason(h, p, net[h], buy, sell, levels[j], fl[h], mode, s.get("grid_cap_w", 0.0)))
         i = j
     base_cost = float(np.sum(np.where(net > 0, net * buy, net * sell)) / 1000.0)
     with_cost = float(np.sum(np.where(grid > 0, grid * buy, grid * sell)) / 1000.0)
