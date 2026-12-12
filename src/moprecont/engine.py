@@ -1138,8 +1138,15 @@ class EngineCore:
         """Joint planning (#1): with a battery, the heat plan sees the battery's marginal price per hour
         (heat_price_h of the last 7-day battery plan: the grid price, or the battery's shadow price
         when discharging a bit more is cheaper) instead of the raw grid price, so pre-heating moves to
-        the hours where energy is cheap counting the battery. Off with battery_joint: false."""
+        the hours where energy is cheap counting the battery. Off with battery_joint: false, and only
+        while battery control is on: a battery HeatMind does not steer (or one not wired to the house,
+        Cende 2026-12-13) does not follow this plan, so the heat plan uses the grid price."""
         if not inp or inp.get("price") is None or cfg.get("battery_joint") is False:
+            return inp
+        try:
+            if self._state(ENT_BAT_CONTROL) != "on":
+                return inp
+        except Exception:  # noqa: BLE001
             return inp
         bat = (self._act.get("outlook") or {}).get("battery") or {}
         hp = bat.get("heat_price_h")

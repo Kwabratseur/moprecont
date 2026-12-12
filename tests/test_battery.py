@@ -185,3 +185,18 @@ def test_trading_from_the_config_counts():
     assert b.settings({"battery_capacity_kwh": 10, "battery_trading": 1.0})["mode"] == "arbitrage"
     assert b.settings({"battery_capacity_kwh": 10})["trading"] == 0.5          # mode default: bill
     assert b.settings({"battery_capacity_kwh": 10, "battery_trading": 1.0}, {"battery_trading": 0.0})["trading"] == 0.0
+
+
+def test_unreachable_backup_floor_still_gives_a_sane_plan():
+    """Cende 2026-12-13: 24 h backup on a 32 kWh battery at 9 %, cold derate 0.67 and the charge taper:
+    the floor (full) rose faster than the battery can charge, every plan was infeasible and the first
+    step was 'sell' at 9 %. Now the floor follows what the battery can really reach: charge, never
+    discharge, and the planned charge never falls."""
+    s = b.settings({"battery_capacity_kwh": 32, "battery_max_w": 15000, "battery_safety_pct": 10},
+                   {"battery_backup_hours": 24, "battery_derate": 0.67})
+    H = 36
+    o = b.optimise([0.30] * H, [0.195] * H, [900.0] * H, [0.0] * H, s, soc_kwh=2.88, reasons=False)
+    assert o["plan_w"][0] > 0
+    assert min(o["plan_w"][:12]) >= 0
+    assert all(x2 >= x1 - 1e-9 for x1, x2 in zip(o["soc_kwh"][:12], o["soc_kwh"][1:12]))
+    assert o["soc_kwh"][0] > 2.88

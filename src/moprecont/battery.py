@@ -163,10 +163,23 @@ def optimise(buy, sell, load, pv, s, soc_kwh=None, ev_h=None, flex_h=None, snap_
     if end_soc_kwh is not None:
         # a short re-plan ends where the 7-day plan wants to be (soft: missing it costs the peak price)
         V = V + np.maximum(float(end_soc_kwh) - levels, 0.0) * float(np.max(buy))
+    lim_c, lim_d = step_limits(s, levels)
+    # the floor can only rise as fast as the battery really charges (cold derate, taper near full):
+    # a floor out of reach makes every plan infeasible (Cende 2026-12-13: 24 h backup on a 32 kWh
+    # battery at 9 %, derate 0.67 -> no plan, and a nonsense first step)
+    i_r = min(n - 1, int(round(soc0 / STEP_KWH)))
+    reach = np.zeros(H)
+    for h in range(H):
+        i_r = min(n - 1, i_r + int(lim_c[i_r]))
+        reach[h] = levels[i_r]
+    if np.any(fl > reach + 1e-9):
+        fl = np.minimum(fl, reach)
+        V = np.where(levels >= fl[-1] - 1e-9, levels * max(v_end, 0.0) * -1.0, INF)
+        if end_soc_kwh is not None:
+            V = V + np.maximum(float(end_soc_kwh) - levels, 0.0) * float(np.max(buy))
     Vs = np.zeros((H + 1, n))
     Vs[H] = V
     best = np.zeros((H, n), dtype=np.int32)
-    lim_c, lim_d = step_limits(s, levels)
     evw = np.zeros(H) if ev_h is None else np.resize(np.maximum(np.asarray(ev_h, float), 0.0), H)
     for h in range(H - 1, -1, -1):
         Vn = np.full(n, INF)
