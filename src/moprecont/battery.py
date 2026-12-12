@@ -61,6 +61,11 @@ def settings(cfg, live=None):
     s["eta"] = min(1.0, max(0.5, _f(s["battery_eta"], 0.95)))
     s["wear"] = max(0.0, _f(s["battery_wear_eur_kwh"], 0.02))
     s["mode"] = s["battery_mode"] if s["battery_mode"] in MODES else "bill"
+    # trading 0..1 (a slider): 0 = own use, 0.5 = lower bill, 1 = arbitrage, anything in between;
+    # without it the mode sets it
+    tr = _f(s.get("battery_trading"), None)
+    s["trading"] = min(1.0, max(0.0, tr)) if tr is not None else {"own_use": 0.0, "bill": 0.5, "arbitrage": 1.0}[s["mode"]]
+    s["mode"] = "own_use" if s["trading"] < 0.17 else "bill" if s["trading"] < 0.84 else "arbitrage"
     s["safety_kwh"] = cap * min(100.0, max(0.0, _f(s["battery_safety_pct"], 10.0))) / 100.0
     s["ev_kwh"] = max(0.0, _f(s["battery_reserve_ev_kwh"], 0.0))
     s["flex_kwh"] = max(0.0, _f(s["battery_reserve_flex_kwh"], 0.0))
@@ -118,6 +123,10 @@ def optimise(buy, sell, load, pv, s, soc_kwh=None, ev_h=None, flex_h=None, snap_
     # terminal value: what a kWh left over is worth later (median buy price after losses)
     v_end = float(np.median(buy)) * eta - wear
     INF = 1e18
+    t = s.get("trading", 0.5)
+    HURDLE = 1.0                                         # EUR/kWh at the closed end
+    hurdle_c = HURDLE * max(0.0, 1.0 - 2.0 * t)
+    hurdle_x = HURDLE * max(0.0, 1.0 - max(0.0, 2.0 * t - 1.0))
     V = np.where(levels >= fl[-1] - 1e-9, levels * max(v_end, 0.0) * -1.0, INF)   # cost-to-go
     best = np.zeros((H, n), dtype=np.int32)
     dmax_c = int(s["max_c"] / 1000.0 / STEP_KWH)
@@ -135,12 +144,11 @@ def optimise(buy, sell, load, pv, s, soc_kwh=None, ev_h=None, flex_h=None, snap_
             ch = np.maximum(d, 0.0) / eta                # drawn to charge
             dis = np.maximum(-d, 0.0) * eta              # delivered by discharge
             ok = levels[js] >= fl[h] - 1e-9
-            if mode == "own_use":
-                ok &= ch <= surplus_kwh + 1e-9
-            if mode != "arbitrage":
-                ok &= dis <= need_kwh + 1e-9
             g = net[h] / 1000.0 + ch - dis               # grid kWh (+ import)
             cost = np.where(g > 0, g * buy[h], g * sell[h]) + dis / eta * wear
+            # trading slider: charging from the grid and exporting from the battery get a hurdle
+            # that falls to zero as trading rises (0..0.5 opens grid charging, 0.5..1 exporting)
+            cost = cost + np.maximum(ch - surplus_kwh, 0.0) * hurdle_c + np.maximum(dis - need_kwh, 0.0) * hurdle_x
             if s.get("grid_cap_w"):
                 # peak shaving: every kWh imported above the cap costs 1 EUR (soft: stays feasible)
                 cost = cost + np.maximum(g - s["grid_cap_w"] / 1000.0, 0.0) * 1.0
@@ -169,7 +177,8 @@ def optimise(buy, sell, load, pv, s, soc_kwh=None, ev_h=None, flex_h=None, snap_
             "reasons": reasons, "cost_without_eur": round(base_cost, 2), "cost_with_eur": round(with_cost, 2),
             "week_saving_eur": round(base_cost - with_cost, 2), "end_soc_kwh": round(float(socs[-1]), 1),
             "cap_kwh": s["cap"], "max_w": s["max_c"], "mode": mode, "safety_kwh": round(s["safety_kwh"], 2),
-            "reserve_ev_kwh": s["ev_kwh"], "reserve_flex_kwh": s["flex_kwh"], "backup_hours": s["backup_h"], "grid_cap_w": s["grid_cap_w"]}
+            "reserve_ev_kwh": s["ev_kwh"], "reserve_flex_kwh": s["flex_kwh"], "backup_hours": s["backup_h"], "grid_cap_w": s["grid_cap_w"],
+            "trading": round(s.get("trading", 0.5), 2)}
 
 
 def _reason(h, p, net, buy, sell, soc, floor, mode, cap_w=0.0):
@@ -236,3 +245,22 @@ def flex_windows(price_eff_h, hours=(2, 3), horizon=24):
         k = int(np.argmin(avg))
         out[int(d)] = {"start_h": k, "avg_price": round(float(avg[k]), 3)}
     return out
+
+
+def tradeoff(buy, sell, load, pv, s, soc_kwh=None, trading=(0.0, 0.25, 0.5, 0.75, 1.0),
+             safety_pct=(10, 30, 60), **kw):
+    """The trade-off behind the sliders: the week's saving and the energy always kept for a power cut,
+    for a grid of trading x safety settings (each one a full 7-day plan). Returns points
+    [{trading, safety_pct, saving_eur, kept_kwh, backup_h, cycles}] and the current setting."""
+    pts = []
+    load_kw = float(np.mean(np.maximum(np.asarray(load, float) - np.asarray(pv, float), 0.0))) / 1000.0 or 0.3
+    for t in trading:
+        for sp in safety_pct:
+            s2 = dict(s, trading=float(t), safety_kwh=s["cap"] * float(sp) / 100.0, backup_h=0.0)
+            r = optimise(buy, sell, load, pv, s2, soc_kwh, **kw)
+            thr = float(np.sum(np.abs(np.diff([soc_kwh or 0.0] + r["soc_kwh"])))) / 2.0
+            pts.append({"trading": float(t), "safety_pct": float(sp), "saving_eur": r["week_saving_eur"],
+                        "kept_kwh": round(min(r["soc_kwh"]), 1), "backup_h": round(min(r["soc_kwh"]) * s["eta"] / load_kw, 1),
+                        "cycles": round(thr / s["cap"], 1)})
+    return {"points": pts, "current": {"trading": round(s.get("trading", 0.5), 2),
+                                       "safety_pct": round(100.0 * s["safety_kwh"] / s["cap"], 1)}}

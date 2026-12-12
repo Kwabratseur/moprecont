@@ -1135,7 +1135,8 @@ class EngineCore:
             live = {"battery_mode": self._state(ENT_BAT_MODE), "battery_safety_pct": _numv(self._state(ENT_BAT_SAFETY)),
                     "battery_reserve_ev_kwh": _numv(self._state(ENT_BAT_RES_EV)),
                     "battery_reserve_flex_kwh": _numv(self._state(ENT_BAT_RES_FLEX)),
-                    "battery_backup_hours": _numv(self._state("number.mpc_heating_battery_backup_hours"))}
+                    "battery_backup_hours": _numv(self._state("number.mpc_heating_battery_backup_hours")),
+                    "battery_trading": _numv(self._state("number.mpc_heating_battery_trading"))}
         except Exception:       # noqa: BLE001 - no HA
             live = {}
         return bat_mod.settings(cfg, live)
@@ -1220,7 +1221,8 @@ class EngineCore:
                     hrs += 1
                 backup["hours_left"] = hrs
         return {"mode": s["mode"], "cap_kwh": s["cap"], "soc_pct": soc_pct, "backup": backup,
-                "backup_hours": s.get("backup_h"), "grid_cap_w": s.get("grid_cap_w"),
+                "backup_hours": s.get("backup_h"), "grid_cap_w": s.get("grid_cap_w"), "trading": s.get("trading"),
+                "tradeoff": bp.get("tradeoff"),
                 "plan": {k: bp.get(k) for k in ("plan_w", "soc_kwh", "grid_w", "floor_kwh", "reasons", "buy_h", "sell_h",
                                                 "week_saving_eur", "cost_with_eur", "cost_without_eur") if bp.get(k) is not None},
                 "plan_t0": t0, "soc_kwh": None if soc_kwh is None else round(soc_kwh, 2),
@@ -1675,7 +1677,9 @@ class EngineCore:
             "battery_entities": {"mode": "select.mpc_heating_battery_mode", "safety": "number.mpc_heating_battery_safety",
                                  "reserve_ev": "number.mpc_heating_battery_reserve_ev",
                                  "reserve_flex": "number.mpc_heating_battery_reserve_flex",
-                                 "control": "switch.mpc_heating_battery_control"},
+                                 "control": "switch.mpc_heating_battery_control",
+                                 "trading": "number.mpc_heating_battery_trading",
+                                 "backup_hours": "number.mpc_heating_battery_backup_hours"},
             "anticipation_entities": _ant_entities(),
             "pv_policy": self._pv_policy(cfg), "pv_policy_entity": "select.mpc_heating_pv_policy",
             "fan": {"toggle": fcfg.get("toggle"), "active": bool(fcfg.get("entity")),

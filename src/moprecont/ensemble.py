@@ -520,6 +520,12 @@ def run(mc, ctx, members=40, seed=None, attr_members=6):
                                load_p90=np.maximum(Lq90, 0))
         bat["sell_h"] = _r1(sell_h, 3)
         bat["buy_h"] = _r1(price_h, 3)
+        try:      # trade-off behind the sliders, on the first 72 h (20 plans) to keep the hourly run short
+            k = 72
+            bat["tradeoff"] = bat_mod.tradeoff(price_h[:k], sell_h[:k], np.maximum(Lq50, 0)[:k], pv_h[:k], bs, soc_k,
+                                               ev_h=hr(ev)[:k], flex_h=hr(dhw_P)[:k])
+        except Exception as err:  # noqa: BLE001 - optional view
+            bat["tradeoff"] = {"error": repr(err)}
     else:
         bat = battery_plan(price_h, np.maximum(Lq50, 0), pv_h, cfg, ctx.get("battery_soc"))
     island = island_rows(mc, sysd, p, plant, ctx["x0"], d0, grid, T_o, np.repeat(toq[0], SPH),
