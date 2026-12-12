@@ -1124,7 +1124,8 @@ class EngineCore:
         if down and not b.get("active"):
             b.update(active=True, since=int(time.time()))
             self.event("Stroomstoring: op de thuisbatterij, verwarming naar het noodniveau")
-        elif down is False and b.get("active"):
+        elif b.get("active") and (down is False or not cfg.get("grid_status")):  # back, or entity removed
+            # (an unreadable entity keeps backup on: the inverter may be offline during the cut)
             b.update(active=False, ended=int(time.time()))
             self.event("Stroom terug: normale regeling")
         if not b.get("active"):
