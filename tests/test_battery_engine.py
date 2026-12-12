@@ -255,3 +255,56 @@ def test_a_failed_outlook_is_retried_next_cycle():
     assert ran == [1] and summary["outlook"] == {"t": 2}
     h._maybe_outlook({}, summary)                                  # a good one is kept for the hour
     assert ran == [1]
+
+
+def _bp(t0, n=48):
+    o = _outlook(t0, n)
+    bp = o["battery"]
+    bp.update(buy_h=o["price"]["p50"], sell_h=[0.05] * n, load_h=[800.0] * n, pv_h=[0.0] * n, ev_h=[0.0] * n,
+              dhw_h=[0.0] * n, heat_price_h=[0.07] * n, soc_kwh=[5.0] * n)
+    return o
+
+
+def test_joint_price_replaces_the_grid_price_in_the_heat_plan():
+    t0 = int(time.time() // 3600 * 3600)
+    h = Host({}, {"outlook": _bp(t0)})
+    grid = t0 + np.arange(8) * 900.0
+    out = h._joint_price({}, {"price": np.full(8, 0.3)}, grid)
+    assert np.allclose(out["price"], 0.07) and np.allclose(out["price_grid"], 0.3)
+    assert h._joint_price({"battery_joint": False}, {"price": np.full(8, 0.3)}, grid)["price"][0] == 0.3
+    assert Host({})._joint_price({}, {"price": np.full(8, 0.3)}, grid)["price"][0] == 0.3
+
+
+def test_storm_raises_the_floor_signal():
+    h = Host({"binary_sensor.knmi": "on"})
+    assert h._storm_strength({"storm_warning": "binary_sensor.knmi"}) == 1.0
+    assert Host({})._storm_strength({}) == 0.0
+    h2 = Host({})
+    h2._weather_attrs = lambda cfg: {"forecast": [{"datetime": time.strftime("%Y-%m-%dT%H:00:00+00:00", time.gmtime(time.time() + 7200)),
+                                                   "wind_speed": 95}]}
+    assert h2._storm_strength({}) >= 0.9
+
+
+def test_block_replans_every_cycle_with_next_changes_and_backup_time():
+    now = time.time()
+    t0 = int(now // 3600 * 3600)
+    h = Host({"sensor.soc": "20", "sensor.price": "0.25", "sensor.house": "1500", "sensor.pv": "0"}, {"outlook": _bp(t0)})
+    blk = h._battery_block(CFG)
+    assert blk["replan"] is True and blk["next"] and blk["next"][0]["dir"] in ("charge", "discharge", "hold")
+    assert blk["backup_hours_now"] == int(2.0 * 0.95 / 0.8)
+    assert blk["now"]["reason"]
+
+
+def test_today_money_and_grid_meter_source():
+    t0 = int(time.time() // 3600 * 3600)
+    cfg = dict(CFG, grid_power="sensor.grid")
+    h = Host({"sensor.soc": "50", "sensor.price": "0.30", "sensor.grid": "-800"}, {"outlook": _bp(t0)})
+    h._battery_block(cfg)                                      # 5 kWh at 0.30
+    h.states_["sensor.soc"] = "70"                              # +2 kWh while exporting: from the sun
+    h._battery_block(cfg)
+    assert abs(h._track["battery_ledger"]["solar_kwh"] - 2.0) < 1e-9
+    h.states_.update({"sensor.soc": "60", "sensor.grid": "300", "sensor.price": "0.40"})   # -1 kWh covering the house
+    blk = h._battery_block(cfg)
+    td = blk["today"]
+    avg = (5 * 0.30 + 2 * 0.05) / 7
+    assert abs(td["saved_eur"] - round(0.95 * 0.40 - avg, 2)) < 0.011 and td["discharged_kwh"] == 1.0

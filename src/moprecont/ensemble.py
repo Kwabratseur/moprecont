@@ -520,6 +520,11 @@ def run(mc, ctx, members=40, seed=None, attr_members=6):
                                load_p90=np.maximum(Lq90, 0))
         bat["sell_h"] = _r1(sell_h, 3)
         bat["buy_h"] = _r1(price_h, 3)
+        # the inputs, so the engine can re-plan the next hours every cycle and draw the timeline
+        bat["load_h"] = _r1(np.maximum(Lq50, 0), 0)
+        bat["pv_h"] = _r1(pv_h, 0)
+        bat["ev_h"] = _r1(hr(ev), 0)
+        bat["dhw_h"] = _r1(hr(dhw_P), 0)
         try:      # trade-off behind the sliders, on the first 72 h (20 plans) to keep the hourly run short
             k = 72
             bat["tradeoff"] = bat_mod.tradeoff(price_h[:k], sell_h[:k], np.maximum(Lq50, 0)[:k], pv_h[:k], bs, soc_k,

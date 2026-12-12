@@ -98,6 +98,15 @@ feed_in_entity: sensor.sell     # dynamic sell price (forecast attributes like t
 grid_status: binary_sensor.grid # power failure -> backup mode
 ```
 
+Since 1.5: the heat plan sees the battery's marginal price per hour (`heat_price_h`, from the plan's
+shadow price: joint planning, `battery_joint: false` to switch off); the next 12 h are re-planned
+every cycle from the measured charge, house use and solar; charge/discharge power tapers near full and
+empty (`battery_taper_pct`) and with a cold battery (`battery_temp`); `battery_ev_from_battery: false`
+keeps the car off the battery; `grid_power` decides solar vs grid charging; a storm warning
+(`storm_warning` or forecast wind ≥ `storm_wind_kmh`) raises the safety floor like a cold snap;
+`backup_shed` lists switches to turn off during a power cut; the block carries today's savings and
+the next changes.
+
 Every hour gets a reason ("charge: 0.10 €/kWh now, up to 0.38 later"); `ledger_step` / `value_summary`
 track what the stored energy cost (by source) and is worth; `tradeoff()` sweeps trading x safety for
 the dashboard's cross chart; `flex_windows` gives the cheapest start for appliances. In backup mode
