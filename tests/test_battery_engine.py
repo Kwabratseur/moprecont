@@ -243,3 +243,15 @@ def test_level_five_needs_battery_control_pv_and_ev():
     cfg2 = dict(cfg, extras={"ev": {"plan": "sensor.ev"}})          # battery not controllable
     r2 = health.detect(cfg2, zones, get_state=_get(st))
     assert r2["level"] == 4 and "Batterij-vermogen (schrijven)" in r2["next"]
+
+
+def test_a_failed_outlook_is_retried_next_cycle():
+    h = Host({})
+    h._act = {"outlook": {"t": 1, "error": "nog geen plan/model"}, "outlook_t": time.time()}
+    ran = []
+    h.run_outlook = lambda cfg: ran.append(1) or {"t": 2}
+    summary = {}
+    h._maybe_outlook({}, summary)
+    assert ran == [1] and summary["outlook"] == {"t": 2}
+    h._maybe_outlook({}, summary)                                  # a good one is kept for the hour
+    assert ran == [1]
