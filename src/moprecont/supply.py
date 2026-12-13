@@ -72,11 +72,13 @@ def to_setpoint(water, plant, t_out):
     return (water - c0 - c2 * np.asarray(t_out, float)) / c1
 
 
-def baseline(curve, needed_sup, lowest=LOWEST_C):
-    """The supply baseline: the needed supply, never above the weather curve, never below ``lowest``."""
+def baseline(curve, needed_sup, lowest=LOWEST_C, above_k=0.0):
+    """The supply baseline: the needed supply, never below ``lowest`` and never more than ``above_k``
+    above the weather curve (0 = never above it; 1.9.2: a room that needs warmer water than the curve
+    gives may get it up to that margin)."""
     if needed_sup is None:
         return curve
     nd = np.maximum(np.asarray(needed_sup, float), lowest)
     if curve is None:
         return nd
-    return np.minimum(np.asarray(curve, float), nd)
+    return np.minimum(np.asarray(curve, float) + max(0.0, float(above_k or 0.0)), nd)

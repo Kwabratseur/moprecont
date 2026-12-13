@@ -118,7 +118,8 @@ battery trade-off sweep every `tradeoff_every_h` (6) hours instead of every outl
 
 Since 1.9: `moprecont.supply` learns per room the water it needs (k = (Tw - Tz) / (Tz - T_o) while the
 valve is open and the room holds its setpoint) and makes the water the most demanding heated room needs
-the supply baseline, never above the weather curve (switch `mpc_heating_lowest_supply`);
+the supply baseline, never above the weather curve unless `supply_above_curve_k` (1.9.2, default 0)
+allows that many K above it, capped by the supply limit (switch `mpc_heating_lowest_supply`);
 `moprecont.felt` corrects the air setpoint for cold outer surfaces and humidity with a weight
 (`mpc_heating_felt_weight`, 0 = air only); solar surplus the battery stores now costs the heat plan
 the battery's value of it (heat and battery compete for every kWh); `moprecont.savings` gives a
