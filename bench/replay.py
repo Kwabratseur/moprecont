@@ -11,11 +11,17 @@ Run on your own hardware, e.g. a full year at hourly steps (8760 cycles, overnig
     python -m bench.replay --days 14  --step-s 900  --out /tmp/replay_14d.json   # quick check
 
 Report: per-cycle invariants + window KPIs (cost plan vs baseline, comfort Kh, fuse headroom,
-backup incidents, EV ready-by hit rate).
+backup incidents).
+
+The engine runs on a simulated clock (``sim_clock``): every cycle sees its own replay time, so a
+replay is deterministic and the forecasts line up with what the engine thinks "now" is. Room
+temperatures are fed back as fixed readings (no thermal simulation): this is an invariant and
+robustness harness, not a performance benchmark (see bench/run_boptest.py for that).
 """
 import argparse
 import json
 import time
+from contextlib import contextmanager
 
 import numpy as np
 
@@ -72,6 +78,21 @@ DATA = {
 }
 
 FUSE_W = 25.0 * 3 * 230.0
+BATTERY_MAX_W = 5000.0
+START = 1767225600.0        # 2026-01-01 00:00 UTC: the replay starts on 1 January, whatever today is
+
+
+@contextmanager
+def sim_clock():
+    """Patch time.time / time.localtime() so the engine runs on replay time; set clk["t"] per cycle."""
+    clk = {"t": None}
+    real_time, real_local = time.time, time.localtime
+    time.time = lambda: real_time() if clk["t"] is None else clk["t"]
+    time.localtime = lambda t=None: real_local(time.time() if t is None else t)
+    try:
+        yield clk
+    finally:
+        time.time, time.localtime = real_time, real_local
 
 
 def synthetic_year(days, step_s, seed=20261213):
@@ -106,13 +127,61 @@ def synthetic_year(days, step_s, seed=20261213):
 
 
 class ReplayEngine(EngineCore):
-    def __init__(self, data=None):
-        super().__init__(effective_config(Entry(data or DATA)), location=(52.2, 6.9))
+    def __init__(self, data=None, outlook=False):
+        # a generic NL grid point, not a real location
+        super().__init__(effective_config(Entry(data or DATA)), location=(52.0, 7.0))
         self.table = {}
+        self.outlook = outlook
         self.set_states(self.table)
 
     def _live_states(self):
         return StatesView(self.table)
+
+    def _maybe_outlook(self, cfg, summary):
+        # the 7-day outlook (ensemble + profile comparison) costs ~30 s; off unless asked for
+        if self.outlook:
+            super()._maybe_outlook(cfg, summary)
+        else:
+            summary["outlook"] = None
+
+
+def check(out):
+    """The production invariants on one cycle's output; returns the names that failed."""
+    bad = []
+    bat = out.get("battery") or {}
+    pw = (bat.get("now") or {}).get("power_w")
+    if pw is not None and abs(float(pw)) > BATTERY_MAX_W + 1e-6:
+        bad.append("battery_power")
+    if pw is not None and float(pw) > FUSE_W:
+        bad.append("fuse")
+    s = out.get("series") or {}
+    sp, lo = s.get("sp"), s.get("lower")
+    if sp is not None and lo is not None and out.get("setpoints"):
+        sp, lo = np.asarray(sp, float), np.asarray(lo, float)
+        pref = np.array([out["setpoints"][z] for z in out["setpoints"]], float)
+        if (sp < lo - 1e-6).any():
+            bad.append("comfort_lo")
+        if sp.shape[0] == pref.shape[0] and (sp > pref[:, None] + 0.9 + 1e-6).any():
+            bad.append("comfort_hi")     # raise_max 0.5 + learning headroom 0.4
+    return bad
+
+
+def replay(days, step_s, seed=20261213, outlook=False, progress=None):
+    """Replay ``days`` of synthetic history on a simulated clock; returns (engine, outputs, series)."""
+    t_out, price, solar, base, ev, hp_off = synthetic_year(days, step_s, seed)
+    n = len(t_out)
+    eng = ReplayEngine(outlook=outlook)
+    eng.t0 = START
+    outs = []
+    with sim_clock() as clk:
+        for k in range(n):
+            now = START + k * step_s
+            clk["t"] = now
+            states_at(eng, now, t_out, price, solar, base, ev, hp_off, k, step_s)
+            outs.append(eng.run_cycle())
+            if progress:
+                progress(k, n, outs[-1])
+    return eng, outs, (t_out, price, solar, base, ev, hp_off)
 
 
 def states_at(eng, now, t_out, price, solar, base, ev, hp_off, i, step_s):
@@ -166,58 +235,41 @@ def main():
     ap.add_argument("--days", type=float, default=14.0)
     ap.add_argument("--step-s", type=float, default=3600.0)
     ap.add_argument("--seed", type=int, default=20261213)
+    ap.add_argument("--outlook", action="store_true", help="also run the hourly 7-day outlook (slow)")
     ap.add_argument("--out", default="/tmp/replay_report.json")
     args = ap.parse_args()
 
-    t_out, price, solar, base, ev, hp_off = synthetic_year(args.days, args.step_s, args.seed)
-    n = len(t_out)
-    eng = ReplayEngine()
-    t0 = time.time() - n * args.step_s
-    eng.t0 = t0
+    t_start = time.perf_counter()
+    per_day = max(1, int(round(86400 / args.step_s)))
 
-    violations = {"fuse": [], "backup": [], "comfort_lo": [], "comfort_hi": []}
-    cost_plan = cost_base = 0.0
-    under_kh = over_kh = 0.0
-    t_start = time.time()
-    for k in range(n):
-        now = t0 + k * args.step_s
-        states_at(eng, now, t_out, price, solar, base, ev, hp_off, k, args.step_s)
-        out = eng.run_cycle()
+    def progress(k, n, out):
+        if k % per_day == per_day - 1:
+            print(f"day {k // per_day + 1}/{int(np.ceil(n / per_day))} "
+                  f"({time.perf_counter() - t_start:.0f}s elapsed)", flush=True)
+
+    eng, outs, _series = replay(args.days, args.step_s, args.seed, args.outlook, progress)
+    violations = {"errors": [], "battery_power": [], "fuse": [], "comfort_lo": [], "comfort_hi": [], "backup": []}
+    cost_plan = cost_base = under_kh = 0.0
+    for k, out in enumerate(outs):
         if "error" in out:
-            print(f"cycle {k}: ERROR {out['error']}")
-            violations.setdefault("errors", []).append((k, out["error"]))
+            violations["errors"].append((k, out["error"]))
             continue
+        for name in check(out):
+            violations[name].append(k)
         kpi = out.get("kpi") or {}
         cost_plan += float(kpi.get("cost_plan") or 0.0)
         cost_base += float(kpi.get("cost_base") or 0.0)
         under_kh += float(kpi.get("under_kh_plan") or 0.0)
-        over_kh += float(kpi.get("over_kh_plan") or 0.0)
-        bat = out.get("battery") or {}
-        pw = bat.get("power_w")
-        if pw is not None and abs(float(pw)) > 5000.0 + 1e-6:
-            violations["fuse"].append((k, pw))
-        s = out.get("series") or {}
-        sp, lo = s.get("sp"), s.get("lower")
-        if sp is not None and lo is not None and out.get("setpoints"):
-            sp, lo = np.asarray(sp, float), np.asarray(lo, float)
-            pref = np.array([out["setpoints"][z] for z in out["zones"]])
-            if (sp < lo - 1e-6).any():
-                violations["comfort_lo"].append(k)
-            if (sp > pref[:, None] + 0.9 + 1e-6).any():
-                violations["comfort_hi"].append(k)
-        if k % 24 == 0:
-            print(f"day {k // 24}: cost_plan so far {cost_plan:.2f} EUR vs base {cost_base:.2f} "
-                  f"({time.time() - t_start:.0f}s elapsed)")
-
     inc = eng._act.get("incidents") or []
     violations["backup"] = [x for x in inc if x.get("kind") in ("power_cut", "doubt")]
     report = {
-        "days": args.days, "step_s": args.step_s, "seed": args.seed, "cycles": n,
-        "seconds": round(time.time() - t_start, 1),
+        "days": args.days, "step_s": args.step_s, "seed": args.seed, "cycles": len(outs),
+        "seconds": round(time.perf_counter() - t_start, 1),
+        # sums of each cycle's horizon KPI: a relative comparison, not a bill
         "cost_plan": round(cost_plan, 2), "cost_base": round(cost_base, 2),
         "delta_cost_pct": round(100 * (cost_plan - cost_base) / max(cost_base, 1e-9), 2),
-        "under_kh": round(under_kh, 1), "over_kh": round(over_kh, 1),
-        "violations": {k: (v if not isinstance(v, list) or len(v) < 20 else v[:20] + ["..."]) for k, v in violations.items()},
+        "under_kh": round(under_kh, 1),
+        "violations": {k: (v if len(v) < 20 else v[:20] + ["..."]) for k, v in violations.items()},
         "ok": not any(violations.values()),
     }
     with open(args.out, "w") as f:
