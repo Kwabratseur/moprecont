@@ -5,7 +5,8 @@ replayed through the engine on a simulated clock, with the production invariants
   2. no backup / power-cut incident while the grid meter imports (false-power-cut guard);
   3. planned setpoints stay inside the comfort band;
   4. over the window the plan is not dearer than the baseline;
-  5. the same seed gives the same result (the replay runs on its own clock).
+  5. the same seed gives the same result (the replay runs on its own clock);
+  6. the live feed for bench/replay_live.html has one line per cycle and a closing report.
 
 Two days at hourly steps keeps this under a few minutes; `python -m bench.replay --days 365`
 runs the full year on your own hardware.
@@ -60,6 +61,22 @@ def test_replay_is_deterministic():
     a = [round(float((o.get("kpi") or {}).get("cost_plan") or 0.0), 3) for o in outs_a]
     b = [round(float((o.get("kpi") or {}).get("cost_plan") or 0.0), 3) for o in outs_b]
     assert a == b, (a, b)
+
+
+def test_live_feed(tmp_path=None):
+    """--live writes one JSON line per cycle plus a closing 'done' line with the report."""
+    import json
+    import subprocess
+    import tempfile
+    d = str(tmp_path) if tmp_path is not None else tempfile.mkdtemp()
+    live, out = os.path.join(d, "live.jsonl"), os.path.join(d, "report.json")
+    env = dict(os.environ, PYTHONPATH=os.path.join(ROOT, "src"))
+    subprocess.run([sys.executable, "-m", "bench.replay", "--days", "0.125", "--live", live, "--out", out],
+                   cwd=ROOT, env=env, check=True, capture_output=True)
+    lines = [json.loads(ln) for ln in open(live)]
+    assert [ln["k"] for ln in lines[:-1]] == [0, 1, 2] and lines[-1]["done"] and lines[-1]["report"]["ok"]
+    assert lines[0]["t"] == rp.START and lines[1]["t"] == rp.START + 3600
+    assert json.load(open(out))["ok"]
 
 
 if __name__ == "__main__":
