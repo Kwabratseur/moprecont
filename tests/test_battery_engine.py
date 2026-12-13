@@ -267,12 +267,15 @@ def _bp(t0, n=48):
 
 def test_joint_price_replaces_the_grid_price_in_the_heat_plan():
     t0 = int(time.time() // 3600 * 3600)
-    h = Host({}, {"outlook": _bp(t0)})
+    h = Host({"switch.mpc_heating_battery_control": "on"}, {"outlook": _bp(t0)})
     grid = t0 + np.arange(8) * 900.0
     out = h._joint_price({}, {"price": np.full(8, 0.3)}, grid)
     assert np.allclose(out["price"], 0.07) and np.allclose(out["price_grid"], 0.3)
     assert h._joint_price({"battery_joint": False}, {"price": np.full(8, 0.3)}, grid)["price"][0] == 0.3
     assert Host({})._joint_price({}, {"price": np.full(8, 0.3)}, grid)["price"][0] == 0.3
+    # battery control off (Cende: battery not wired to the house yet): the heat plan sees the grid price
+    off = Host({"switch.mpc_heating_battery_control": "off"}, {"outlook": _bp(t0)})
+    assert off._joint_price({}, {"price": np.full(8, 0.3)}, grid)["price"][0] == 0.3
 
 
 def test_storm_raises_the_floor_signal():
