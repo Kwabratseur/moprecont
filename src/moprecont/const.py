@@ -153,6 +153,8 @@ ENT_BAT_SAFETY = "number.mpc_heating_battery_safety"          # % kept for power
 ENT_BAT_RES_EV = "number.mpc_heating_battery_reserve_ev"      # kWh kept for the EV
 ENT_BAT_RES_FLEX = "number.mpc_heating_battery_reserve_flex"  # kWh kept for flexible loads
 ENT_BAT_CONTROL = "switch.mpc_heating_battery_control"        # off = plan only (shadow)
+ENT_LOWEST_SUPPLY = "switch.mpc_heating_lowest_supply"      # off = the weather curve as baseline
+ENT_FELT_WEIGHT = "number.mpc_heating_felt_weight"          # 0 = air temperature, 1 = felt temperature
 ENT_EXPORT_CAP = "switch.mpc_heating_export_cap"              # cap the export at negative sell prices
 # EV smart charging (1.8): HeatMind's own entities; the car and charger entities are in extras.ev
 ENT_EV_CONTROL = "switch.mpc_heating_ev_control"              # off = plan only (shadow)

@@ -798,7 +798,19 @@ def electric_checks(out, cfg, get_state, bat, outlook):
         vals = [_w(e) for e in ents]
         vals = [v for v in vals if v is not None]
         pv, house = _val(get_state, cfg.get("pv")), _val(get_state, cfg.get("house_power"))
-        if not vals:
+
+        def _unit(e):
+            try:
+                return str(get_state(e, "unit_of_measurement") or "").lower()
+            except TypeError:
+                return ""
+        energy = [e for e in ents + list(cfg.get("grid_export") or []) if _unit(e) in ("kwh", "wh", "mwh")]
+        if energy:
+            _chk(out, "grid_power", "error", "Netvermogen is een energiemeter (kWh), geen vermogen",
+                 ", ".join(energy),
+                 "Kies de vermogenssensor van de slimme meter (W of kW), bv. ..._power_consumption; een kWh-teller "
+                 "telt als enorme afname en maakt de zekering, de stroomstoring-check en de batterij onbruikbaar.")
+        elif not vals:
             _chk(out, "grid_power", "warn", "Netvermogen leest niet", ", ".join(ents), "Controleer de slimme-meter-entiteiten.")
         elif pv is not None and house is not None and pv > house + 1500 and sum(vals) > 500 and not cfg.get("grid_export"):
             _chk(out, "grid_power", "warn", "Netvermogen lijkt het verkeerde teken te hebben",

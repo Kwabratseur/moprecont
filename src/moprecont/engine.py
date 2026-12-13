@@ -966,6 +966,64 @@ class EngineCore:
                         return np.interp(grid, [p[0] for p in pts], [p[1] for p in pts], right=pts[-1][1])
                 return np.full(n, float(v))
         return None
+    def _supply_k(self, cfg):
+        """k per controlled zone (supply.learn_k) from the 8-day dataset, refreshed every 6 hours."""
+        from . import supply as sup_mod
+        from .plan import mc
+        st = self._track.get("supply_k") or {}
+        if st.get("t") and time.time() - float(st["t"]) < 6 * 3600:
+            return st
+        if not self._week:
+            return st
+        try:
+            d = fitdata_mod.build(self._week, cfg, self.house, mc, self._plant or {})
+        except Exception:   # noqa: BLE001
+            d = None
+        if not d:
+            return st
+        ks, ns = sup_mod.learn_k(d, len(self.house.get("zones", [])))
+        st = {"t": time.time(), "k": ks, "n": ns,
+              "zones": [z.get("id") for z in self.house.get("zones", [])]}
+        self._track["supply_k"] = st
+        return st
+
+    def _demand_baseline(self, cfg, curve, sps, inp, n):
+        """Lowest supply (moprecont 1.9): the water the most demanding room needs as the supply
+        baseline, never above the weather curve. supply_mode 'curve' keeps the curve only."""
+        from . import supply as sup_mod
+        from .const import ENT_LOWEST_SUPPLY
+        self._supply_info = None
+        if str(cfg.get("supply_mode") or "demand") == "curve" or not cfg.get("supply_setpoint") \
+                or self._state(ENT_LOWEST_SUPPLY) == "off":
+            return curve
+        st = self._supply_k(cfg)
+        k = st.get("k") or []
+        if not any(v is not None for v in k):
+            return curve
+        t_o = np.resize(np.asarray((inp or {}).get("T_o", [10.0]), float), n)
+        sp = np.array([float(v) if v is not None else np.nan for v in sps[:len(k)]])
+        active = [bool(np.isfinite(v) and v > 12.0) for v in sp]
+        water = sup_mod.needed_water(np.nan_to_num(sp, nan=18.0), t_o, k, active,
+                                     float(cfg.get("supply_margin_k") or sup_mod.MARGIN_K))
+        if water is None:
+            return curve
+        need = sup_mod.to_setpoint(water, self._plant, t_o)
+        if curve is None:              # no weather-curve sensor: the plan's default is the upper limit
+            curve = np.full(n, float(plan_mod.DEFAULT_SUPPLY))
+        out = sup_mod.baseline(curve, need, float(cfg.get("supply_lowest_c") or sup_mod.LOWEST_C))
+        zid = [z.get("id") for z in self.house.get("zones", [])]
+        lead = None
+        best = -1e9
+        for z, kz in enumerate(k):
+            if kz is not None and z < len(sp) and active[z]:
+                w = sp[z] + kz * max(sp[z] - float(t_o[0]), 0.0)
+                if w > best:
+                    best, lead = w, zid[z] if z < len(zid) else z
+        self._supply_info = {"k": k, "n": st.get("n"), "lead": lead, "need_now": round(float(need[0]), 1),
+                             "curve_now": None if curve is None else round(float(np.asarray(curve)[0]), 1),
+                             "base_now": round(float(np.asarray(out)[0]), 1)}
+        return out
+
     def run_cycle(self) -> dict:
         """One shadow cycle. Never raises — a failed plan degrades to diagnostics only."""
         t_cycle = time.time()
@@ -990,6 +1048,7 @@ class EngineCore:
         sps = self._preference_setpoints(sps)
         sps = self._presence_adjust(sps, cfg)
         sps = self._controls_adjust(sps, cfg)
+        sps = self._felt_adjust(sps, temps, t_out, cfg)
         sps = self._backup_adjust(sps, cfg)
         try:
             plan_h, term_scale = self._snap_horizon(cfg)
@@ -999,6 +1058,7 @@ class EngineCore:
                 self._price_q = (np.asarray(grid, float).copy(), np.asarray(inp["price"], float).copy())
             inp = self._joint_price(cfg, inp, grid)
             sup_base = self._supply_baseline(n, grid)
+            sup_base = self._demand_baseline(cfg, sup_base, sps, inp, n)
             ctx, cr = self._plan_ctx(cfg, grid, sps, inp, price)
             if ctx is not None:
                 ctx["term_scale"] = term_scale
@@ -1027,6 +1087,8 @@ class EngineCore:
                 self._last_upper = None
             summary = plan_mod.plan_summary(out, names, grid=grid)
             summary["gate_veto"] = self._gate_veto(out, temps, cfg, inp)
+            summary["supply"] = getattr(self, "_supply_info", None)
+            summary["felt"] = getattr(self, "_felt_info", None)
             inp_p = (inp or {}).get("price")
             inp_t = (inp or {}).get("T_o")
             inp_s = getattr(self, "_pv_raw", None)
@@ -1100,6 +1162,10 @@ class EngineCore:
             except Exception as err:          # never break the cycle for the battery view
                 summary["battery"] = {"error": repr(err)}
             summary["health"] = self._health(cfg, summary)       # after the battery: electric checks
+            try:
+                summary["comfort_cost"], summary["savings"] = self._savings_blocks(cfg, summary, inp, sps, plan_h)
+            except Exception as err:          # noqa: BLE001 - diagnostics only
+                summary["savings_error"] = repr(err)
             try:
                 summary["export_cap"] = self._export_cap_block(cfg)
             except Exception as err:          # noqa: BLE001
@@ -1443,6 +1509,38 @@ class EngineCore:
                        {"power_w": round(float(self._fuse_clamp(cfg, s, p_now))),
                         "min_soc_pct": round(100.0 * s["safety_kwh"] / s["cap"], 1),
                         "grid_charge": s["mode"] != "own_use"}}
+
+    def _savings_blocks(self, cfg, summary, inp, sps, plan_h):
+        """Comfort-versus-cost estimate and the savings ledger (moprecont 1.9)."""
+        from . import savings as sv
+        from .plan import mc
+        now = time.time()
+        cc = None
+        try:
+            qv = 60.0
+            if self._week and self._week.get("Qv") is not None and np.isfinite(self._week["Qv"]).any():
+                qv = float(np.nanmean(self._week["Qv"]))
+            h = mc.model_h(self._p) + mc.RHO_C * qv if self._p is not None else None
+            cop = ((self._plant or {}).get("cop_median")) or 3.0
+            pr = (inp or {}).get("price_grid", (inp or {}).get("price"))
+            spv = [float(v) for v in sps if v is not None]
+            if h and pr is not None and spv:
+                cc = sv.comfort_cost(h, (inp or {}).get("T_o", []), float(np.mean(spv)),
+                                     float(np.nanmean(np.asarray(pr, float))), cop)
+        except Exception:   # noqa: BLE001
+            cc = None
+        led = self._track.setdefault("savings", {})
+        kpi = summary.get("kpi") or {}
+        heat = None
+        if kpi.get("cost_base") is not None and kpi.get("cost_plan") is not None and plan_h:
+            heat = (float(kpi["cost_base"]) - float(kpi["cost_plan"])) * 24.0 / float(plan_h)
+        td = self._track.get("battery_today") or {}
+        bat = (td.get("saved_eur") or 0.0) + (td.get("sold_eur") or 0.0) if td else None
+        ev = (summary.get("extras") or {}).get("ev") or {}
+        price_now = _numv(self._snum(cfg.get("price")))
+        evt = sv.ev_step(led, now, ev.get("power_w"), price_now) if ev.get("charge") else None
+        sv.record(led, now, heat, bat, evt["eur"] if evt else None, evt["base_eur"] if evt else None)
+        return cc, sv.summary(led)
 
     def _fuse_headroom(self, cfg, own_w=0.0):
         """W that may still be drawn under the main fuse (95 %), given the measured grid import minus
@@ -1939,6 +2037,36 @@ class EngineCore:
     def _state(self, entity_id):
         st = self._st(entity_id)
         return st.state if st is not None and st.state not in ("unavailable", "unknown", "") else None
+    def _felt_adjust(self, sps, temps, t_out, cfg):
+        """Comfort as felt (moprecont 1.9): each zone's air setpoint corrected for cold outer surfaces
+        and humidity, weighted by number.mpc_heating_felt_weight (0 = air only, the default)."""
+        from . import felt as felt_mod
+        from .const import ENT_FELT_WEIGHT
+        w = _numv(self._state(ENT_FELT_WEIGHT))
+        if w is None:
+            w = float(cfg.get("felt_weight") or 0.0)
+        self._felt_info = None
+        if not w or w <= 0:
+            return sps
+        u = felt_mod.u_ext(cfg)
+        hum = {r.get("name"): r.get("humidity") for r in cfg.get("rooms") or [] if r.get("humidity")}
+        out, info = [], {}
+        for i, z in enumerate(self.house.get("zones", [])):
+            v = sps[i] if i < len(sps) else None
+            t = temps[i] if i < len(temps) else None
+            t = None if t is None or t != t else t
+            rh = None
+            if hum.get(z.get("name")):
+                hv = _numv(self._snum(hum[z["name"]]))
+                if hv is not None:
+                    rh = felt_mod.rh_from_absolute(hv, t if t is not None else 20.0) if hv < 28.0 else hv
+            nv, d = felt_mod.adjust(v, t, t_out, min(float(w), 1.0), rh, u)
+            out.append(nv)
+            info[z.get("id")] = {"felt_minus_air": d, "rh": None if rh is None else round(rh, 0),
+                                 "air_sp": nv, "felt_sp": v}
+        self._felt_info = {"weight": round(min(float(w), 1.0), 2), "u_ext": round(u, 2), "zones": info}
+        return out
+
     def _controls_adjust(self, sps, cfg):
         """Apply the integration's own control entities (number/select) on the zone setpoints:
         per-zone voorkeur (number > 0 wins over the climate setpoint) + house-wide offset."""

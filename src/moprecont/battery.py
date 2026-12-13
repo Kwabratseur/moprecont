@@ -263,7 +263,12 @@ def optimise(buy, sell, load, pv, s, soc_kwh=None, ev_h=None, flex_h=None, snap_
         shadow[h] = lam
         grid_marg = buy[h] if grid[h] > 0 else sell[h]
         room = levels[j] > fl[h] + STEP_KWH and p > -s["max_d"] * s.get("derate", 1.0) + 50
-        heat_price[h] = min(grid_marg, lam / eta + wear) if room else grid_marg
+        if grid[h] <= 50 and p > 50 and net[h] < 0:
+            # solar surplus that the battery is storing: a kWh used for heat is a kWh the battery does
+            # not get, worth the shadow price after charging losses - heat and battery compete for it
+            heat_price[h] = max(sell[h], lam * eta)
+        else:
+            heat_price[h] = min(grid_marg, lam / eta + wear) if room else grid_marg
         if not reasons:
             reasons_out.append("")
             i = j
