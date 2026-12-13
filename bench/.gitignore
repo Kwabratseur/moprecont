@@ -1,0 +1,8 @@
+live.jsonl*
+.live.part*
+.report.part*
+.worker*.log
+replay_year.log
+replay_year.json
+control.log
+goals.json

@@ -1,25 +1,38 @@
 """Offline replay: a seeded, fully synthetic (anonymised) history replayed through the engine,
 cycle by cycle, with production invariants asserted and a report written.
 
-No network, no FMU, no real household data. Missing device data (car/battery/heat pump) is
-simply not emitted on some stretches: the engine's no_reading/fallback paths cover those, and
-the invariants are only asserted where the data exists.
+No network, no FMU, no real household data — every series is generated from the seed and all
+config constants (room areas, device capacities, fuse, tariffs, location) are synthetic
+placeholders. The synthetic year includes logical device
+profiles — heat pump (4.3 kW thermal, weather curve), EV (75 kWh, weekday-evening sessions)
+and a 10 kWh home battery (PV-surplus charging, evening discharge) — so the battery/EV/HP
+control paths are exercised for the whole year. Missing device data (sensor outages) is
+still emitted on some stretches: the engine's no_reading/fallback paths cover those, and the
+invariants are only asserted where the data exists.
 
 Run on your own hardware, e.g. a full year at hourly steps (8760 cycles, overnight):
 
     python -m bench.replay --days 365 --step-s 3600 --out /tmp/replay_year.json
     python -m bench.replay --days 14  --step-s 900  --out /tmp/replay_14d.json   # quick check
+    python -m bench.replay --days 365 --step-s 3600 --workers 24 --live bench/live.jsonl \
+        --out /tmp/replay_year.json                                        # parallel, live feed
+
+With --workers > 1 the year is split into slices, each replayed by an independent worker process
+(engine learning state resets at slice boundaries); live fragments are merged into --live and
+the per-slice reports are summed into --out.
 
 Report: per-cycle invariants + window KPIs (cost plan vs baseline, comfort Kh, fuse headroom,
 backup incidents).
 
-The engine runs on a simulated clock (``sim_clock``): every cycle sees its own replay time, so a
-replay is deterministic and the forecasts line up with what the engine thinks "now" is. Room
-temperatures are fed back as fixed readings (no thermal simulation): this is an invariant and
-robustness harness, not a performance benchmark (see bench/run_boptest.py for that).
+The engine runs on a simulated clock (``sim_clock``) starting 1 January: every cycle sees its own
+replay time, so a replay is deterministic and the forecasts line up with the engine's "now". The
+hourly 7-day outlook is off unless --outlook. Room temperatures are fed back as fixed readings (no
+thermal simulation): this is an invariant and robustness harness, not a performance benchmark
+(bench/run_boptest.py is that). Run from the repo root with PYTHONPATH=src.
 """
 import argparse
 import json
+import os
 import time
 from contextlib import contextmanager
 
@@ -69,11 +82,13 @@ DATA = {
     "solcast_now": "sensor.solcast_power_now",
     "internal_gains": ["sensor.internal_heat_input"],
     "presence": ["person.resident_1"],
+    "presence_away_k": 2.0, "presence_away_hours": 8.0,
     "grid_status": "binary_sensor.grid_status",
     "grid_power": "sensor.grid_import_power",
-    "ev": {"entity": "sensor.ev_charger_power"},
+    "ev": {"entity": "sensor.ev_charger_power", "soc": "sensor.ev_soc"},
     "battery_capacity_kwh": 10.0,
     "battery_max_w": 5000.0,
+    "battery_soc": "sensor.battery_soc",
     "main_fuse_a": 25.0, "main_phases": 3, "main_volt": 230.0,
 }
 
@@ -94,11 +109,37 @@ def sim_clock():
     finally:
         time.time, time.localtime = real_time, real_local
 
+# House goals, switchable live: the control server (bench/serve.py) writes bench/goals.json and
+# the replay loop picks it up every cycle — setpoints, EV target/min/ready-by, battery mode/safety.
+GOALS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "goals.json")
+DEFAULT_GOALS = {
+    "setpoints": {"Living room": 21.0, "kitchen": 21.0, "bedroom": 21.0, "study": 20.8},
+    "presence": "home", "away_k": 2.0, "away_hours": 8,     # thermal: away setback + preheat/precool
+    "preheat": False, "precool": False,
+    "ev_target": 90, "ev_min": 35, "ev_ready": "07:30:00",
+    "battery_mode": "bill", "battery_safety": 10,
+    "hp_supply": 35,
+}
+
+
+def load_goals():
+    try:
+        with open(GOALS_PATH) as f:
+            g = json.load(f)
+        out = {k: v for k, v in DEFAULT_GOALS.items() if k != "setpoints"}
+        out.update({k: v for k, v in g.items() if k != "setpoints"})
+        out["setpoints"] = {**DEFAULT_GOALS["setpoints"], **(g.get("setpoints") or {})}
+        return out
+    except Exception:
+        return {k: (dict(v) if isinstance(v, dict) else v) for k, v in DEFAULT_GOALS.items()}
+
 
 def synthetic_year(days, step_s, seed=20261213):
-    """Seeded synthetic series: seasonal weather (cold winters, warm summers), dynamic tariffs
-    with a daily peak, solar by season, base load with peaks, EV sessions on weekday evenings,
-    and deliberate 'device offline' stretches (EV/battery/HP data gaps) to exercise fallbacks."""
+    """Seeded synthetic series for a full year: seasonal weather (cold winters, warm summers),
+    dynamic tariffs with a daily peak, 3.9 kWp solar by season, base load with peaks, and
+    logical device profiles — heat pump (4.3 kW th, weather curve, morning DHW), EV (75 kWh,
+    weekday-evening 7.2 kW sessions) and a 10 kWh home battery (PV-surplus charge, evening
+    discharge, 10 % floor). Deliberate sensor-outage stretches exercise the fallback paths."""
     rng = np.random.default_rng(seed)
     n = int(days * 86400 / step_s)
     hour = np.arange(n) * step_s / 3600.0
@@ -112,23 +153,78 @@ def synthetic_year(days, step_s, seed=20261213):
     price = np.where((hod >= 11) & (hod < 16) & (doy > 120) & (doy < 250), 0.02, price)  # cheap solar spring/summer
     price += rng.normal(0, 0.01, n)
     sun_elev = np.clip(np.sin((hod - 6) / 12 * np.pi), 0, None) * (hod >= 6) * (hod < 18)
-    solar = 4000.0 * sun_elev * np.clip(np.sin((doy - 80) / 365.0 * np.pi), 0.15, 1.0) * (1 + rng.normal(0, 0.05, n))
+    solar = 3900.0 * sun_elev * np.clip(np.sin((doy - 80) / 365.0 * np.pi), 0.15, 1.0) * (1 + rng.normal(0, 0.05, n))
     base = 400 + 500 * ((hod >= 7) & (hod < 9)) + 900 * ((hod >= 18) & (hod < 22)) + rng.normal(0, 40, n)
+
+    # --- EV: 75 kWh pack, ~3x/week a 14-24 kWh session at 7.2 kW (weekday evenings, some weekend midday)
     ev = np.zeros(n)
+    per_day = int(86400 / step_s)
+    cap_ev = 75.0
     for d in range(int(days)):
-        if d % 7 < 5 and 18 <= hod[d * int(86400 / step_s)] < 23:
-            k0 = d * int(86400 / step_s)
-            ev[k0 + int(18 * 3600 / step_s): k0 + int(23 * 3600 / step_s)] = 7200.0
-    # device offline stretches: EV charger down for 3 days in March, HP sensors down 2 days in June
-    ev_off = (doy > 70) & (doy < 73)
-    hp_off = (doy > 160) & (doy < 162)
+        k0 = d * per_day
+        dow = d % 7
+        if dow < 5 and rng.random() < 0.75:
+            start_h = int(rng.integers(18, 21))
+        elif dow >= 5 and rng.random() < 0.4:
+            start_h = int(rng.integers(11, 15))
+        else:
+            continue
+        energy = float(rng.uniform(14.0, 24.0))                   # kWh per session
+        delivered = 0.0
+        k = k0 + int(start_h * 3600 / step_s)
+        while k < n and delivered < energy - 1e-9:
+            ev[k] = 7200.0
+            delivered += 7.2 * step_s / 3600.0
+            k += 1
+    ev_soc = np.full(n, 0.35)
+    soc = 0.35
+    for k in range(n):                                            # SoC: rises while charging, drains slowly (driving)
+        if ev[k] > 0:
+            soc = min(0.95, soc + ev[k] * step_s / 3600.0 / cap_ev)
+        else:
+            soc = max(0.25, soc - 0.002 * step_s / 3600.0)
+        ev_soc[k] = soc
+    ev_off = (doy > 70) & (doy < 73)                              # charger offline 3 days in March
     ev = np.where(ev_off, 0.0, ev)
-    return t_out, price, np.clip(solar, 0, None), np.clip(base, 0, None), ev, hp_off
+
+    # --- heat pump: 4.3 kW thermal max, weather curve 35-47 C, COP ~ Carnot*0.42, morning DHW
+    hp_off = (doy > 160) & (doy < 162)                            # HP sensors down 2 days in June
+    ua = 170.0                                                    # W/K whole-house loss coefficient
+    q_th = np.clip(ua * (21.0 - t_out), 0.0, None) + np.where((hod >= 6) & (hod < 7), 900.0, 0.0)
+    q_th = np.minimum(q_th, 4300.0)
+    tw = 35.0 + np.clip(12.0 * (21.0 - t_out) / 26.0, 0.0, 12.0)
+    cop = np.clip(0.42 * (tw + 273.15) / np.maximum(tw - t_out + 6.0, 1.0), 1.3, 8.0)
+    hp_w = q_th / cop + 25.0                                      # + standby
+    hp_out = tw + 3.0
+
+    # --- home battery: 10 kWh, charge from PV surplus, discharge against the load, 10 % floor
+    cap_b, eta_b, pmax_b = 10.0, 0.95, 5000.0
+    load = base + hp_w + ev
+    bat_p = np.zeros(n)
+    bat_soc = np.zeros(n)
+    soc_b = 0.60
+    for k in range(n):
+        net = load[k] - solar[k]                                  # >0: import needed from the grid
+        if net <= 0.0 and soc_b < 0.98:
+            p = min(pmax_b, -net)
+            soc_b = min(0.98, soc_b + p * eta_b * step_s / 3600.0 / cap_b)
+            bat_p[k] = p                                           # positive = charging (grid import)
+        elif net > 0.0 and soc_b > 0.10:
+            p = min(pmax_b, net)
+            soc_b = max(0.10, soc_b - p * step_s / 3600.0 / (cap_b * eta_b))
+            bat_p[k] = -p                                          # negative = discharging
+        bat_soc[k] = soc_b
+    grid = load - solar + bat_p                                     # grid import (negative = export)
+
+    return {"n": n, "t_out": t_out, "price": price, "solar": np.clip(solar, 0, None),
+            "base": np.clip(base, 0, None), "ev": ev, "hp_off": hp_off, "hp_w": hp_w,
+            "hp_out": hp_out, "ev_soc": ev_soc, "bat_soc": bat_soc, "bat_p": bat_p, "grid": grid}
 
 
 class ReplayEngine(EngineCore):
     def __init__(self, data=None, outlook=False):
-        # a generic NL grid point, not a real location
+        # location is a generic NL grid point, not a real coordinate; all constants below are
+        # synthetic placeholders (house geometry, device sizes, tariffs), not real household data
         super().__init__(effective_config(Entry(data or DATA)), location=(52.0, 7.0))
         self.table = {}
         self.outlook = outlook
@@ -166,62 +262,71 @@ def check(out):
     return bad
 
 
-def replay(days, step_s, seed=20261213, outlook=False, progress=None):
-    """Replay ``days`` of synthetic history on a simulated clock; returns (engine, outputs, series)."""
-    t_out, price, solar, base, ev, hp_off = synthetic_year(days, step_s, seed)
-    n = len(t_out)
+def replay(days, step_s, seed=20261213, outlook=False, progress=None, goals=None):
+    """Replay ``days`` of synthetic history on a simulated clock with fixed goals (default
+    DEFAULT_GOALS, not bench/goals.json); returns (engine, outputs, series)."""
+    Y = synthetic_year(days, step_s, seed)
+    g = goals or {k: (dict(v) if isinstance(v, dict) else v) for k, v in DEFAULT_GOALS.items()}
     eng = ReplayEngine(outlook=outlook)
     eng.t0 = START
     outs = []
     with sim_clock() as clk:
-        for k in range(n):
+        for k in range(Y["n"]):
             now = START + k * step_s
             clk["t"] = now
-            states_at(eng, now, t_out, price, solar, base, ev, hp_off, k, step_s)
+            states_at(eng, now, Y, k, step_s, g)
             outs.append(eng.run_cycle())
             if progress:
-                progress(k, n, outs[-1])
-    return eng, outs, (t_out, price, solar, base, ev, hp_off)
+                progress(k, Y["n"], outs[-1])
+    return eng, outs, Y
 
 
-def states_at(eng, now, t_out, price, solar, base, ev, hp_off, i, step_s):
+def states_at(eng, now, Y, i, step_s, goals):
     hours = [time.strftime("%Y-%m-%dT%H:00:00+00:00", time.gmtime(now + 3600 * k)) for k in range(48)]
-    pf = [{"time": h, "value": round(float(price[min(i + k, len(price) - 1)]), 4)} for k, h in enumerate(hours)]
-    wf = [{"datetime": h, "temperature": round(float(t_out[min(i + k, len(t_out) - 1)]), 2), "wind_speed": 12}
+    pf = [{"time": h, "value": round(float(Y["price"][min(i + k, len(Y["price"]) - 1)]), 4)} for k, h in enumerate(hours)]
+    wf = [{"datetime": h, "temperature": round(float(Y["t_out"][min(i + k, len(Y["t_out"]) - 1)]), 2), "wind_speed": 12}
           for k, h in enumerate(hours)]
-    hp_w = 0.0 if hp_off[i] else (1500.0 if (base[i] > 1000 or t_out[i] < 4) else 50.0)
+    hp_off = bool(Y["hp_off"][i])
+    sp = goals["setpoints"]
     eng.table = {
-        "climate.livingroom": S("climate.livingroom", "heat", current_temperature=21.0, temperature=21.0),
-        "climate.kitchen": S("climate.kitchen", "heat", current_temperature=20.5, temperature=21.0),
-        "climate.bedroom": S("climate.bedroom", "heat", current_temperature=20.8, temperature=21.0),
-        "climate.study": S("climate.study", "heat", current_temperature=20.2, temperature=20.8),
-        "climate.master": S("climate.master", "heat", current_temperature=20.6, temperature=21.0),
+        "climate.livingroom": S("climate.livingroom", "heat", current_temperature=21.0, temperature=sp["Living room"]),
+        "climate.kitchen": S("climate.kitchen", "heat", current_temperature=20.5, temperature=sp["kitchen"]),
+        "climate.bedroom": S("climate.bedroom", "heat", current_temperature=20.8, temperature=sp["bedroom"]),
+        "climate.study": S("climate.study", "heat", current_temperature=20.2, temperature=sp["study"]),
+        "climate.master": S("climate.master", "heat", current_temperature=20.6, temperature=sp["Living room"]),
         "sensor.bathroom_temperature": S("sensor.bathroom_temperature", "20.2"),
-        "sensor.garden_temperature": S("sensor.garden_temperature", "unavailable" if hp_off[i] else f"{t_out[i]:.1f}"),
-        "weather.forecast_home": S("weather.forecast_home", "cloudy", temperature=round(float(t_out[i]), 1), forecast=wf),
-        "sensor.price_with_forecast": S("sensor.price_with_forecast", f"{price[i]:.3f}", forecast=pf),
-        "sensor.heat_pump_power": S("sensor.heat_pump_power", "unavailable" if hp_off[i] else f"{hp_w:.0f}"),
-        "sensor.heat_pump_capacity": S("sensor.heat_pump_capacity", "unavailable" if hp_off[i] else "4.3"),
-        "sensor.heat_pump_outlet_temperature": S("sensor.heat_pump_outlet_temperature", "unavailable" if hp_off[i] else "34.5"),
-        "number.heat_pump_supply_setpoint": S("number.heat_pump_supply_setpoint", "35", min=20, max=55),
+        "sensor.garden_temperature": S("sensor.garden_temperature", "unavailable" if hp_off else f"{Y['t_out'][i]:.1f}"),
+        "weather.forecast_home": S("weather.forecast_home", "cloudy", temperature=round(float(Y["t_out"][i]), 1), forecast=wf),
+        "sensor.price_with_forecast": S("sensor.price_with_forecast", f"{Y['price'][i]:.3f}", forecast=pf),
+        "sensor.heat_pump_power": S("sensor.heat_pump_power", "unavailable" if hp_off else f"{Y['hp_w'][i]:.0f}"),
+        "sensor.heat_pump_capacity": S("sensor.heat_pump_capacity", "unavailable" if hp_off else "4.3"),
+        "sensor.heat_pump_outlet_temperature": S("sensor.heat_pump_outlet_temperature", "unavailable" if hp_off else f"{Y['hp_out'][i]:.1f}"),
+        "number.heat_pump_supply_setpoint": S("number.heat_pump_supply_setpoint", str(goals["hp_supply"]), min=20, max=55),
         "sensor.boiler_setpoint": S("sensor.boiler_setpoint", "36.5"),
         "sensor.heat_pump_tank_temperature": S("sensor.heat_pump_tank_temperature", "50"),
         "binary_sensor.heat_pump_producing_hot_water": S("binary_sensor.heat_pump_producing_hot_water", "off"),
         "sensor.ventilation_rate": S("sensor.ventilation_rate", "120"),
-        "sensor.solcast_power_now": S("sensor.solcast_power_now", f"{solar[i]:.0f}"),
-        "sensor.internal_heat_input": S("sensor.internal_heat_input", f"{base[i]:.0f}"),
-        "person.resident_1": S("person.resident_1", "home"),
+        "sensor.solcast_power_now": S("sensor.solcast_power_now", f"{Y['solar'][i]:.0f}"),
+        "sensor.internal_heat_input": S("sensor.internal_heat_input", f"{Y['base'][i]:.0f}"),
+        "person.resident_1": S("person.resident_1", goals["presence"]),
+        "switch.mpc_heating_preheat": S("switch.mpc_heating_preheat", "on" if goals["preheat"] else "off"),
+        "switch.mpc_heating_precool": S("switch.mpc_heating_precool", "on" if goals["precool"] else "off"),
+        "switch.mpc_heating_presence_override": S("switch.mpc_heating_presence_override", "off"),
+        "number.mpc_heating_away_k": S("number.mpc_heating_away_k", str(goals["away_k"])),
+        "number.mpc_heating_away_hours": S("number.mpc_heating_away_hours", str(goals["away_hours"])),
         "binary_sensor.grid_status": S("binary_sensor.grid_status", "on"),
-        "sensor.grid_import_power": S("sensor.grid_import_power", f"{base[i] + hp_w + ev[i]:.0f}"),
-        "sensor.ev_charger_power": S("sensor.ev_charger_power", f"{ev[i]:.0f}"),
+        "sensor.grid_import_power": S("sensor.grid_import_power", f"{Y['grid'][i]:.0f}"),
+        "sensor.ev_charger_power": S("sensor.ev_charger_power", f"{Y['ev'][i]:.0f}"),
+        "sensor.ev_soc": S("sensor.ev_soc", f"{Y['ev_soc'][i] * 100:.1f}"),
+        "sensor.battery_soc": S("sensor.battery_soc", f"{Y['bat_soc'][i] * 100:.1f}"),
         "switch.mpc_heating_battery_control": S("switch.mpc_heating_battery_control", "on"),
-        "select.mpc_heating_battery_mode": S("select.mpc_heating_battery_mode", "bill"),
-        "number.mpc_heating_battery_safety": S("number.mpc_heating_battery_safety", "10"),
+        "select.mpc_heating_battery_mode": S("select.mpc_heating_battery_mode", str(goals["battery_mode"])),
+        "number.mpc_heating_battery_safety": S("number.mpc_heating_battery_safety", str(goals["battery_safety"])),
         "switch.mpc_heating_ev_control": S("switch.mpc_heating_ev_control", "on"),
         "select.mpc_heating_ev_mode": S("select.mpc_heating_ev_mode", "cheapest"),
-        "time.mpc_heating_ev_ready": S("time.mpc_heating_ev_ready", "07:30:00"),
-        "number.mpc_heating_ev_target": S("number.mpc_heating_ev_target", "90"),
-        "number.mpc_heating_ev_min": S("number.mpc_heating_ev_min", "35"),
+        "time.mpc_heating_ev_ready": S("time.mpc_heating_ev_ready", str(goals["ev_ready"])),
+        "number.mpc_heating_ev_target": S("number.mpc_heating_ev_target", str(goals["ev_target"])),
+        "number.mpc_heating_ev_min": S("number.mpc_heating_ev_min", str(goals["ev_min"])),
         "number.mpc_heating_ev_opportunistic": S("number.mpc_heating_ev_opportunistic", "70"),
         "number.mpc_heating_ev_cheap_price": S("number.mpc_heating_ev_cheap_price", "0.16"),
         **{f"switch.mpc_heating_ev_day_{d}": S(f"switch.mpc_heating_ev_day_{d}", "on")
@@ -230,50 +335,289 @@ def states_at(eng, now, t_out, price, solar, base, ev, hp_off, i, step_s):
     eng.set_states(eng.table)
 
 
+def run_parallel(args, n):
+    """Split the year over --workers independent worker processes (each its own engine instance),
+    merge their live JSONL fragments into args.live and sum the per-slice reports into args.out."""
+    import os
+    import subprocess
+    import sys
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    nw = max(1, min(args.workers, int((os.cpu_count() or 4) * 0.75), n))
+    edges = np.linspace(0, n, nw + 1).astype(int)
+    live_path = args.live or "/tmp/replay_live.jsonl"
+    base = os.path.dirname(os.path.abspath(live_path)) or "."
+    parts = [os.path.join(base, f".live.part{w}.jsonl") for w in range(nw)]
+    reps = [os.path.join(base, f".report.part{w}.json") for w in range(nw)]
+    env = dict(os.environ, PYTHONPATH=os.path.join(root, "src"))
+    procs = []
+    for w in range(nw):
+        cmd = [sys.executable, "-m", "bench.replay", "--days", str(args.days), "--step-s", str(args.step_s),
+               "--seed", str(args.seed), "--slice", f"{edges[w]}:{edges[w + 1] - edges[w]}",
+               "--live", parts[w], "--out", reps[w]] + (["--outlook"] if args.outlook else [])
+        log = open(os.path.join(base, f".worker{w}.log"), "w")
+        procs.append(subprocess.Popen(cmd, cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT))
+        print(f"[parallel] worker {w}: cycles {edges[w]}..{edges[w + 1] - 1}")
+    merged, plan_best = {}, None
+    t_start = time.time()
+
+    def absorb():
+        nonlocal plan_best
+        for w in range(nw):
+            try:
+                for ln in open(parts[w]):
+                    ln = ln.strip()
+                    if not ln:
+                        continue
+                    try:
+                        r = json.loads(ln)
+                    except Exception:
+                        continue
+                    merged[r.get("k", len(merged))] = ln
+            except FileNotFoundError:
+                pass
+            try:
+                for ln in open(parts[w] + ".plan"):
+                    try:
+                        r = json.loads(ln)
+                        if plan_best is None or r.get("k", -1) > plan_best[0]:
+                            plan_best = (r.get("k", -1), ln if ln.endswith("\n") else ln + "\n")
+                    except Exception:
+                        pass
+            except FileNotFoundError:
+                pass
+
+    def flush():
+        tmp = live_path + ".tmp"
+        with open(tmp, "w") as f:
+            for k in sorted(merged):
+                f.write(merged[k] + "\n")
+        os.replace(tmp, live_path)
+        if plan_best is not None:
+            with open(live_path + ".plan", "w") as f:
+                f.write(plan_best[1])
+
+    while any(p.poll() is None for p in procs):
+        absorb()
+        flush()
+        print(f"[parallel] {len(merged)}/{n} cycles merged, {time.time() - t_start:.0f}s elapsed")
+        time.sleep(2)
+    absorb()
+    flush()
+    for p in procs:
+        p.wait()
+
+    rep = {"days": args.days, "step_s": args.step_s, "seed": args.seed, "cycles": n,
+           "workers": nw, "seconds": round(time.time() - t_start, 1), "parts": []}
+    ok = True
+    for w in range(nw):
+        try:
+            p = json.load(open(reps[w]))
+        except Exception:
+            p = {"ok": False, "violations": {"errors": [f"worker {w} produced no report"]}}
+            ok = False
+        rep["parts"].append(p)
+        for key in ("cost_plan", "cost_base", "under_kh"):
+            rep[key] = round(rep.get(key, 0.0) + float(p.get(key) or 0.0), 2)
+        rep.setdefault("violations", {})
+        for vk, vv in (p.get("violations") or {}).items():
+            rep["violations"].setdefault(vk, [])
+            if isinstance(vv, list):
+                rep["violations"][vk] += vv[:20]
+        ok = ok and bool(p.get("ok"))
+    rep["delta_cost_pct"] = round(100 * (rep.get("cost_plan", 0.0) - rep.get("cost_base", 0.0))
+                                 / max(rep.get("cost_base", 1e-9), 1e-9), 2)
+    rep["ok"] = ok and not any(rep["violations"].values())
+    for f in parts + [q + ".plan" for q in parts] + reps + \
+            ([] if not rep["ok"] else [os.path.join(base, f".worker{w}.log") for w in range(nw)]):
+        try:
+            os.remove(f)      # worker fragments are merged; logs are kept only when something failed
+        except FileNotFoundError:
+            pass
+    with open(args.out, "w") as f:
+        json.dump(rep, f, indent=1)
+    with open(live_path, "a") as f:
+        f.write(json.dumps({"k": n, "n": n, "t": round(START + n * args.step_s), "done": True, "report": rep}) + "\n")
+    print(json.dumps({k: rep[k] for k in ("ok", "cost_plan", "cost_base", "delta_cost_pct", "seconds", "workers")},
+                     indent=1))
+    return 0 if rep["ok"] else 1
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--days", type=float, default=14.0)
     ap.add_argument("--step-s", type=float, default=3600.0)
     ap.add_argument("--seed", type=int, default=20261213)
-    ap.add_argument("--outlook", action="store_true", help="also run the hourly 7-day outlook (slow)")
     ap.add_argument("--out", default="/tmp/replay_report.json")
+    ap.add_argument("--live", default=None,
+                    help="append one JSON line per cycle to this file (live dashboard feed, see bench/replay_live.html)")
+    ap.add_argument("--slice", default=None,
+                    help="start:count — replay only this slice of the year with global cycle indices (worker mode)")
+    ap.add_argument("--workers", type=int, default=1,
+                    help="split the year over N parallel worker processes (~75%% of CPU), merge live+report")
+    ap.add_argument("--outlook", action="store_true", help="also run the hourly 7-day outlook (slow)")
     args = ap.parse_args()
 
+    Y = synthetic_year(args.days, args.step_s, args.seed)
+    n = Y["n"]
+    if args.workers > 1 and args.slice is None:
+        raise SystemExit(run_parallel(args, n))
+    start, count = (tuple(map(int, args.slice.split(":"))) if args.slice else (0, n))
+
+    eng = ReplayEngine(outlook=args.outlook)
+    t0 = START
+    eng.t0 = t0
+
+    violations = {"errors": [], "battery_power": [], "fuse": [], "backup": [], "comfort_lo": [], "comfort_hi": []}
+    cost_plan = cost_base = 0.0
+    under_kh = 0.0
     t_start = time.perf_counter()
-    per_day = max(1, int(round(86400 / args.step_s)))
-
-    def progress(k, n, out):
-        if k % per_day == per_day - 1:
-            print(f"day {k // per_day + 1}/{int(np.ceil(n / per_day))} "
-                  f"({time.perf_counter() - t_start:.0f}s elapsed)", flush=True)
-
-    eng, outs, _series = replay(args.days, args.step_s, args.seed, args.outlook, progress)
-    violations = {"errors": [], "battery_power": [], "fuse": [], "comfort_lo": [], "comfort_hi": [], "backup": []}
-    cost_plan = cost_base = under_kh = 0.0
-    for k, out in enumerate(outs):
+    clock = sim_clock()
+    clk = clock.__enter__()
+    live_f = open(args.live, "w") if args.live else None
+    zone_names = [z["name"] for z in eng.house.get("zones", [])]
+    prev_T1 = None                      # one-step-ahead predicted T per zone (for residuals/RMSE)
+    ss_res = np.zeros(len(zone_names))
+    n_res = 0
+    for j in range(count):
+        k = start + j
+        now = t0 + k * args.step_s
+        clk["t"] = now
+        goals = load_goals()          # live-switchable house goals (bench/goals.json)
+        states_at(eng, now, Y, k, args.step_s, goals)
+        out = eng.run_cycle()
         if "error" in out:
+            print(f"cycle {k}: ERROR {out['error']}")
             violations["errors"].append((k, out["error"]))
+            if live_f:
+                live_f.write(json.dumps({"k": k, "n": n, "t": round(now), "error": out["error"]}) + "\n")
+                live_f.flush()
             continue
-        for name in check(out):
-            violations[name].append(k)
+        if live_f:   # one JSON line per cycle for the realtime dashboard
+            s = out.get("series") or {}
+            zsum = out.get("zones") or {}
+            bat0 = out.get("battery") or {}
+            try:
+                sp_now = [ (zsum.get(nm) or {}).get("sp_now") for nm in zone_names ]
+            except Exception:
+                sp_now = None
+            try:
+                lo_now = [float(np.asarray(s.get("lower"))[i][0]) for i in range(len(zone_names))] \
+                    if s.get("lower") is not None else None
+                hi_now = [float(np.asarray(s.get("upper"))[i][0]) for i in range(len(zone_names))] \
+                    if s.get("upper") is not None else None
+            except Exception:
+                lo_now = hi_now = None
+            rec = {
+                "k": k, "n": n, "t": round(now), "step_s": args.step_s,
+                "t_out": round(float(Y["t_out"][k]), 2), "price": round(float(Y["price"][k]), 4),
+                "solar": round(float(Y["solar"][k]), 0), "base": round(float(Y["base"][k]), 0),
+                "ev": round(float(Y["ev"][k]), 0), "hp_off": bool(Y["hp_off"][k]),
+                "measured": out.get("measured"), "setpoints": out.get("setpoints"),
+                "sp_plan": sp_now, "lower": lo_now, "upper": hi_now,
+                "sup_plan": out.get("sup_now"),
+                "P_plan": (s.get("P") or [None])[0] if s.get("P") else None,
+                "Tw_plan": (s.get("Tw") or [None])[0] if s.get("Tw") else None,
+                "soc_pct": round(float(Y["bat_soc"][k]) * 100, 1),
+                "ev_w": round(float(Y["ev"][k]), 0),
+                "hp_meas_w": round(float(Y["hp_w"][k]), 0),
+                "bat_p": round(float(Y["bat_p"][k]), 1),
+                "battery_w": (bat0.get("now") or {}).get("power_w"),
+                "grid_w": round(float(Y["grid"][k]), 0),
+                "fuse_w": FUSE_W,
+                "kpi": out.get("kpi"),
+                "cost_plan": round(cost_plan + float((out.get("kpi") or {}).get("cost_plan") or 0.0), 2),
+                "cost_base": round(cost_base + float((out.get("kpi") or {}).get("cost_base") or 0.0), 2),
+                "viol": {kk: len(vv) for kk, vv in violations.items()},
+                "incidents": len(eng._act.get("incidents") or []),
+                "cycle_s": eng._act.get("cycle_s"),
+                "elapsed_s": round(time.perf_counter() - t_start, 1),
+                "gate_veto": out.get("gate_veto"),
+                "no_reading": out.get("no_reading"),
+                "goals": goals,
+            }
+            # heat-pump performance from the plan series: P (el W), cop, Tw per horizon step
+            try:
+                P = np.asarray(s.get("P"), float) if s.get("P") is not None else None
+                cop_s = np.asarray(s.get("cop"), float) if s.get("cop") is not None else None
+                Tw = np.asarray(s.get("Tw"), float) if s.get("Tw") is not None else None
+                if P is not None and P.size:
+                    rec["hp_el_w"] = round(float(P.flat[0]), 1)
+                    if cop_s is not None and cop_s.size:
+                        rec["cop_now"] = round(float(cop_s.flat[0]), 2)
+                        rec["hp_th_w"] = round(float(P.flat[0]) * float(cop_s.flat[0]), 1)
+                if Tw is not None and Tw.size:
+                    rec["tw_now"] = round(float(Tw.flat[0]), 1)
+                Pb = np.asarray(s.get("P_base"), float) if s.get("P_base") is not None else None
+                if Pb is not None and Pb.size:
+                    rec["hp_base_w"] = round(float(Pb.flat[0]), 1)
+                    rec["grid_base_w"] = round(float(Y["base"][k]) + float(Pb.flat[0])
+                                               + float(Y["ev"][k]) - float(Y["solar"][k]), 0)
+            except Exception:
+                pass
+            # one-step-ahead residuals + running RMSE per zone (previous cycle's T[:,1] vs measured now)
+            meas = out.get("measured") or {}
+            if prev_T1 is not None:
+                res = []
+                for i, nm in enumerate(zone_names):
+                    m = meas.get(nm)
+                    r = None if (m is None or i >= len(prev_T1)) else round(float(m) - float(prev_T1[i]), 3)
+                    res.append(r)
+                    if r is not None:
+                        ss_res[i] += r * r
+                if any(r is not None for r in res):
+                    n_res += 1
+                    rec["res"] = res
+                    rec["rmse"] = [round(float(np.sqrt(ss_res[i] / n_res)), 3) for i in range(len(zone_names))]
+                    rec["rmse_all"] = round(float(np.sqrt(ss_res.sum() / (n_res * len(zone_names)))), 3)
+            # full plan horizon goes to a separate single-line file (the dashboard only needs the latest)
+            if s.get("T") is not None:
+                try:
+                    Tarr = np.asarray(s["T"], float)
+                    nz = len(zone_names)
+                    if Tarr.shape[1] > 1:
+                        prev_T1 = Tarr[:nz, 1].copy()
+                    sparr = np.asarray(s["sp"], float) if s.get("sp") is not None else None
+                    plan = {"k": k, "n": n, "t": round(now),
+                            "T_plan": [[round(float(v), 2) for v in Tarr[i, :]] for i in range(min(nz, Tarr.shape[0]))]}
+                    if sparr is not None:
+                        plan["sp_series"] = [[round(float(v), 2) for v in sparr[i, :]]
+                                             for i in range(min(nz, sparr.shape[0]))]
+                    with open(args.live + ".plan", "w") as pf:
+                        pf.write(json.dumps(plan) + "\n")
+                except Exception:
+                    pass
+            live_f.write(json.dumps(rec) + "\n")
+            live_f.flush()
         kpi = out.get("kpi") or {}
         cost_plan += float(kpi.get("cost_plan") or 0.0)
         cost_base += float(kpi.get("cost_base") or 0.0)
         under_kh += float(kpi.get("under_kh_plan") or 0.0)
+        for name in check(out):
+            violations[name].append(k)
+        if k % 24 == 0:
+            print(f"day {k // 24}: cost_plan so far {cost_plan:.2f} EUR vs base {cost_base:.2f} "
+                  f"({time.perf_counter() - t_start:.0f}s elapsed)", flush=True)
+    clock.__exit__(None, None, None)
+
     inc = eng._act.get("incidents") or []
     violations["backup"] = [x for x in inc if x.get("kind") in ("power_cut", "doubt")]
     report = {
-        "days": args.days, "step_s": args.step_s, "seed": args.seed, "cycles": len(outs),
+        "days": args.days, "step_s": args.step_s, "seed": args.seed, "cycles": count,
+        "slice": [start, start + count],
         "seconds": round(time.perf_counter() - t_start, 1),
-        # sums of each cycle's horizon KPI: a relative comparison, not a bill
         "cost_plan": round(cost_plan, 2), "cost_base": round(cost_base, 2),
         "delta_cost_pct": round(100 * (cost_plan - cost_base) / max(cost_base, 1e-9), 2),
         "under_kh": round(under_kh, 1),
-        "violations": {k: (v if len(v) < 20 else v[:20] + ["..."]) for k, v in violations.items()},
+        "violations": {k: (v if not isinstance(v, list) or len(v) < 20 else v[:20] + ["..."]) for k, v in violations.items()},
         "ok": not any(violations.values()),
     }
     with open(args.out, "w") as f:
         json.dump(report, f, indent=1)
+    if live_f:
+        if not args.slice:   # the parallel orchestrator writes the merged done line
+            live_f.write(json.dumps({"k": start + count, "n": n, "t": round(t0 + (start + count) * args.step_s),
+                                     "done": True, "report": report}) + "\n")
+        live_f.close()
     print(json.dumps(report, indent=1))
     raise SystemExit(0 if report["ok"] else 1)
 

@@ -1,0 +1,540 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>moprecont replay — live</title>
+<style>
+  :root{
+    --bg:#1C2630; --panel:#232F3B; --panel2:#1a232c; --line:#33404d; --txt:#dfe7ee; --dim:#8fa1b3;
+    --plan:#6ea8fe; --base:#9aa7b4; --pv:#f2c94c; --price:#f2994a; --water:#56ccf2;
+    --ok:#8CCB9B; --bad:#E2675A; --bat:#b28dff; --soc:#8CCB9B; --grid:#e8eef4; --load:#5b7a99;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.45 "Segoe UI",system-ui,sans-serif}
+  header{padding:10px 16px;background:var(--panel);border-bottom:1px solid var(--line);display:flex;flex-wrap:wrap;gap:10px;align-items:center;position:sticky;top:0;z-index:5}
+  h1{font-size:16px;margin:0;font-weight:600}
+  h1 .sub{color:var(--dim);font-weight:400;font-size:12px}
+  .kpi{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:5px 9px;min-width:96px}
+  .kpi .l{font-size:10px;text-transform:uppercase;letter-spacing:.06em;color:var(--dim)}
+  .kpi .v{font-size:15px;font-weight:600;font-variant-numeric:tabular-nums}
+  .kpi .v small{font-size:11px;color:var(--dim);font-weight:400}
+  .badge{border-radius:6px;padding:3px 8px;font-size:12px;font-weight:600}
+  .badge.ok{background:#243528;color:var(--ok)} .badge.bad{background:#3a2424;color:var(--bad)} .badge.paused{background:#3a3524;color:var(--pv)}
+  #prog{flex:1;min-width:160px;height:10px;background:var(--panel2);border:1px solid var(--line);border-radius:6px;overflow:hidden}
+  #prog>div{height:100%;background:var(--plan);width:0%}
+  #ctrlbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px 16px;background:var(--panel2);border-bottom:1px solid var(--line);font-size:12px}
+  #ctrlbar button,#ctrlbar select,#ctrlbar input{background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:4px 10px;font-size:12px}
+  #ctrlbar button{cursor:pointer} #ctrlbar button:hover{border-color:var(--plan)}
+  #ctrlbar input{width:64px} #ctrlbar .sep{color:var(--dim)}
+  #simstat{color:var(--dim);font-variant-numeric:tabular-nums}
+  main{padding:12px 16px;display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  @media(max-width:1100px){main{grid-template-columns:1fr}}
+  section{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+  section h2{font-size:12px;text-transform:uppercase;letter-spacing:.07em;color:var(--dim);margin:0 0 6px}
+  section.wide{grid-column:1/-1}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  @media(max-width:1100px){.grid2{grid-template-columns:1fr}}
+  .cell{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+  .cell h3{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--dim);margin:0 0 4px;font-weight:600}
+  canvas{width:100%;display:block}
+  .chips{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 6px}
+  .chip{background:var(--panel2);border:1px solid var(--line);color:var(--txt);border-radius:14px;padding:2px 10px;font-size:12px;cursor:pointer}
+  .chip[aria-pressed=true]{background:var(--plan);border-color:var(--plan);color:#0b1220;font-weight:600}
+  .stat{display:inline-block;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:4px 10px;margin:0 6px 8px 0;font-size:12px}
+  .stat b{font-size:15px;font-variant-numeric:tabular-nums}
+  .stat .l{color:var(--dim);font-size:10px;text-transform:uppercase;letter-spacing:.05em;display:block}
+  .legend{display:flex;gap:12px;flex-wrap:wrap;font-size:11px;color:var(--dim);margin-top:4px}
+  .legend i{display:inline-block;width:14px;height:3px;margin-right:5px;vertical-align:middle}
+  .legend i.sw{width:10px;height:10px;border-radius:2px}
+  #viol{font-size:12px;white-space:pre-wrap;color:var(--dim)}
+  #viol .bad{color:var(--bad)} #viol .ok{color:var(--ok)}
+  .foot{color:var(--dim);font-size:11px;padding:8px 16px}
+  a{color:var(--water)}
+  #goals label{display:inline-flex;flex-direction:column;font-size:10px;color:var(--dim);text-transform:uppercase;letter-spacing:.05em;margin:0 10px 6px 0}
+  #goals input,#goals select{display:block;background:var(--panel2);border:1px solid var(--line);color:var(--txt);border-radius:6px;padding:3px 8px;font-size:13px;width:110px;margin-top:2px}
+  #goals fieldset{border:1px solid var(--line);border-radius:8px;margin:0 0 8px;padding:6px 10px 2px}
+  #goals legend{font-size:11px;color:var(--dim);text-transform:uppercase;letter-spacing:.06em;padding:0 6px}
+  .roomcard{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:6px 10px;min-width:128px}
+  .rc-name{font-size:12px;font-weight:600}
+  .rc-meas{font-size:11px;color:var(--dim);margin:2px 0;font-variant-numeric:tabular-nums}
+  .rc-sp{display:flex;gap:4px;align-items:center}
+  .rc-sp button{background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:6px;width:26px;cursor:pointer;font-size:14px}
+  .rc-sp input{width:58px;background:var(--panel);border:1px solid var(--line);color:var(--txt);border-radius:6px;padding:2px 4px;font-size:13px;text-align:center;margin:0}
+  .modebtn{background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:3px 10px;font-size:12px;cursor:pointer}
+  .modebtn:hover,.modebtn.on{border-color:var(--plan);color:var(--plan)}
+  #goals select{display:inline-block;width:auto;margin:0 0 0 4px}
+  #goals .inline-l{display:inline-flex;flex-direction:row;align-items:center;font-size:11px;color:var(--dim);text-transform:none;letter-spacing:0;margin:0 10px 0 0}
+  #goals .inline-l input{display:inline-block;width:70px;margin:0 0 0 4px}
+  #goals .inline-l input[type=checkbox]{width:auto}
+</style>
+</head>
+<body>
+<header>
+  <h1>moprecont replay <span class="sub">synthetic year · HP + EV + battery · parallel workers</span></h1>
+  <div class="kpi"><div class="l">cycle</div><div class="v" id="k-cycle">–</div></div>
+  <div class="kpi"><div class="l">sim date</div><div class="v" id="k-date" style="font-size:13px">–</div></div>
+  <div class="kpi"><div class="l">cost plan vs base</div><div class="v" id="k-cost">–</div></div>
+  <div class="kpi"><div class="l">saving</div><div class="v" id="k-save">–</div></div>
+  <div class="kpi"><div class="l">comfort K·u</div><div class="v" id="k-kh">–</div></div>
+  <div class="kpi"><div class="l">grid / fuse</div><div class="v" id="k-grid">–</div></div>
+  <div class="kpi"><div class="l">COP / RMSE</div><div class="v" id="k-cop">–</div></div>
+  <div class="kpi"><div class="l">violations</div><div class="v" id="k-viol">–</div></div>
+  <div class="kpi"><div class="l">elapsed / ETA</div><div class="v" id="k-time" style="font-size:13px">–</div></div>
+  <span class="badge ok" id="b-status">running</span>
+  <div id="prog"><div></div></div>
+</header>
+<div id="errbar" style="display:none;background:#5a2320;color:#ffb4ab;border-bottom:1px solid #E2675A;padding:6px 16px;font:12px ui-monospace,monospace;white-space:pre-wrap;z-index:9"></div>
+<div id="ctrlbar">
+  <button id="btn-pause">⏸ pause sim</button>
+  <span class="sep">poll:</span>
+  <select id="sel-speed"><option value="250">0.25s</option><option value="500">0.5s</option><option value="1000" selected>1s</option><option value="2000">2s</option></select>
+  <span class="sep">workers:</span>
+  <input id="in-workers" type="number" value="24" min="1" max="32">
+  <button id="btn-restart">⟳ restart run</button>
+  <span id="simstat">…</span>
+</div>
+<main>
+  <section class="wide" id="goals"><h2>House goals — switchable during the run (bench/goals.json)</h2>
+    <fieldset><legend>Thermal — rooms, comfort & presence</legend>
+      <div style="margin:2px 0 8px;display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+        <span style="font-size:11px;color:var(--dim)">mode:</span>
+        <button class="modebtn" id="mb-eco">eco −1°</button>
+        <button class="modebtn" id="mb-comfort">comfort</button>
+        <button class="modebtn" id="mb-boost">boost +0.5°</button>
+        <span style="color:var(--line)">|</span>
+        <span class="inline-l">presence <select id="g-presence"><option value="home">home</option><option value="away">away</option></select></span>
+        <span class="inline-l">away −K <input id="g-away_k" type="number" step="0.5" value="2"></span>
+        <span class="inline-l"><input id="g-preheat" type="checkbox"> preheat</span>
+        <span class="inline-l"><input id="g-precool" type="checkbox"> precool</span>
+      </div>
+      <div id="roomcards" style="display:flex;gap:8px;flex-wrap:wrap"></div>
+    </fieldset>
+    <fieldset><legend>Electric — EV, battery & heat pump</legend>
+      <label>EV target %<input id="g-ev_target" type="number" value="90"></label>
+      <label>EV min %<input id="g-ev_min" type="number" value="35"></label>
+      <label>EV ready<input id="g-ev_ready" type="text" value="07:30:00"></label>
+      <label>battery mode<input id="g-battery_mode" type="text" value="bill"></label>
+      <label>battery safety %<input id="g-battery_safety" type="number" value="10"></label>
+      <label>HP supply °C<input id="g-hp_supply" type="number" value="35"></label>
+    </fieldset>
+    <button id="btn-apply" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:4px 12px;cursor:pointer">✓ apply (next cycle)</button>
+    <span id="goalstat" style="color:var(--dim);font-size:12px;margin-left:10px"></span>
+  </section>
+  <section class="wide"><h2>Active mode & control log</h2>
+    <div id="modes" style="font-size:12px;margin-bottom:6px;color:var(--txt)">…</div>
+    <div id="ctllog" style="font:11px/1.5 ui-monospace,monospace;color:var(--dim);max-height:150px;overflow:auto;white-space:pre-wrap;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:6px 10px"></div>
+  </section>
+  <section class="wide"><h2>Energy flow W — stacked (base + HP + EV − solar + battery) vs grid & baseline</h2><canvas id="c-power" height="220"></canvas>
+    <div class="legend">
+      <span><i class="sw" style="background:var(--load)"></i>base load</span>
+      <span><i class="sw" style="background:var(--price)"></i>heat pump</span>
+      <span><i class="sw" style="background:var(--pv)"></i>EV</span>
+      <span><i class="sw" style="background:rgba(140,203,155,.7)"></i>− solar</span>
+      <span><i class="sw" style="background:var(--bat)"></i>battery ±W</span>
+      <span><i style="background:var(--grid)"></i>grid (MPC)</span>
+      <span><i style="background:var(--base)"></i>grid (baseline, dashed)</span>
+      <span><i style="background:var(--bad)"></i>fuse</span>
+      <span><i style="background:var(--soc)"></i>SoC % (right axis)</span>
+    </div></section>
+  <section class="wide"><h2>Outdoor temperature & solar</h2><canvas id="c-weather" height="150"></canvas>
+    <div class="legend"><span><i style="background:var(--water)"></i>T<sub>out</sub> °C</span><span><i style="background:var(--pv)"></i>solar W (3.9 kWp)</span></div></section>
+  <section><h2>Price €/kWh</h2><canvas id="c-price" height="130"></canvas>
+    <div class="legend"><span><i style="background:var(--price)"></i>day-ahead price</span></div></section>
+  <section><h2>Cumulative cost — plan vs baseline € (green = saving)</h2><canvas id="c-cost" height="160"></canvas>
+    <div class="legend"><span><i style="background:var(--plan)"></i>MPC plan</span><span><i style="background:var(--base)"></i>baseline</span></div></section>
+  <section><h2>Rooms — measured, setpoint & comfort band <span id="roomchips" class="chips"></span></h2>
+    <canvas id="c-rooms" height="200"></canvas>
+    <div class="legend" id="roomlegend"></div></section>
+  <section class="wide"><h2>Performance — heat pump & model <span id="perfstats"></span></h2>
+    <div class="grid2">
+      <div class="cell"><h3>Heat pump power — electric (plan/meas/baseline) & thermal</h3><canvas id="c-hp" height="150"></canvas>
+        <div class="legend"><span><i style="background:var(--plan)"></i>P el plan</span><span><i style="background:var(--price)"></i>P el measured</span><span><i style="background:var(--base)"></i>P el baseline (dashed)</span><span><i style="background:var(--pv)"></i>Q th (P×COP)</span></div></div>
+      <div class="cell"><h3>COP & supply temperature Tw</h3><canvas id="c-cop" height="150"></canvas>
+        <div class="legend"><span><i style="background:var(--plan)"></i>COP (left axis)</span><span><i style="background:var(--water)"></i>Tw °C (right axis)</span></div></div>
+      <div class="cell"><h3>RMSE per zone (running, 1-stap ahead) °C</h3><canvas id="c-rmse" height="150"></canvas>
+        <div class="legend" id="rmselegend"></div></div>
+      <div class="cell"><h3>Residu per zone (laatste 600 cycli) °C</h3><canvas id="c-res" height="150"></canvas>
+        <div class="legend"><span><i style="background:var(--dim)"></i>nullijn</span><span id="reslegend"></span></div></div>
+    </div></section>
+  <section class="wide"><h2>Plan horizon — selected room</h2><canvas id="c-plan" height="170"></canvas>
+    <div class="legend"><span><i style="background:var(--plan)"></i>predicted T</span><span><i style="background:var(--price)"></i>planned setpoint</span><span><i style="background:var(--bad)"></i>comfort band</span></div></section>
+  <section class="wide"><h2>Invariants & incidents</h2><div id="viol">waiting for data…</div></section>
+</main>
+<div class="foot">polls <code>bench/live.jsonl</code> + <code>bench/live.jsonl.plan</code> · control API: <code>/api/status /api/pause /api/resume /api/restart?workers=N /api/goals</code> · <a href="http://127.0.0.1:8765/bench/replay_live.html">http://127.0.0.1:8765/bench/replay_live.html</a> · report: <code>bench/replay_year.json</code></div>
+<script>
+"use strict";
+const _css = getComputedStyle(document.documentElement);
+const V = n => _css.getPropertyValue(n).trim() || "#8fa1b3";
+const $ = id => document.getElementById(id);
+window.addEventListener("error", e => { const b = $("errbar"); b.style.display = "block"; b.textContent = "JS error: " + e.message + " @ " + (e.filename || "") + ":" + e.lineno; });
+window.addEventListener("unhandledrejection", e => { const b = $("errbar"); b.style.display = "block"; b.textContent = "unhandled rejection: " + (e.reason && (e.reason.stack || e.reason.message) || e.reason); });
+let data = [], doneRow = null, plan = null, rooms = [], roomSel = 0, lastLen = -1, planK = -1, POLL_MS = 1000, simPaused = false;
+const COLORS = ["#6ea8fe", "#8CCB9B", "#f2994a", "#56ccf2", "#f2c94c", "#eb5757", "#b28dff"];
+const fmtT = t => new Date(t * 1000).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+const fmtDT = t => new Date(t * 1000).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+const num = (v, d = 1) => v == null ? "–" : Number(v).toFixed(d);
+const thin = rows => { const st = Math.max(1, Math.floor(rows.length / 3000)); return st === 1 ? rows : rows.filter((_, i) => i % st === 0); };
+
+async function poll() {
+  try {
+    const r = await fetch("live.jsonl?x=" + Date.now());
+    const rows = (await r.text()).trim().split("\n").filter(Boolean)
+      .map(l => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+    // the closing {"done": true, report} line is status, not a cycle: keep it out of the series
+    if (rows.length !== lastLen) { data = rows.filter(r => !r.done); doneRow = rows.find(r => r.done) || null; lastLen = rows.length; }
+    const rp = await fetch("live.jsonl.plan?x=" + Date.now());
+    const ptxt = (await rp.text()).trim();
+    if (ptxt) { try { const p = JSON.parse(ptxt); if (p.k !== planK) { plan = p; planK = p.k; } } catch (e) {} }
+    if (data.length) { try { render(); } catch (e) { const b = $("errbar"); b.style.display = "block"; b.textContent = "render error: " + e.message + " | " + (e.stack || "").split("\n").slice(0, 3).join(" <- "); } }
+  } catch (e) { /* not there yet */ }
+  setTimeout(poll, POLL_MS);
+}
+async function pollStatus() {
+  try {
+    const s = await (await fetch("/api/status?x=" + Date.now())).json();
+    $("simstat").textContent = `sim: ${s.done ? "done ✓" : s.paused ? " paused ⏸" : s.running ? "running" : "stopped"} · workers ${s.workers} · k ${s.k ?? "–"}/${s.n ?? "–"}`;
+    simPaused = !!s.paused;
+    $("btn-pause").textContent = simPaused ? "▶ resume sim" : "⏸ pause sim";
+  } catch (e) {}
+  try {
+    const lg = await (await fetch("/api/log?x=" + Date.now())).json();
+    const es = (lg.entries || []).slice(-30).reverse();
+    $("ctllog").textContent = es.map(e => {
+      let d = JSON.stringify({ ...e, ts: undefined, iso: undefined, action: undefined });
+      return `${e.iso}  ${e.action}  ${d}`;
+    }).join("\n") || "no control events yet…";
+  } catch (e) {}
+  setTimeout(pollStatus, 2000);
+}
+$("btn-pause").onclick = async () => { try { await fetch(simPaused ? "/api/resume" : "/api/pause"); } catch (e) {} pollStatus(); };
+$("btn-restart").onclick = async () => {
+  const w = Math.max(1, Math.min(32, parseInt($("in-workers").value || "24", 10)));
+  $("simstat").textContent = "restarting with " + w + " workers…";
+  try { await fetch("/api/restart?workers=" + w); } catch (e) { $("simstat").textContent = "restart failed: " + e; }
+  lastLen = -1; data = []; plan = null; planK = -1;
+  pollStatus();
+};
+$("sel-speed").onchange = () => { POLL_MS = parseInt($("sel-speed").value, 10); };
+const MODE_BASE = { "Living room": 21, "kitchen": 21, "bedroom": 21, "study": 20.8 };
+const MODE_OFF = { eco: -1, comfort: 0, boost: 0.5 };
+let currentMode = "comfort", roomCardsBuilt = false;
+function buildRoomCards(zoneNames) {
+  const c = $("roomcards"); c.innerHTML = "";
+  zoneNames.forEach((r, i) => {
+    const d = document.createElement("div"); d.className = "roomcard";
+    d.innerHTML = `<div class="rc-name" style="color:${COLORS[i % COLORS.length]}">${r}</div>` +
+      `<div class="rc-meas"><b id="meas-${i}">–</b> °C measured</div>` +
+      `<div class="rc-sp"><button data-r="${r}" data-d="-0.5">−</button><input id="g-${r}" type="number" step="0.5" value="${MODE_BASE[r] ?? 21}">` +
+      `<button data-r="${r}" data-d="0.5">+</button></div>`;
+    c.append(d);
+  });
+  Array.from(c.querySelectorAll("button[data-r]")).forEach(b => { b.onclick = () => {
+    const inp = $("g-" + b.getAttribute("data-r"));
+    inp.value = (parseFloat(inp.value || "21") + parseFloat(b.getAttribute("data-d"))).toFixed(1);
+  }; });
+  roomCardsBuilt = true;
+}
+function setMode(m) {
+  currentMode = m;
+  ["mb-eco", "mb-comfort", "mb-boost"].forEach(id => $(id).classList.toggle("on", id === "mb-" + m));
+  Object.keys(MODE_BASE).forEach(r => { const inp = $("g-" + r); if (inp) inp.value = (MODE_BASE[r] + MODE_OFF[m]).toFixed(1); });
+}
+$("mb-eco").onclick = () => setMode("eco");
+$("mb-comfort").onclick = () => setMode("comfort");
+$("mb-boost").onclick = () => setMode("boost");
+async function loadGoals() {
+  let g = {};
+  try { g = await (await fetch("/api/goals?x=" + Date.now())).json(); } catch (e) {}
+  const sp = g.setpoints || {};
+  Object.keys(MODE_BASE).forEach(r => { if (sp[r] != null) { const inp = $("g-" + r); if (inp) inp.value = sp[r]; } });
+  ["ev_target", "ev_min", "ev_ready", "battery_mode", "battery_safety", "hp_supply", "away_k"].forEach(k => { const el = $("g-" + k); if (el && g[k] != null) el.value = g[k]; });
+  if (g.presence) $("g-presence").value = g.presence;
+  $("g-preheat").checked = !!g.preheat; $("g-precool").checked = !!g.precool;
+  if (g.mode && MODE_OFF[g.mode] != null) setMode(g.mode);
+}
+$("btn-apply").onclick = async () => {
+  const g = { mode: currentMode, setpoints: {}, presence: $("g-presence").value,
+              away_k: +$("g-away_k").value, preheat: $("g-preheat").checked, precool: $("g-precool").checked,
+              ev_target: +$("g-ev_target").value, ev_min: +$("g-ev_min").value,
+              ev_ready: $("g-ev_ready").value, battery_mode: $("g-battery_mode").value,
+              battery_safety: +$("g-battery_safety").value, hp_supply: +$("g-hp_supply").value };
+  Object.keys(MODE_BASE).forEach(r => { g.setpoints[r] = +$("g-" + r).value; });
+  try {
+    const r = await (await fetch("/api/goals", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(g) })).json();
+    $("goalstat").textContent = r.ok ? "applied — active from the next cycle ✓" : "failed";
+  } catch (e) { $("goalstat").textContent = "fout: " + e; }
+};
+
+function canvas(id, h) {
+  const c = $(id), dpr = window.devicePixelRatio || 1;
+  c.width = c.clientWidth * dpr; c.height = h * dpr;
+  const x = c.getContext("2d"); x.setTransform(dpr, 0, 0, dpr, 0, 0);
+  x.clearRect(0, 0, c.clientWidth, h);
+  return [x, c.clientWidth, h];
+}
+function scales(rows, key, w, h, pad) {
+  const vs = rows.map(r => Array.isArray(r[key]) ? null : r[key]).filter(v => v != null);
+  if (!vs.length) return null;
+  const lo = Math.min(...vs), hi = Math.max(...vs), span = (hi - lo) || 1;
+  const x0 = pad.l, x1 = w - pad.r, y0 = pad.t, y1 = h - pad.b;
+  const k0 = rows[0].k, k1 = rows[rows.length - 1].k;
+  const X = k => x0 + (x1 - x0) * (k - k0) / Math.max(1, k1 - k0);
+  const Y = v => y1 - (y1 - y0) * (v - lo) / span;
+  return { lo: lo - span * 0.05, hi: hi + span * 0.05, X, Y, x0, x1, y0, y1, w, h };
+}
+function axes(x, s, yLabel, rows, xTicks = 6) {
+  x.strokeStyle = "#33404d"; x.fillStyle = "#8fa1b3"; x.font = "10px sans-serif"; x.lineWidth = 1;
+  for (let i = 0; i <= 4; i++) {
+    const v = s.lo + (s.hi - s.lo) * i / 4, y = s.Y(v);
+    x.beginPath(); x.moveTo(s.x0, y); x.lineTo(s.x1, y); x.stroke();
+    x.fillText(num(v, s.hi - s.lo > 20 ? 0 : 1), 2, y + 3);
+  }
+  const spanT = rows.length > 1 ? (rows[rows.length - 1].t - rows[0].t) : 0;
+  const nt = Math.max(2, Math.min(xTicks, Math.floor((s.x1 - s.x0) / 85)));
+  x.textAlign = "center";
+  for (let i = 0; i <= nt; i++) {
+    const ri = Math.min(rows.length - 1, Math.round((rows.length - 1) * i / nt));
+    const X = s.X(rows[ri].k);
+    x.strokeStyle = "#2a3642"; x.beginPath(); x.moveTo(X, s.y0); x.lineTo(X, s.y1); x.stroke();
+    x.fillStyle = "#8fa1b3";
+    x.fillText(spanT < 4 * 86400 ? fmtDT(rows[ri].t) : fmtT(rows[ri].t), X, s.h - 5);
+  }
+  x.textAlign = "left";
+  if (yLabel) { x.save(); x.translate(10, (s.y0 + s.y1) / 2); x.rotate(-Math.PI / 2); x.textAlign = "center"; x.fillText(yLabel, 0, 0); x.restore(); }
+}
+function rlabels(x, s, lo, hi) {
+  x.fillStyle = "#8fa1b3"; x.font = "10px sans-serif"; x.textAlign = "left";
+  for (let i = 0; i <= 4; i++) { const v = lo + (hi - lo) * i / 4; x.fillText(num(v, hi - lo > 20 ? 0 : 1), s.x1 + 4, s.Y(v) + 3); }
+}
+function line(x, s, rows, key, color, width = 1.6, dash = null) {
+  x.strokeStyle = color; x.lineWidth = width; x.setLineDash(dash || []); x.beginPath();
+  let started = false;
+  rows.forEach(r => { const v = r[key]; if (v == null || Array.isArray(v)) return; const X = s.X(r.k), Y = s.Y(v); started ? x.lineTo(X, Y) : x.moveTo(X, Y); started = true; });
+  x.stroke(); x.setLineDash([]);
+}
+function lineArr(x, s, rows, key, zi, color, width = 1.4) {
+  x.strokeStyle = color; x.lineWidth = width; x.beginPath();
+  let started = false;
+  rows.forEach(r => { const a = r[key]; if (!a || a[zi] == null) return; const X = s.X(r.k), Y = s.Y(a[zi]); started ? x.lineTo(X, Y) : x.moveTo(X, Y); started = true; });
+  x.stroke();
+}
+function arrScales(rows, key, zi, w, h, pad) {
+  const vs = rows.map(r => r[key]?.[zi]).filter(v => v != null);
+  if (!vs.length) return null;
+  const lo = Math.min(...vs), hi = Math.max(...vs), span = (hi - lo) || 1;
+  const x0 = pad.l, x1 = w - pad.r, y0 = pad.t, y1 = h - pad.b;
+  const k0 = rows[0].k, k1 = rows[rows.length - 1].k;
+  return { lo: lo - span * 0.08, hi: hi + span * 0.08, X: k => x0 + (x1 - x0) * (k - k0) / Math.max(1, k1 - k0),
+           Y: v => y1 - (y1 - y0) * (v - lo) / span, x0, x1, y0, y1, w, h };
+}
+function hline(x, s, v, color, dash = [5, 4]) {
+  x.strokeStyle = color; x.setLineDash(dash); x.beginPath();
+  x.moveTo(s.x0, s.Y(v)); x.lineTo(s.x1, s.Y(v)); x.stroke(); x.setLineDash([]);
+}
+function stackArea(x, s, rows, keys, colors) {   // positive components stacked upward from 0
+  const cum = rows.map(() => 0);
+  keys.forEach((k, ki) => {
+    x.fillStyle = colors[ki]; x.beginPath();
+    x.moveTo(s.X(rows[0].k), s.Y(cum[0]));
+    rows.forEach((r, i) => { cum[i] += (r[k] || 0); x.lineTo(s.X(r.k), s.Y(cum[i])); });
+    for (let i = rows.length - 1; i >= 0; i--) { const c = cum[i] - (rows[i][k] || 0); x.lineTo(s.X(rows[i].k), s.Y(c)); cum[i] = c; }
+    x.closePath(); x.fill();
+  });
+}
+
+function render() {
+  const rows = data.filter(r => r.k != null && r.t != null);
+  if (!rows.length) return;
+  const last = rows[rows.length - 1];
+  if (!rooms.length && last.measured) rooms = Object.keys(last.measured);
+  if (roomSel >= rooms.length) roomSel = 0;
+  const zoneNames = Object.keys(last.setpoints || {});
+  const zsel = Math.min(roomSel, Math.max(0, zoneNames.length - 1));
+  if (!roomCardsBuilt && zoneNames.length) { buildRoomCards(zoneNames); loadGoals(); }
+  rooms.forEach((rm, i) => { const el = $("meas-" + i); if (el) el.textContent = num(last.measured?.[rm], 1); });
+  // ---- header
+  $("k-cycle").textContent = `${Math.min(last.k + 1, last.n)} / ${last.n}`;
+  $("k-date").textContent = fmtDT(last.t);
+  const save = (last.cost_base ?? 0) - (last.cost_plan ?? 0);
+  $("k-cost").innerHTML = `${num(last.cost_plan, 0)} <small>vs ${num(last.cost_base, 0)} €</small>`;
+  $("k-save").textContent = num(save, 0) + " €"; $("k-save").style.color = save >= 0 ? V("--ok") : V("--bad");
+  $("k-grid").innerHTML = `${num(last.grid_w, 0)} <small>/ ${num(last.fuse_w, 0)} W</small>`;
+  $("k-kh").textContent = num(last.kpi?.under_kh_plan, 2);
+  $("k-cop").innerHTML = `${num(last.cop_now, 2)} <small>RMSE ${num(last.rmse_all, 3)} °C</small>`;
+  const vtot = Object.values(last.viol || {}).reduce((a, b) => a + b, 0);
+  $("k-viol").textContent = vtot; $("k-viol").style.color = vtot ? V("--bad") : V("--ok");
+  const bs = $("b-status");
+  if (doneRow) { bs.textContent = "done"; bs.className = "badge " + (doneRow.report?.ok ? "ok" : "bad"); }
+  else if (simPaused) { bs.textContent = "paused"; bs.className = "badge paused"; }
+  else { bs.textContent = "running"; bs.className = "badge ok"; }
+  const eta = last.elapsed_s && last.k ? (last.elapsed_s / (last.k + 1)) * (last.n - last.k - 1) : null;
+  $("k-time").textContent = `${num(last.elapsed_s / 60, 0)} min` + (eta ? ` / ETA ${num(eta / 3600, 1)} h` : "");
+  $("prog").firstElementChild.style.width = (100 * Math.min(last.k + 1, last.n) / last.n) + "%";
+  const R = thin(rows);
+  // ---- energy flow (stacked)
+  { const [x, w, h] = canvas("c-power", 220);
+    let hi = last.fuse_w || 17250, lo = 0;
+    rows.forEach(r => {
+      hi = Math.max(hi, (r.base || 0) + (r.hp_meas_w || 0) + (r.ev_w || 0) + Math.max(0, r.bat_p || 0), r.grid_w ?? hi);
+      lo = Math.min(lo, -(r.solar || 0), r.grid_w ?? 0, Math.min(0, r.bat_p || 0));
+    });
+    const pad = { l: 48, r: 40, t: 8, b: 18 }, x0 = pad.l, x1 = w - pad.r, y0 = pad.t, y1 = h - pad.b;
+    const k0 = rows[0].k, k1 = rows[rows.length - 1].k, span = (hi - lo) || 1;
+    const s = { lo: lo - span * .05, hi: hi + span * .05, X: k => x0 + (x1 - x0) * (k - k0) / Math.max(1, k1 - k0),
+                Y: v => y1 - (y1 - y0) * (v - lo) / span, x0, x1, y0, y1, w, h };
+    axes(x, s, "W", R);
+    // solar as negative area
+    x.fillStyle = "rgba(140,203,155,.55)"; x.beginPath(); x.moveTo(s.X(R[0].k), s.Y(0));
+    R.forEach(r => x.lineTo(s.X(r.k), s.Y(-(r.solar || 0))));
+    for (let i = R.length - 1; i >= 0; i--) x.lineTo(s.X(R[i].k), s.Y(0));
+    x.closePath(); x.fill();
+    stackArea(x, s, R, ["base", "hp_meas_w", "ev_w"], [V("--load"), V("--price"), V("--pv")]);
+    // battery signed bars
+    x.fillStyle = V("--bat");
+    R.forEach(r => { if (r.bat_p == null) return; const X = s.X(r.k), Y0 = s.Y(0), Y1 = s.Y(r.bat_p);
+      x.fillRect(X - 1.5, Math.min(Y0, Y1), 3, Math.abs(Y0 - Y1) || 1); });
+    line(x, s, R, "grid_base_w", V("--base"), 1.3, [6, 4]);
+    line(x, s, R, "grid_w", V("--grid"), 2.0);
+    hline(x, s, last.fuse_w, V("--bad"));
+    x.fillStyle = V("--bad"); x.font = "10px sans-serif"; x.fillText("fuse " + num(last.fuse_w, 0) + " W", s.x1 - 92, s.Y(last.fuse_w) - 4);
+    const socs = rows.map(r => r.soc_pct).filter(v => v != null);
+    if (socs.length) {
+      const socS = { X: s.X, Y: v => s.y1 - (s.y1 - s.y0) * v / 100, x1: s.x1, x0: s.x0 };
+      rlabels(x, socS, 0, 100);
+      x.strokeStyle = V("--soc"); x.lineWidth = 1.2; x.beginPath();
+      R.forEach(r => { if (r.soc_pct == null) return; x.lineTo(socS.X(r.k), socS.Y(r.soc_pct)); });
+      x.stroke();
+      x.fillStyle = V("--soc"); x.fillText("SoC%", s.x1 + 4, s.y0 + 8);
+    } }
+  // ---- weather
+  { const [x, w, h] = canvas("c-weather", 150); const s = scales(R, "t_out", w, h, { l: 34, r: 40, t: 8, b: 18 });
+    if (s) { axes(x, s, "°C", R);
+      line(x, s, R, "t_out", V("--water"));
+      const s2 = scales(R, "solar", w, h, { l: 34, r: 40, t: 8, b: 18 });
+      x.strokeStyle = V("--pv"); x.globalAlpha = .8; x.beginPath();
+      R.forEach(r => { if (r.solar == null) return; x.lineTo(s.X(r.k), s2.Y(r.solar)); });
+      x.stroke(); x.globalAlpha = 1; } }
+  // ---- price
+  { const [x, w, h] = canvas("c-price", 130); const s = scales(R, "price", w, h, { l: 34, r: 8, t: 8, b: 18 });
+    if (s) { axes(x, s, "€/kWh", R); line(x, s, R, "price", V("--price")); } }
+  // ---- cost plan vs base (+ savings fill)
+  { const [x, w, h] = canvas("c-cost", 160); const s = scales(R, "cost_plan", w, h, { l: 44, r: 8, t: 8, b: 18 });
+    if (s) { axes(x, s, "€", R);
+      x.fillStyle = "rgba(140,203,155,.16)"; x.beginPath();
+      R.forEach((r, i) => { const v = r.cost_plan; if (v == null) return; i ? x.lineTo(s.X(r.k), s.Y(v)) : x.moveTo(s.X(r.k), s.Y(v)); });
+      [...R].reverse().forEach(r => { if (r.cost_base != null) x.lineTo(s.X(r.k), s.Y(r.cost_base)); });
+      x.closePath(); x.fill();
+      line(x, s, R, "cost_base", V("--base"), 1.6);
+      line(x, s, R, "cost_plan", V("--plan"), 1.8); } }
+  // ---- rooms
+  { const [x, w, h] = canvas("c-rooms", 200);
+    const tlo = Math.min(...rows.map(r => Math.min(...Object.values(r.measured || {}).filter(v => v != null))).filter(v => v != null));
+    const thi = Math.max(...rows.map(r => Math.max(...Object.values(r.measured || {}).filter(v => v != null))).filter(v => v != null));
+    const k0 = rows[0].k, kmax = Math.max(1, rows[rows.length - 1].k - k0);
+    const rs = { lo: tlo - 1, hi: thi + 1, X: k => 40 + (w - 50) * (k - k0) / kmax,
+                 Y: v => 8 + (h - 26) * (1 - (v - tlo + 1) / (thi - tlo + 2)), x0: 40, x1: w - 10, y0: 8, y1: h - 18, w, h };
+    axes(x, rs, "°C", R);
+    rooms.forEach((rm, i) => { const col = COLORS[i % COLORS.length];
+      x.strokeStyle = col; x.lineWidth = 1.6; x.beginPath();
+      R.forEach(r => { const v = r.measured?.[rm]; if (v == null) return; x.lineTo(rs.X(r.k), rs.Y(v)); });
+      x.stroke(); });
+    const rm = rooms[roomSel], zn = zoneNames[zsel] ?? rm;
+    if (zn) { x.strokeStyle = V("--price"); x.setLineDash([4, 3]); x.lineWidth = 1.4; x.beginPath();
+      R.forEach(r => { const v = r.setpoints?.[zn]; if (v == null) return; x.lineTo(rs.X(r.k), rs.Y(v)); }); x.stroke(); x.setLineDash([]);
+      if (last.lower && last.upper) { const i = zsel;
+        x.fillStyle = "rgba(226,103,90,.12)"; x.beginPath();
+        R.forEach(r => { if (r.lower?.[i] == null) return; x.lineTo(rs.X(r.k), rs.Y(r.lower[i])); });
+        [...R].reverse().forEach(r => { if (r.upper?.[i] == null) return; x.lineTo(rs.X(r.k), rs.Y(r.upper[i])); });
+        x.closePath(); x.fill(); } }
+    const ch = $("roomchips"); ch.innerHTML = "";
+    rooms.forEach((rm, i) => { const b = document.createElement("button"); b.className = "chip"; b.textContent = rm;
+      b.setAttribute("aria-pressed", i === roomSel); b.style.borderColor = COLORS[i % COLORS.length];
+      b.onclick = () => { roomSel = i; render(); }; ch.append(b); });
+    $("roomlegend").innerHTML = rooms.map((r, i) => `<span><i style="background:${COLORS[i % COLORS.length]}"></i>${r}</span>`).join("") +
+      `<span><i style="background:var(--price)"></i>${zn} setpoint</span><span><i style="background:rgba(226,103,90,.5)"></i>comfort band</span>`; }
+  // ---- performance section
+  { const stats = $("perfstats"); stats.innerHTML =
+      `<span class="stat"><span class="l">COP now</span><b>${num(last.cop_now, 2)}</b></span>` +
+      `<span class="stat"><span class="l">RMSE (all zones)</span><b>${num(last.rmse_all, 3)} °C</b></span>` +
+      `<span class="stat"><span class="l">P el plan / meas</span><b>${num(last.hp_el_w, 0)} / ${num(last.hp_meas_w, 0)} W</b></span>` +
+      `<span class="stat"><span class="l">Q th now</span><b>${num(last.hp_th_w, 0)} W</b></span>` +
+      `<span class="stat"><span class="l">Tw supply</span><b>${num(last.tw_now, 1)} °C</b></span>` +
+      `<span class="stat"><span class="l">battery SoC</span><b>${num(last.soc_pct, 0)} %</b></span>` +
+      `<span class="stat"><span class="l">EV</span><b>${num(last.ev_w, 0)} W</b></span>`;
+    { const [x, w, h] = canvas("c-hp", 150); const s = scales(R, "hp_th_w", w, h, { l: 44, r: 8, t: 8, b: 18 });
+      if (s) { axes(x, s, "W", R);
+        line(x, s, R, "hp_th_w", V("--pv"), 1.6);
+        line(x, s, R, "hp_el_w", V("--plan"), 1.6);
+        line(x, s, R, "hp_base_w", V("--base"), 1.2, [6, 4]);
+        line(x, s, R, "hp_meas_w", V("--price"), 1.2); } }
+    { const [x, w, h] = canvas("c-cop", 150); const s = scales(R, "cop_now", w, h, { l: 34, r: 40, t: 8, b: 18 });
+      if (s) { axes(x, s, "COP", R);
+        line(x, s, R, "cop_now", V("--plan"), 1.8);
+        const tws = rows.map(r => r.tw_now).filter(v => v != null);
+        if (tws.length) {
+          const lo = Math.min(...tws), hi = Math.max(...tws), span = (hi - lo) || 1;
+          const twS = { X: s.X, Y: v => s.y1 - (s.y1 - s.y0) * (v - lo) / span, x1: s.x1, x0: s.x0 };
+          rlabels(x, twS, lo - span * .05, hi + span * .05);
+          x.strokeStyle = V("--water"); x.lineWidth = 1.4; x.beginPath();
+          R.forEach(r => { if (r.tw_now == null) return; x.lineTo(twS.X(r.k), twS.Y(r.tw_now)); });
+          x.stroke();
+        } } }
+    { const [x, w, h] = canvas("c-rmse", 150); const rrows = R.filter(r => r.rmse);
+      if (rrows.length) { const s = arrScales(rrows, "rmse", 0, w, h, { l: 34, r: 8, t: 8, b: 18 });
+        if (s) { axes(x, s, "°C", rrows);
+          zoneNames.forEach((zn, i) => lineArr(x, s, rrows, "rmse", i, COLORS[i % COLORS.length], 1.6));
+          $("rmselegend").innerHTML = zoneNames.map((zn, i) => `<span><i style="background:${COLORS[i % COLORS.length]}"></i>${zn}</span>`).join(""); } }
+      else { x.fillStyle = V("--dim"); x.font = "12px sans-serif"; x.fillText("no residuals yet…", 10, 20); } }
+    { const [x, w, h] = canvas("c-res", 150); const rrows = R.filter(r => r.res).slice(-600);
+      if (rrows.length > 1) { const s = arrScales(rrows, "res", 0, w, h, { l: 34, r: 8, t: 8, b: 18 });
+        if (s) { axes(x, s, "°C", rrows, 4);
+          hline(x, s, 0, V("--dim"), [2, 3]);
+          zoneNames.forEach((zn, i) => lineArr(x, s, rrows, "res", i, COLORS[i % COLORS.length], 1.2));
+          $("reslegend").innerHTML = zoneNames.map((zn, i) => `<span><i style="background:${COLORS[i % COLORS.length]}"></i>${zn}</span>`).join(""); } }
+      else { x.fillStyle = V("--dim"); x.font = "12px sans-serif"; x.fillText("no residuals yet…", 10, 20); } }
+  }
+  // ---- plan horizon
+  { const [px, pw, ph] = canvas("c-plan", 170);
+    const sp = plan?.sp_series?.[zsel], T = plan?.T_plan?.[zsel];
+    if (sp && T) {
+      const stepH = 0.25, H = Math.max(sp.length, T.length), x0 = 40, x1 = pw - 10;
+      const all = [...sp, ...T, ...(last.lower ? [last.lower[zsel]] : []), ...(last.upper ? [last.upper[zsel]] : [])].filter(v => v != null);
+      const lo = Math.min(...all) - .5, hi = Math.max(...all) + .5;
+      const X = i => x0 + (x1 - x0) * (i * stepH) / ((H - 1) * stepH || 1), Y = v => 8 + (ph - 26) * (1 - (v - lo) / (hi - lo));
+      px.strokeStyle = "#33404d"; px.fillStyle = "#8fa1b3"; px.font = "10px sans-serif";
+      for (let i = 0; i <= 4; i++) { const v = lo + (hi - lo) * i / 4; px.beginPath(); px.moveTo(x0, Y(v)); px.lineTo(x1, Y(v)); px.stroke(); px.fillText(num(v, 1), 2, Y(v) + 3); }
+      for (let i = 0; i < H; i += Math.max(1, Math.round((H - 1) / 8))) { px.fillText("+" + num(i * stepH, 0) + "h", X(i) - 8, ph - 4); }
+      if (last.lower?.[zsel] != null && last.upper?.[zsel] != null) {
+        px.fillStyle = "rgba(226,103,90,.12)"; px.fillRect(x0, Y(last.upper[zsel]), x1 - x0, Y(last.lower[zsel]) - Y(last.upper[zsel]));
+        px.strokeStyle = V("--bad"); px.setLineDash([4, 3]);
+        px.beginPath(); px.moveTo(x0, Y(last.lower[zsel])); px.lineTo(x1, Y(last.lower[zsel])); px.stroke();
+        px.beginPath(); px.moveTo(x0, Y(last.upper[zsel])); px.lineTo(x1, Y(last.upper[zsel])); px.stroke(); px.setLineDash([]);
+      }
+      px.strokeStyle = V("--plan"); px.lineWidth = 1.8; px.beginPath();
+      T.forEach((v, i) => i ? px.lineTo(X(i), Y(v)) : px.moveTo(X(i), Y(v))); px.stroke();
+      px.strokeStyle = V("--price"); px.setLineDash([4, 3]); px.beginPath();
+      sp.forEach((v, i) => i ? px.lineTo(X(i), Y(v)) : px.moveTo(X(i), Y(v))); px.stroke(); px.setLineDash([]);
+      px.fillStyle = V("--dim"); px.fillText((zoneNames[zsel] ?? "") + " — plan horizon (sim now " + fmtDT(last.t) + ", cycle " + (plan?.k ?? "?") + ")", x0, 12);
+    } else { px.fillStyle = V("--dim"); px.font = "12px sans-serif"; px.fillText("no plan data…", 10, 20); } }
+  // ---- active modes (house goals + engine flags, as of the last cycle)
+  { const g = last.goals || {};
+    const sp = g.setpoints ? Object.entries(g.setpoints).map(([r, v]) => `${r} ${v}°`).join(" · ") : "–";
+    $("modes").innerHTML =
+      `goals @ cycle ${last.k}: mode <b>${g.mode ?? "comfort"}</b> · <b>${sp}</b> · presence <b>${g.presence ?? "home"}</b> (away −${g.away_k ?? 2} K)` +
+      ` · preheat ${g.preheat ? "<b>on</b>" : "off"} · precool ${g.precool ? "<b>on</b>" : "off"}` +
+      `<br>electric: EV target ${g.ev_target ?? "–"}% / min ${g.ev_min ?? "–"}% / ready ${g.ev_ready ?? "–"}` +
+      ` · battery mode <b>${g.battery_mode ?? "–"}</b> (safety ${g.battery_safety ?? "–"}%) · HP supply ${g.hp_supply ?? "–"}°C` +
+      `<br>engine: gate_veto=${last.gate_veto ?? "–"} · no_reading=${last.no_reading ?? "–"} · hp_off=${last.hp_off ?? "–"} · incidents=${last.incidents ?? 0} · plan supply=${num(last.sup_plan, 1)}°C`; }
+  // ---- violations
+  const v = last.viol || {};
+  const names = { fuse: "main-fuse clamp", backup: "backup/power cut", comfort_lo: "setpoint below band", comfort_hi: "setpoint > pref+0.9", errors: "cycle errors" };
+  $("viol").innerHTML = Object.entries(names).map(([k, l]) =>
+    `<span class="${(v[k] || 0) ? "bad" : "ok"}">${(v[k] || 0) ? "✗" : "✓"} ${l}: ${v[k] || 0}</span>`).join("  ·  ") +
+    `  ·  incidents: ${last.incidents ?? 0}  ·  cycle ${num(last.cycle_s, 1)} s` +
+    (last.done ? `\n\nDONE — ok=${last.report.ok}, cost ${last.report.cost_plan} vs ${last.report.cost_base} EUR (${last.report.delta_cost_pct}%), ${last.report.seconds}s wall, workers=${last.report.workers ?? 1}` : "");
+}
+poll(); pollStatus(); loadGoals();
+</script>
+</body>
+</html>
