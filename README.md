@@ -109,6 +109,13 @@ keeps the car off the battery; `grid_power` decides solar vs grid charging; a st
 `backup_shed` lists switches to turn off during a power cut; the block carries today's savings and
 the next changes.
 
+Since 1.9.1 the plan keeps clear of the safety net: per zone the comfort band never reaches
+`fallback_cold` minus the zone's 1 h prediction error (at least 0.25 K), the own-weights comfort
+slider also sets how much being under the preferred temperature costs (following the profiles by
+band), and auto-learning may not add more than 15 % cold under the preference or more than two heat
+pump starts a day. The profile comparison is re-optimised every `pareto_every_h` (4) hours and the
+battery trade-off sweep every `tradeoff_every_h` (6) hours instead of every outlook run.
+
 Since 1.9: `moprecont.supply` learns per room the water it needs (k = (Tw - Tz) / (Tz - T_o) while the
 valve is open and the room holds its setpoint) and makes the water the most demanding heated room needs
 the supply baseline, never above the weather curve (switch `mpc_heating_lowest_supply`);

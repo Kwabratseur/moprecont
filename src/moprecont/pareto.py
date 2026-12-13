@@ -48,3 +48,21 @@ def compute_pareto_rows(sysd, p, plant, x0, d0, inp, sp_base, sup_base, ctx, *,
                      **{k: (None if terms.get(k) is None else round(float(terms[k]), 2))
                         for k in TERM_KEYS}})
     return {"t": int(now), "rows": rows, "seconds": round(time.time() - t0, 1)}
+
+
+def reuse_rows(prev, active_profile, active_terms, now, max_age_s=4 * 3600.0):
+    """The previous comparison with only the active row refreshed, while it is younger than max_age_s
+    and the active profile is the same; None = compute anew. Re-optimising five profiles took about
+    half a minute on a small host every hour, for rows that move little between runs."""
+    if not isinstance(prev, dict) or prev.get("error") or not prev.get("rows") or active_profile is None:
+        return None
+    if now - float(prev.get("t") or 0) >= max_age_s:
+        return None
+    rows = prev["rows"]
+    act = [r for r in rows if r.get("active")]
+    if len(act) != 1 or act[0].get("profile") != active_profile:
+        return None
+    terms = active_terms or {}
+    new_rows = [dict(r, **{k: (None if terms.get(k) is None else round(float(terms[k]), 2)) for k in TERM_KEYS})
+                if r.get("active") else dict(r) for r in rows]
+    return {"t": prev["t"], "rows": new_rows, "seconds": 0.0, "reused": True}

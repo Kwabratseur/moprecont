@@ -1712,7 +1712,13 @@ class EngineCore:
             nmin = [float(z.get("night_min", cr["night_min"])) for z in self.house.get("zones", [])][:mc.NC]
             price_s = np.asarray(inp.get("price") if inp.get("price") is not None else np.full(n, price), float)
             pv = getattr(self, "_pv_raw", None)
-            ctx = crit_mod.build_ctx(mc, grid, sp_base, inp, price_s, cr, trm, nmin,
+            # keep the plan clear of the safety net: the band never reaches fallback_cold minus the
+            # zone's own prediction error (the plan aimed at the trip line with band 1.0)
+            r1 = list(self._track.get("rmse_1h") or [])[:mc.NC] if int(self._track.get("rmse_1h_n") or 0) >= 8 else []
+            r1 = r1 + [None] * (sp_base.shape[1] - len(r1))
+            band_zone = crit_mod.safe_band(cr["w"]["band"], r1, float(cfg.get("fallback_cold", 1.0)))
+            cr["band_zone"] = [round(b, 2) for b in band_zone]
+            ctx = crit_mod.build_ctx(mc, grid, sp_base, inp, price_s, cr, trm, nmin, band_zone=band_zone,
                                      pv=None if pv is None else np.asarray(pv, float)[:n],
                                      base_load=float(cfg.get("base_load_w", 400.0)),
                                      export=float(cfg.get("export_price", 0.05)))
@@ -2434,6 +2440,16 @@ class EngineCore:
             p10 = np.where(missing, 0.4 * prof[tod], p10)
             p90 = np.where(missing, 1.5 * prof[tod], p90)
         return np.nan_to_num(p50), np.nan_to_num(p10), np.nan_to_num(p90)
+    @staticmethod
+    def _fresh_tradeoff(prev_out, now, cfg):
+        """The battery trade-off sweep of an earlier outlook while it is younger than tradeoff_every_h
+        (6 h): 15 full 3-day plans per run made the hourly cycle run past a minute on a small host."""
+        tr = ((prev_out or {}).get("battery") or {}).get("tradeoff")
+        if not isinstance(tr, dict) or not tr.get("points") or tr.get("t") is None:
+            return None
+        if now - float(tr["t"]) >= float(cfg.get("tradeoff_every_h", 6.0)) * 3600.0:
+            return None
+        return tr
     def run_outlook(self, cfg):
         """7-day outlook: the RC-model ensemble with a calibrated band (ensemble.py, AppDaemon
         OutlookMixin) plus the cold-snap lookahead and the hourly profile comparison (pareto)."""
@@ -2442,7 +2458,13 @@ class EngineCore:
         now = time.time()
         out = {"t": int(now), "cold_snap": None, "pareto": None}
         lp = getattr(self, "_last_plan", None)
-        if lp and self._est is not None:
+        prev_out = self._act.get("outlook") or {}
+        prev_par = prev_out.get("pareto") if isinstance(prev_out.get("pareto"), dict) else None
+        reuse = pareto_mod.reuse_rows(prev_par, (lp or {}).get("profile"), (lp or {}).get("terms"), now,
+                                      max_age_s=float(cfg.get("pareto_every_h", 4.0)) * 3600.0)
+        if reuse is not None:
+            out["pareto"] = reuse        # the other profiles move slowly: re-optimised every few hours
+        elif lp and self._est is not None:
             try:
                 out["pareto"] = pareto_mod.compute_pareto_rows(
                     (self._est.Ad, self._est.Bd), self._p, self._plant, self._est.T, self._est.d,
@@ -2500,6 +2522,7 @@ class EngineCore:
                "cfg": {**ocfg, "pv_policy": self._pv_policy(cfg)}, "cal": (st.get("outlook_cal") or {}).get("factor") or {},
                "battery_soc": _numv(self._snum(cfg.get("battery_soc"))),
                "battery": self._battery_settings(cfg), "sell": self._sell_series(cfg, grid),
+               "battery_tradeoff": self._fresh_tradeoff(prev_out, now, cfg),
                "snap_strength": max(float(((self._act.get("outlook") or {}).get("cold_snap") or {}).get("strength") or 0.0),
                                     self._storm_strength(cfg))}
         t_start = time.time()
