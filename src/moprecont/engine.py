@@ -2757,7 +2757,12 @@ class EngineCore:
 
         evcfg = ex.get("ev") or {}
         ev_ent = evcfg.get("plan") or evcfg.get("entity")
-        if ev_ent:
+        if evcfg.get("current"):
+            try:
+                out["ev"] = self._ev_charge(cfg, evcfg, inp, grid)
+            except Exception as err:          # never break the cycle for the car
+                out["ev"] = {"error": repr(err)}
+        elif ev_ent:
             st = self._st(ev_ent)
             arr = ev_mod.ev_plan(st.attributes.get("forecast") if st else None, grid)
             now_w = None if not len(arr) or not np.isfinite(arr[0]) else round(float(arr[0]), 0)
@@ -2765,6 +2770,107 @@ class EngineCore:
                          "plan": [{"t": int(grid[i]), "w": None if not np.isfinite(arr[i]) else round(float(arr[i]), 0)}
                                   for i in range(0, min(len(arr), 96), 4)]}
         return out
+    # ------------------------------------------------------------------ EV smart charging (1.8)
+    EV_CONNECTED = ("on", "true", "connected", "vehicle_connected", "vehicle_locked", "charging", "plugged",
+                    "plugged_in", "occupied", "suspended_ev", "suspended_evse", "preparing", "finishing")
+
+    def _ev_settings(self, evcfg):
+        """evcharge settings from the device form (extras.ev) and HeatMind's own EV entities."""
+        from . import evcharge as evc
+        from .const import (ENT_EV_DAYS, ENT_EV_MIN, ENT_EV_MODE, ENT_EV_OPP, ENT_EV_OPP_PRICE, ENT_EV_READY,
+                            ENT_EV_TARGET)
+        c = {"ev_capacity_kwh": evcfg.get("capacity_kwh"), "ev_phases": evcfg.get("phases"),
+             "ev_volt": evcfg.get("volt"), "ev_min_a": evcfg.get("min_a"), "ev_max_a": evcfg.get("max_a"),
+             "ev_price_cap": evcfg.get("price_cap"), "ev_eta": evcfg.get("eta")}
+        for k, e in (("ev_target_pct", ENT_EV_TARGET), ("ev_min_pct", ENT_EV_MIN), ("ev_opp_pct", ENT_EV_OPP),
+                     ("ev_opp_price", ENT_EV_OPP_PRICE)):
+            v = _numv(self._snum(e))
+            if v is not None:
+                c[k] = v
+        mode = self._state(ENT_EV_MODE)
+        if mode:
+            c["ev_mode"] = mode
+        ready = self._state(ENT_EV_READY)
+        if ready:
+            c["ev_ready"] = str(ready)[:5]
+        days = [self._state(e) for e in ENT_EV_DAYS]
+        if any(d is not None for d in days):
+            c["ev_days"] = [d == "on" for d in days]
+        return evc.settings({k: v for k, v in c.items() if v is not None})
+
+    def _ev_connected(self, evcfg):
+        e = evcfg.get("connected")
+        if not e:
+            return True                       # no sensor: assume plugged in (the charger refuses otherwise)
+        st = self._state(e)
+        if st is None:
+            return False
+        ok = evcfg.get("connected_states")
+        ok = [x.strip().lower() for x in (ok.split(",") if isinstance(ok, str) else ok)] if ok else self.EV_CONNECTED
+        return str(st).strip().lower() in ok
+
+    def _ev_charge(self, cfg, evcfg, inp, grid):
+        """HeatMind's EV charging plan (evcharge) + the command for the charger's current entity.
+        The hourly plan also feeds the 7-day outlook and the battery (as extras.ev.plan)."""
+        from . import evcharge as evc
+        from .const import ENT_EV_CONTROL
+        now = time.time()
+        s = self._ev_settings(evcfg)
+        soc = _numv(self._snum(evcfg.get("soc")))
+        car_target = _numv(self._snum(evcfg.get("car_target"))) if evcfg.get("car_target") else None
+        amps_set = _numv(self._snum(evcfg.get("current")))
+        pw = _numv(self._snum(evcfg.get("power"))) if evcfg.get("power") else None
+        if pw is not None:
+            st = self._st(evcfg["power"])
+            unit = str((getattr(st, "attributes", {}) or {}).get("unit_of_measurement") or "").lower()
+            pw = pw * 1000.0 if unit == "kw" else pw
+        learned = self._act.setdefault("ev_learn", {})
+        evc.learn(learned, now, soc, pw, amps_set)
+        # hourly buy / sell from the price series of this cycle (the raw grid price, not the joint one)
+        g = np.asarray(grid, float)
+        price = np.asarray((inp or {}).get("price_grid", (inp or {}).get("price")), float) \
+            if (inp or {}).get("price") is not None else None
+        t0 = float(int(now // 3600 * 3600))
+        H = evc.HORIZON_H + 1
+        def hourly(arr):
+            if arr is None or not len(arr):
+                return None
+            a = np.resize(np.asarray(arr, float), len(g))
+            out = []
+            for h in range(H):
+                m = (g >= t0 + h * 3600) & (g < t0 + (h + 1) * 3600)
+                out.append(float(np.nanmean(a[m])) if m.any() else (out[-1] if out else float(a[0])))
+            return np.array(out)
+        buy_h = hourly(price)
+        sell_h = hourly(self._sell_series(cfg, g))
+        # solar surplus per hour from the last 7-day plan (pv - house), when there is one
+        surplus = None
+        o = self._act.get("outlook") or {}
+        bp = o.get("battery") or {}
+        if bp.get("pv_h") and bp.get("load_h") and o.get("t0") is not None:
+            k = int((t0 - float(o["t0"])) // 3600)
+            pvh = np.asarray(bp["pv_h"], float)[max(k, 0):max(k, 0) + H]
+            ldh = np.asarray(bp["load_h"], float)[max(k, 0):max(k, 0) + H]
+            if len(pvh) and len(ldh):
+                surplus = np.maximum(pvh[:min(len(pvh), len(ldh))] - ldh[:min(len(pvh), len(ldh))], 0.0)
+        tz = _dt.datetime.now().astimezone().tzinfo
+        p = evc.plan(now, soc, self._ev_connected(evcfg), buy_h, t0, s, learned=learned, sell_h=sell_h,
+                     surplus_w=surplus, car_target_pct=car_target, tz=tz)
+        control = self._state(ENT_EV_CONTROL) == "on"
+        amps = p["amps_now"]
+        if 0 < amps < s["ev_min_a"]:
+            amps = 0.0
+        cmd = {"entity": evcfg["current"], "amps": round(float(amps), 0)} if control else None
+        hourly_plan = evc.hourly_w(p, t0, H)
+        return {"now_w": p["w_now"], "plan": [{"t": int(t0 + h * 3600), "w": round(float(hourly_plan[h]), 0)}
+                                              for h in range(H)],
+                "charge": {k: p[k] for k in ("amps_now", "w_now", "reason", "ready_t", "need_kwh", "start_t",
+                                              "soc_at_ready", "speed")},
+                "steps": p["steps"][:96], "soc": soc, "connected": self._ev_connected(evcfg),
+                "control": control, "cmd": cmd, "restore": {"entity": evcfg["current"], "amps": s["ev_max_a"]},
+                "mode": s["ev_mode"], "target_pct": s["ev_target_pct"],
+                "car_target_pct": car_target, "amps_set": amps_set, "power_w": pw}
+
     def _update_trust(self, out, temps, sps, names, cfg, summary):
         """Prediction-error tracking, authority (trust gating), fallback safety-net, learn probe."""
         now = time.time()

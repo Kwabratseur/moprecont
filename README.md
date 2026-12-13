@@ -109,6 +109,12 @@ keeps the car off the battery; `grid_power` decides solar vs grid charging; a st
 `backup_shed` lists switches to turn off during a power cut; the block carries today's savings and
 the next changes.
 
+Since 1.7 also EV smart charging (`moprecont.evcharge`): HeatMind plans the charger current (A) per
+quarter hour - done by the ready-by time on the chosen days, cheapest quarters and solar surplus first,
+at once below a minimum, opportunistic top-ups below a cheap price, never above the car's own limit -
+and learns the charging speed (kWh per %, W per A) from the charger's power and the car's charge level.
+The hourly plan is the EV load for the battery and the outlook.
+
 Since 1.7: an incident timeline (`moprecont.incidents`): backup mode, a doubtful power cut, the
 comfort safety net, no optimised plan, rejected fits, failed writes and a battery that stopped
 following, each with start, end and cause (`summary["incidents"]`, 14 days); open ones that last an

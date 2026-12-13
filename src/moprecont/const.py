@@ -153,6 +153,15 @@ ENT_BAT_SAFETY = "number.mpc_heating_battery_safety"          # % kept for power
 ENT_BAT_RES_EV = "number.mpc_heating_battery_reserve_ev"      # kWh kept for the EV
 ENT_BAT_RES_FLEX = "number.mpc_heating_battery_reserve_flex"  # kWh kept for flexible loads
 ENT_BAT_CONTROL = "switch.mpc_heating_battery_control"        # off = plan only (shadow)
+# EV smart charging (1.8): HeatMind's own entities; the car and charger entities are in extras.ev
+ENT_EV_CONTROL = "switch.mpc_heating_ev_control"              # off = plan only (shadow)
+ENT_EV_MODE = "select.mpc_heating_ev_mode"                    # cheapest | solar | now | off
+ENT_EV_TARGET = "number.mpc_heating_ev_target"                # % at the ready-by time
+ENT_EV_MIN = "number.mpc_heating_ev_min"                      # % charged at once when below
+ENT_EV_OPP = "number.mpc_heating_ev_opportunistic"            # % charged in cheap quarters
+ENT_EV_OPP_PRICE = "number.mpc_heating_ev_cheap_price"        # EUR/kWh: a quarter this cheap counts
+ENT_EV_READY = "time.mpc_heating_ev_ready"                    # ready by
+ENT_EV_DAYS = tuple(f"switch.mpc_heating_ev_day_{d}" for d in ("mon", "tue", "wed", "thu", "fri", "sat", "sun"))
 ENT_DHW_PLAN = "switch.mpc_heating_tapwater_plan"            # on: plan the boiler around the shower window
 ENT_DHW_READY = "time.mpc_heating_tapwater_klaar"            # hot water ready at (weekdays)
 ENT_DHW_UNTIL = "time.mpc_heating_tapwater_tot"              # ... and enough of it until
