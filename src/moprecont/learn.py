@@ -277,6 +277,14 @@ def _apply(mc, opt, ctx, grid, inp, fixed, price, *, sysd, p, plant, x0, d0, tra
     weights = channel_weights(((track.get("fit_last") or {}).get("plant_info") or {}).get("unc"))
     base_kh = float(opt["terms"].get("kh_onder", 0.0))
     base_warm = float(opt["terms"].get("kh_warm", 0.0))
+    # learning varies inside the band, but it must not make the plan noticeably colder than the plan it
+    # varies nor make the heat pump start much more often (1.9.1: auto-learning with a raised scale took a
+    # plan from 1 to 12 starts and 0.7 to 33 Kh under the setpoints)
+    base_pref = float(opt["terms"].get("kh_voorkeur", 0.0))
+    base_starts = opt["terms"].get("starts")
+    hours = len(grid) * DT / 3600.0
+    pref_room = max(1.0, 0.15 * base_pref)
+    starts_room = max(2, int(round(2 * hours / 24.0)))
     found = None
     for frac, use_sup in ((1.0, True), (0.5, True), (1.0, False)):
         sp, sup = excitation(grid, opt["sp"], opt["sup"], ctx, fixed, nc=nc, th_offset=plant.get("th_offset"),
@@ -285,7 +293,9 @@ def _apply(mc, opt, ctx, grid, inp, fixed, price, *, sysd, p, plant, x0, d0, tra
                              supply_control=supply_control, sup_limits=sup_limits, probe=probe,
                              held=held, step_scale=step_scale, weights=weights)
         res, terms = mc.evaluate_plan(sysd, p, plant, x0, d0, inp, sp, sup, ctx)
-        if terms["kh_onder"] <= base_kh + 0.5 and terms.get("kh_warm", 0.0) <= base_warm + 0.25:
+        if (terms["kh_onder"] <= base_kh + 0.5 and terms.get("kh_warm", 0.0) <= base_warm + 0.25
+                and terms.get("kh_voorkeur", 0.0) <= base_pref + pref_room
+                and (base_starts is None or terms.get("starts", 0) <= base_starts + starts_room)):
             found = (sp, sup, res, terms, frac, use_sup)
             break
     if found is None:

@@ -34,7 +34,7 @@ def criteria(mc, state, num, ents, weights_override=None):
         w.update({"w_under": g("w_comfort", base["w_under"]), "w_iaq": g("w_air", base["w_iaq"]),
                   "alpha": g("w_price", base["alpha"]), "w_cycle": g("w_calm", base["w_cycle"]),
                   "w_pv": g("w_sun", base["w_pv"]), "band": g("band", base["band"])})
-        w["w_track"] = 0.05 * max(0.0, 1.0 - w["band"]) ** 2 + 0.002
+        w["w_track"] = track_weight(w["band"], w["w_under"])
         prof = "Eigen"
     w.update({k: v for k, v in (weights_override or {}).items() if k in w})
     air = state(ents.get("air")) or "Normaal"
@@ -49,6 +49,31 @@ def criteria(mc, state, num, ents, weights_override=None):
             "night_start": state(ents.get("night_start")) or "23:00:00",
             "night_end": state(ents.get("night_end")) or "06:30:00",
             "night_min": 17.0 if nm is None else nm}
+
+
+# (band K, w_track EUR/Kh) of the Comfort, Balans and Zuinig profiles: the own-weights mapping follows them
+_TRACK_POINTS = ((0.3, 0.20), (0.6, 0.05), (1.0, 0.005))
+
+
+def track_weight(band, w_under):
+    """w_track for own weights: the profiles' value at this band (log-interpolated), scaled by the
+    comfort slider against Balans (6). Before 1.9.1 a wide band gave 0.002 EUR/Kh whatever the comfort
+    slider said, so a plan with comfort 8.5 still rode the bottom of the band."""
+    b = [x for x, _ in _TRACK_POINTS]
+    lw = [np.log(y) for _, y in _TRACK_POINTS]
+    base = float(np.exp(np.interp(float(band), b, lw)))
+    return max(0.002, base * max(0.0, float(w_under)) / 6.0)
+
+
+def safe_band(band, rmse=None, fallback_cold=1.0, floor=0.25):
+    """Per zone the band the plan may use: never so deep that ordinary prediction error trips the safety
+    net (which acts at fallback_cold K under the preference). The zone's 1 h prediction error (or 0.25 K)
+    is kept free under the band's floor."""
+    out = []
+    for r in (rmse or []):
+        m = floor if r is None else max(floor, float(r))
+        out.append(max(0.1, min(float(band), float(fallback_cold) - m)))
+    return out
 
 
 def running_mean(mc, grid, week=None, fc_To=None):
@@ -95,7 +120,7 @@ def night_mask(grid, cr):
 
 
 def build_ctx(mc, grid, sp_base, inp, price, cr, trm, night_min_zone=None, pv=None,
-              base_load=400.0, export=0.05):
+              base_load=400.0, export=0.05, band_zone=None):
     """The optimiser context (AppDaemon build_ctx without the actuator models; add co2/fan/blind after)."""
     w = cr["w"]
     n = len(grid)
@@ -103,7 +128,10 @@ def build_ctx(mc, grid, sp_base, inp, price, cr, trm, night_min_zone=None, pv=No
     lims = np.array([mc.atg_limits(r, cr["cls"]) for r in trm])
     night = night_mask(grid, cr)
     nmin = np.asarray(night_min_zone if night_min_zone is not None else [cr["night_min"]] * sp_base.shape[1], float)
-    pref, lower, upper = mc.comfort_band(sp_base, w["band"], lims[:, 0], lims[:, 1], night, nmin)
+    band = w["band"]
+    if band_zone is not None and len(band_zone) == sp_base.shape[1]:
+        band = np.minimum(float(w["band"]), np.asarray(band_zone, float))[None, :]   # per zone (safe_band)
+    pref, lower, upper = mc.comfort_band(sp_base, band, lims[:, 0], lims[:, 1], night, nmin)
     sun = np.asarray(inp["S"], float)[:n]
     raise_k = np.where(sun >= w.get("sun_w", 1000.0), 0.0, w.get("raise_max", 0.5))
     ctx = {"pref": pref, "lower": lower, "upper": upper,

@@ -528,12 +528,19 @@ def run(mc, ctx, members=40, seed=None, attr_members=6):
         bat["pv_h"] = _r1(pv_h, 0)
         bat["ev_h"] = _r1(hr(ev), 0)
         bat["dhw_h"] = _r1(hr(dhw_P), 0)
-        try:      # trade-off behind the sliders, on the first 72 h (20 plans) to keep the hourly run short
-            k = 72
-            bat["tradeoff"] = bat_mod.tradeoff(price_h[:k], sell_h[:k], np.maximum(Lq50, 0)[:k], pv_h[:k], bs, soc_k,
-                                               ev_h=hr(ev)[:k], flex_h=hr(dhw_P)[:k])
-        except Exception as err:  # noqa: BLE001 - optional view
-            bat["tradeoff"] = {"error": repr(err)}
+        prev_tr = ctx.get("battery_tradeoff")
+        if prev_tr:       # the sweep of an earlier outlook (a few hours old), with the current setting
+            bat["tradeoff"] = dict(prev_tr, reused=True,
+                                   current={"trading": round(bs.get("trading", 0.5), 2),
+                                            "safety_pct": round(100.0 * bs["safety_kwh"] / cap, 1)})
+        else:
+            try:      # trade-off behind the sliders, on the first 72 h (15 plans)
+                k = 72
+                bat["tradeoff"] = bat_mod.tradeoff(price_h[:k], sell_h[:k], np.maximum(Lq50, 0)[:k], pv_h[:k], bs,
+                                                   soc_k, ev_h=hr(ev)[:k], flex_h=hr(dhw_P)[:k])
+                bat["tradeoff"]["t"] = int(grid[0])
+            except Exception as err:  # noqa: BLE001 - optional view
+                bat["tradeoff"] = {"error": repr(err)}
     else:
         bat = battery_plan(price_h, np.maximum(Lq50, 0), pv_h, cfg, ctx.get("battery_soc"))
     island = island_rows(mc, sysd, p, plant, ctx["x0"], d0, grid, T_o, np.repeat(toq[0], SPH),

@@ -206,6 +206,15 @@ def test_ensemble_battery_plan_with_reasons_and_tradeoff():
     by = {(p["trading"], p["safety_pct"]): p for p in pts}
     assert by[(0.5, 60.0)]["kept_kwh"] >= by[(0.5, 10.0)]["kept_kwh"]
     assert isinstance(out.get("flex_windows"), list) and out["flex_windows"]
+    # 1.9.1: an earlier sweep is reused (with the current setting), not re-run
+    ctx2 = dict(ctx, battery=b.settings({"battery_capacity_kwh": 10, "battery_safety_pct": 30, "battery_trading": 1.0}),
+                battery_tradeoff=bat["tradeoff"])
+    tr2 = ens.run(mc, ctx2, members=6, seed=1)["battery"]["tradeoff"]
+    assert tr2["reused"] and tr2["points"] == pts and tr2["current"] == {"trading": 1.0, "safety_pct": 30.0}
+    from moprecont.engine import EngineCore as MPCEngine
+    now = float(bat["tradeoff"]["t"])
+    assert MPCEngine._fresh_tradeoff({"battery": bat}, now + 3600, {}) is bat["tradeoff"]
+    assert MPCEngine._fresh_tradeoff({"battery": bat}, now + 7 * 3600, {}) is None
 
 
 def test_ensemble_without_settings_keeps_the_simple_plan():
