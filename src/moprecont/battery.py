@@ -34,7 +34,8 @@ DEFAULTS = {"battery_max_w": 5000.0, "battery_eta": 0.95, "battery_wear_eur_kwh"
             "battery_mode": "bill", "battery_safety_pct": 10.0,
             "battery_reserve_ev_kwh": 0.0, "battery_reserve_flex_kwh": 0.0, "battery_grid_cap_w": 0.0,
             "battery_backup_hours": 0.0, "battery_taper_pct": 10.0, "battery_ev_from_battery": True,
-            "battery_derate": 1.0, "battery_trading": None}
+            "battery_derate": 1.0, "battery_trading": None, "battery_margin": 0.5, "main_fuse_a": 0.0,
+            "main_phases": 3, "main_volt": 230.0}
 STEP_KWH = 0.1
 
 
@@ -78,7 +79,18 @@ def settings(cfg, live=None):
     s["taper"] = min(0.5, max(0.0, (_f(s["battery_taper_pct"], 10.0) or 0.0) / 100.0))
     s["ev_from_battery"] = str(s["battery_ev_from_battery"]).lower() not in ("false", "0", "off", "no")
     s["derate"] = min(1.0, max(0.1, _f(s["battery_derate"], 1.0) or 1.0))
+    # forecast margin 0..1: extra floor for the uncertainty of the next 3 h (load p90 - p50, solar p50 - p10)
+    s["margin"] = min(1.0, max(0.0, _f(s["battery_margin"], 0.5) or 0.0))
+    s["fuse_w"] = fuse_w(s)
     return s
+
+
+def fuse_w(cfg):
+    """Max grid import of the house connection (W): main_fuse_a x phases x volts; 0 = not set."""
+    a = _f((cfg or {}).get("main_fuse_a"), 0.0) or 0.0
+    if a <= 0:
+        return 0.0
+    return a * (_f((cfg or {}).get("main_phases"), 3) or 3) * (_f((cfg or {}).get("main_volt"), 230.0) or 230.0)
 
 
 def derate_for_temp(t_c):
@@ -93,25 +105,25 @@ def derate_for_temp(t_c):
     return 0.2 + 0.8 * (t + 10) / 25.0
 
 
-def step_limits(s, levels):
-    """Max charge / discharge steps (0.1 kWh) per hour from each state of charge: the rated power,
-    times the temperature derate, tapering over the top (charge) and bottom (discharge) taper %."""
+def step_limits(s, levels, dt_h=1.0):
+    """Max charge / discharge steps (0.1 kWh) per time step (dt_h hours) from each state of charge: the
+    rated power, times the temperature derate, tapering over the top (charge) and bottom (discharge)."""
     cap, tp = s["cap"], s.get("taper", 0.1)
     fc = np.ones_like(levels) if tp <= 0 else np.clip((cap - levels) / (tp * cap), 0.15, 1.0)
     fd = np.ones_like(levels) if tp <= 0 else np.clip(levels / (tp * cap), 0.15, 1.0)
     der = s.get("derate", 1.0)
-    c = np.floor(s["max_c"] / 1000.0 / STEP_KWH * der * fc + 1e-9).astype(int)
-    d = np.floor(s["max_d"] / 1000.0 / STEP_KWH * der * fd + 1e-9).astype(int)
+    c = np.floor(s["max_c"] / 1000.0 * dt_h / STEP_KWH * der * fc + 1e-9).astype(int)
+    d = np.floor(s["max_d"] / 1000.0 * dt_h / STEP_KWH * der * fd + 1e-9).astype(int)
     return np.maximum(c, 1), np.maximum(d, 1)
 
 
-def backup_floor(s, load_p90_w):
+def backup_floor(s, load_p90_w, dt_h=1.0):
     """Safety floor for backup_h hours of the house's p90 use ahead (kWh after discharge losses),
     capped at the capacity; None when backup hours are not set."""
-    hrs = int(round(s.get("backup_h") or 0))
+    hrs = int(round((s.get("backup_h") or 0) / dt_h))
     if hrs <= 0 or load_p90_w is None:
         return None
-    L = np.maximum(np.asarray(load_p90_w, float), 0.0) / 1000.0
+    L = np.maximum(np.asarray(load_p90_w, float), 0.0) / 1000.0 * dt_h
     win = np.array([L[h:h + hrs].sum() for h in range(len(L))]) / s["eta"]
     return np.minimum(win, s["cap"])
 
@@ -135,7 +147,7 @@ def floors(s, H, ev_h=None, flex_h=None, snap_strength=0.0, backup=None):
 
 
 def optimise(buy, sell, load, pv, s, soc_kwh=None, ev_h=None, flex_h=None, snap_strength=0.0, load_p90=None,
-             reasons=True, end_soc_kwh=None):
+             reasons=True, end_soc_kwh=None, dt_h=1.0, margin_w=None):
     """Hourly schedule for len(buy) hours. Returns plan_w (+ charge), soc_kwh (end of each hour),
     grid_w, reasons, costs with and without the battery, floor_kwh."""
     buy = np.asarray(buy, float)
@@ -148,9 +160,16 @@ def optimise(buy, sell, load, pv, s, soc_kwh=None, ev_h=None, flex_h=None, snap_
     levels = np.arange(n) * STEP_KWH
     soc0 = 0.5 * cap if soc_kwh is None else min(cap, max(0.0, float(soc_kwh)))
     fl = floors(s, H, ev_h, flex_h, snap_strength,
-                backup_floor(s, load if load_p90 is None else np.resize(np.asarray(load_p90, float), H)))
+                backup_floor(s, load if load_p90 is None else np.resize(np.asarray(load_p90, float), H), dt_h))
+    # forecast margin: the uncertainty of the next 3 h (W per step) on top of the floor, so a forecast
+    # miss does not take the battery under its safety target
+    if margin_w is not None and s.get("margin", 0.0) > 0:
+        m = np.maximum(np.resize(np.asarray(margin_w, float), H), 0.0) / 1000.0 * dt_h / eta
+        w = max(1, int(round(3.0 / dt_h)))
+        roll = np.array([m[h:h + w].sum() for h in range(H)])
+        fl = np.minimum(fl + s["margin"] * roll, cap)
     # below the floor now: the floor rises as fast as the battery can charge (stays feasible)
-    fl = np.minimum(fl, soc0 + np.arange(1, H + 1) * s["max_c"] / 1000.0 * eta)
+    fl = np.minimum(fl, soc0 + np.arange(1, H + 1) * s["max_c"] / 1000.0 * dt_h * eta)
     net = load - pv                                      # W the house needs (+) or has spare (-)
     # terminal value: what a kWh left over is worth later (median buy price after losses)
     v_end = float(np.median(buy)) * eta - wear
@@ -163,7 +182,7 @@ def optimise(buy, sell, load, pv, s, soc_kwh=None, ev_h=None, flex_h=None, snap_
     if end_soc_kwh is not None:
         # a short re-plan ends where the 7-day plan wants to be (soft: missing it costs the peak price)
         V = V + np.maximum(float(end_soc_kwh) - levels, 0.0) * float(np.max(buy))
-    lim_c, lim_d = step_limits(s, levels)
+    lim_c, lim_d = step_limits(s, levels, dt_h)
     # the floor can only rise as fast as the battery really charges (cold derate, taper near full):
     # a floor out of reach makes every plan infeasible (Cende 2026-12-13: 24 h backup on a 32 kWh
     # battery at 9 %, derate 0.67 -> no plan, and a nonsense first step)
@@ -184,10 +203,10 @@ def optimise(buy, sell, load, pv, s, soc_kwh=None, ev_h=None, flex_h=None, snap_
     for h in range(H - 1, -1, -1):
         Vn = np.full(n, INF)
         bn = np.zeros(n, dtype=np.int32)
-        surplus_kwh = max(0.0, -net[h]) / 1000.0
-        need_kwh = max(0.0, net[h]) / 1000.0
+        surplus_kwh = max(0.0, -net[h]) / 1000.0 * dt_h
+        need_kwh = max(0.0, net[h]) / 1000.0 * dt_h
         if not s.get("ev_from_battery", True):
-            need_kwh = max(0.0, net[h] - evw[h]) / 1000.0      # the battery does not feed the car
+            need_kwh = max(0.0, net[h] - evw[h]) / 1000.0 * dt_h      # the battery does not feed the car
         for i in range(n):
             lo = max(0, i - int(lim_d[i]))
             hi = min(n - 1, i + int(lim_c[i]))
@@ -196,14 +215,19 @@ def optimise(buy, sell, load, pv, s, soc_kwh=None, ev_h=None, flex_h=None, snap_
             ch = np.maximum(d, 0.0) / eta                # drawn to charge
             dis = np.maximum(-d, 0.0) * eta              # delivered by discharge
             ok = levels[js] >= fl[h] - 1e-9
-            g = net[h] / 1000.0 + ch - dis               # grid kWh (+ import)
+            g = net[h] / 1000.0 * dt_h + ch - dis        # grid kWh (+ import)
             cost = np.where(g > 0, g * buy[h], g * sell[h]) + dis / eta * wear
             # trading slider: charging from the grid and exporting from the battery get a hurdle
             # that falls to zero as trading rises (0..0.5 opens grid charging, 0.5..1 exporting)
             cost = cost + np.maximum(ch - surplus_kwh, 0.0) * hurdle_c + np.maximum(dis - need_kwh, 0.0) * hurdle_x
             if s.get("grid_cap_w"):
                 # peak shaving: every kWh imported above the cap costs 1 EUR (soft: stays feasible)
-                cost = cost + np.maximum(g - s["grid_cap_w"] / 1000.0, 0.0) * 1.0
+                cost = cost + np.maximum(g - s["grid_cap_w"] / 1000.0 * dt_h, 0.0) * 1.0
+            if s.get("fuse_w"):
+                # the main fuse: charging may never push the import over it (10 EUR/kWh: practically
+                # forbidden, but a house that alone is over the fuse still gets a plan)
+                over = np.maximum(g - s["fuse_w"] / 1000.0 * dt_h, 0.0) - max(net[h] / 1000.0 * dt_h - s["fuse_w"] / 1000.0 * dt_h, 0.0)
+                cost = cost + np.maximum(over, 0.0) * 10.0
             tot = np.where(ok, cost + V[js], INF)
             k = int(np.argmin(tot))
             Vn[i], bn[i] = tot[k], js[k]
@@ -220,7 +244,7 @@ def optimise(buy, sell, load, pv, s, soc_kwh=None, ev_h=None, flex_h=None, snap_
     for h in range(H):
         j = int(best[h, i])
         d = (j - i) * STEP_KWH
-        p = d / eta * 1000.0 if d > 0 else d * eta * 1000.0
+        p = (d / eta * 1000.0 if d > 0 else d * eta * 1000.0) / dt_h
         plan[h], socs[h] = p, levels[j]
         grid[h] = net[h] + p
         # shadow price: what one more kWh in the battery after this hour is worth (the slope of the
@@ -246,11 +270,12 @@ def optimise(buy, sell, load, pv, s, soc_kwh=None, ev_h=None, flex_h=None, snap_
             continue
         reasons_out.append("charge: back up to the safety/reserve floor" if p > 50 and levels[i] < fl[h] - 1e-6
                        and not (net[h] < -50 and p <= -net[h] + 50)
-                       else _reason(h, p, net[h], buy, sell, levels[j], fl[h], mode, s.get("grid_cap_w", 0.0)))
+                       else _reason(h, p, net[h], buy, sell, levels[j], fl[h], mode, s.get("grid_cap_w", 0.0),
+                                    int(round(24 / dt_h))))
         i = j
     reasons = reasons_out
-    base_cost = float(np.sum(np.where(net > 0, net * buy, net * sell)) / 1000.0)
-    with_cost = float(np.sum(np.where(grid > 0, grid * buy, grid * sell)) / 1000.0)
+    base_cost = float(np.sum(np.where(net > 0, net * buy, net * sell)) / 1000.0 * dt_h)
+    with_cost = float(np.sum(np.where(grid > 0, grid * buy, grid * sell)) / 1000.0 * dt_h)
     return {"plan_w": [round(float(x)) for x in plan], "soc_kwh": [round(float(x), 2) for x in socs],
             "grid_w": [round(float(x)) for x in grid], "floor_kwh": [round(float(x), 2) for x in fl],
             "reasons": reasons, "cost_without_eur": round(base_cost, 2), "cost_with_eur": round(with_cost, 2),
@@ -263,9 +288,9 @@ def optimise(buy, sell, load, pv, s, soc_kwh=None, ev_h=None, flex_h=None, snap_
             "derate": round(s.get("derate", 1.0), 2)}
 
 
-def _reason(h, p, net, buy, sell, soc, floor, mode, cap_w=0.0):
-    """Short reason for hour h (English; the dashboard translates)."""
-    nxt = buy[h:h + 24]
+def _reason(h, p, net, buy, sell, soc, floor, mode, cap_w=0.0, day_steps=24):
+    """Short reason for step h (English; the dashboard translates)."""
+    nxt = buy[h:h + day_steps]
     peak = float(nxt.max()) if len(nxt) else buy[h]
     if p > 50:
         if net < -50 and p <= -net + 50:
@@ -346,3 +371,65 @@ def tradeoff(buy, sell, load, pv, s, soc_kwh=None, trading=(0.0, 0.25, 0.5, 0.75
                         "cycles": round(thr / s["cap"], 1)})
     return {"points": pts, "current": {"trading": round(s.get("trading", 0.5), 2),
                                        "safety_pct": round(100.0 * s["safety_kwh"] / s["cap"], 1)}}
+
+
+# ------------------------------------------------------------------ learning the battery itself
+def learn(store, now, soc_pct, actual_w, cap_kwh):
+    """Learn the real one-way efficiency and usable capacity from the measured battery power (W, +
+    charge) and the charge level (%). Energy in and out is integrated per run in one direction;
+    when a run has moved the charge level by >= 5 %, kWh per % is folded into an average for
+    charging (energy drawn per %) and discharging (energy delivered per %).
+    Estimates: usable capacity = 100 x sqrt(in x out), efficiency = sqrt(out / in) per way."""
+    now = float(now)
+    last = store.get("last")
+    if actual_w is None or soc_pct is None:
+        store["last"] = None
+        return store
+    d = "charge" if actual_w > 100 else "discharge" if actual_w < -100 else None
+    run = store.get("run")
+    if last is not None and 0 < now - last["t"] <= 1800:
+        dt_h = (now - last["t"]) / 3600.0
+        if run is not None and run["dir"] == d:
+            run["kwh"] += abs(0.5 * (actual_w + last["w"])) * dt_h / 1000.0
+        else:
+            run = None
+    if run is not None and (d != run["dir"] or d is None):
+        run = None
+    if run is None and d is not None:
+        run = {"dir": d, "soc0": float(soc_pct), "kwh": 0.0}
+    if run is not None:
+        moved = abs(float(soc_pct) - run["soc0"])
+        if moved >= 5.0 and run["kwh"] > 0.1:
+            kpp = run["kwh"] / moved
+            if 0.02 * cap_kwh <= 100 * kpp <= 2.0 * cap_kwh:
+                key = "kwh_per_pct_in" if run["dir"] == "charge" else "kwh_per_pct_out"
+                old = store.get(key)
+                store[key] = kpp if old is None else 0.8 * float(old) + 0.2 * kpp
+                store["n_" + run["dir"]] = int(store.get("n_" + run["dir"]) or 0) + 1
+            run = {"dir": d, "soc0": float(soc_pct), "kwh": 0.0}
+    store["run"] = run
+    store["last"] = {"t": now, "w": float(actual_w)}
+    return store
+
+
+def learned(store):
+    """{eta, cap_kwh, n} when both directions were seen at least 3 times, else None."""
+    ci, co = store.get("kwh_per_pct_in"), store.get("kwh_per_pct_out")
+    n = min(int(store.get("n_charge") or 0), int(store.get("n_discharge") or 0))
+    if not ci or not co or n < 3:
+        return None
+    eta = float(np.sqrt(co / ci))
+    if not 0.7 <= eta <= 1.0:
+        return None
+    return {"eta": round(eta, 3), "cap_kwh": round(100.0 * float(np.sqrt(ci * co)), 1), "n": n}
+
+
+# ------------------------------------------------------------------ negative prices: cap the export
+def export_cap(sell_now, grid_w, threshold=0.0):
+    """Cap the export while selling costs money (sell price below ``threshold``, default 0).
+    Returns (cap_on, reason)."""
+    if sell_now is None:
+        return False, "no sell price"
+    if float(sell_now) < float(threshold):
+        return True, f"sell price {float(sell_now):.3f} €/kWh: exporting costs money"
+    return False, "sell price positive"

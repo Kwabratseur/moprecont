@@ -109,6 +109,12 @@ keeps the car off the battery; `grid_power` decides solar vs grid charging; a st
 `backup_shed` lists switches to turn off during a power cut; the block carries today's savings and
 the next changes.
 
+Since 1.8 the battery re-plan runs on 15-minute steps (`optimise(..., dt_h=0.25)`) with the
+quarter prices of the cycle; a forecast margin (`battery_margin`, load p90 - p50 and solar p50 - p10
+over the next 3 h) raises the floor; `main_fuse_a` x phases x volts caps grid import in the plan and
+the live battery/EV commands; `battery.learn()` estimates efficiency and usable capacity from the
+measured power; `export_cap()` caps the export at a negative sell price.
+
 Since 1.7 also EV smart charging (`moprecont.evcharge`): HeatMind plans the charger current (A) per
 quarter hour - done by the ready-by time on the chosen days, cheapest quarters and solar surplus first,
 at once below a minimum, opportunistic top-ups below a cheap price, never above the car's own limit -

@@ -995,6 +995,8 @@ class EngineCore:
             plan_h, term_scale = self._snap_horizon(cfg)
             n = int(plan_h * plan_mod.STEPS_PER_H)
             inp, grid = self._forecast_inputs(n)
+            if inp and inp.get("price") is not None:     # the raw grid price per step, for the battery re-plan
+                self._price_q = (np.asarray(grid, float).copy(), np.asarray(inp["price"], float).copy())
             inp = self._joint_price(cfg, inp, grid)
             sup_base = self._supply_baseline(n, grid)
             ctx, cr = self._plan_ctx(cfg, grid, sps, inp, price)
@@ -1098,6 +1100,10 @@ class EngineCore:
             except Exception as err:          # never break the cycle for the battery view
                 summary["battery"] = {"error": repr(err)}
             summary["health"] = self._health(cfg, summary)       # after the battery: electric checks
+            try:
+                summary["export_cap"] = self._export_cap_block(cfg)
+            except Exception as err:          # noqa: BLE001
+                summary["export_cap"] = {"error": repr(err)}
             try:
                 summary["incidents"] = self._incidents(cfg, summary)
             except Exception as err:          # the timeline is diagnostics; never break the cycle
@@ -1249,6 +1255,10 @@ class EngineCore:
                     "battery_derate": bat_mod.derate_for_temp(_num(self._st(cfg.get("battery_temp")))) if cfg.get("battery_temp") else None}
         except Exception:       # noqa: BLE001 - no HA
             live = {}
+        # learned efficiency (measured battery power vs charge level), unless set by hand
+        lrn = bat_mod.learned(self._track.get("battery_learn") or {})
+        if lrn and cfg.get("battery_eta") is None:
+            live["battery_eta"] = lrn["eta"]
         return bat_mod.settings(cfg, live)
 
     def _compare(self, cfg, t0, bp, cap):
@@ -1356,13 +1366,22 @@ class EngineCore:
             if led is not None:
                 self._track["battery_ledger"] = led
                 self._track["battery_last_kwh"] = soc_kwh
+        if cfg.get("battery_actual") and soc_pct is not None:
+            aw = _numv(self._snum(cfg["battery_actual"]))
+            if aw is not None:
+                st_a = self._st(cfg["battery_actual"])
+                if str((getattr(st_a, "attributes", {}) or {}).get("unit_of_measurement") or "").lower() == "kw":
+                    aw *= 1000.0
+                if (cfg.get("extras") or {}).get("battery", {}).get("charge_positive") is False:
+                    aw = -aw
+                bat_mod.learn(self._track.setdefault("battery_learn", {}), now, soc_pct, aw, s["cap"])
         bp = (self._act.get("outlook") or {}).get("battery") or {}
         t0 = float((self._act.get("outlook") or {}).get("t0") or (self._act.get("outlook") or {}).get("t") or now)
         h = max(0, int((now - t0) // 3600))
         plan_w = bp.get("plan_w") or []
         p_now = plan_w[h] if h < len(plan_w) else 0.0
         reason = (bp.get("reasons") or [None] * (h + 1))[h] if h < len(bp.get("reasons") or []) else None
-        short = self._battery_replan(cfg, s, bp, h, soc_kwh)
+        short = self._battery_replan(cfg, s, bp, h, soc_kwh, t0=t0, now=now)
         if short:
             p_now, reason = short["plan_w"][0], short["reasons"][0]
         try:
@@ -1401,7 +1420,7 @@ class EngineCore:
             for k, (pw, rs) in enumerate(zip(short["plan_w"], short["reasons"])):
                 d = "charge" if pw > 50 else "discharge" if pw < -50 else "hold"
                 if d != last:
-                    nxt.append({"t": int(t0 + (h + k) * 3600), "dir": d, "power_w": int(pw), "reason": rs})
+                    nxt.append({"t": int(short["t"][k]), "dir": d, "power_w": int(pw), "reason": rs})
                     last = d
         return {"mode": s["mode"], "cap_kwh": s["cap"], "soc_pct": soc_pct, "backup": backup,
                 "next": nxt[:6], "replan": bool(short), "derate": s.get("derate"),
@@ -1418,23 +1437,113 @@ class EngineCore:
                 "reserve_flex_kwh": s["flex_kwh"], "sell_now": sell_now, "price_now": price_now,
                 "now": {"power_w": round(float(p_now)), "reason": reason, "hour": h},
                 "control": control, "value": val,
+                "fuse": self._fuse_info(cfg, s),
+                "learned": bat_mod.learned(self._track.get("battery_learn") or {}),
                 "cmd": None if backup.get("active") else
-                       {"power_w": round(float(p_now)), "min_soc_pct": round(100.0 * s["safety_kwh"] / s["cap"], 1),
+                       {"power_w": round(float(self._fuse_clamp(cfg, s, p_now))),
+                        "min_soc_pct": round(100.0 * s["safety_kwh"] / s["cap"], 1),
                         "grid_charge": s["mode"] != "own_use"}}
 
-    def _battery_replan(self, cfg, s, bp, h, soc_kwh, hours=12):
-        """Every cycle (#2): re-plan the next hours from the measured charge, with the measured house
-        use and solar for this hour, ending where the 7-day plan wants to be. None without the
-        7-day inputs or a charge reading."""
+    def _fuse_headroom(self, cfg, own_w=0.0):
+        """W that may still be drawn under the main fuse (95 %), given the measured grid import minus
+        this device's own measured power (``own_w``); None without a fuse or a grid meter."""
+        from . import battery as bat_mod
+        fw = bat_mod.fuse_w(cfg)
+        gw = self._grid_w(cfg)
+        if not fw or gw is None:
+            return None
+        return 0.95 * fw - (gw - float(own_w or 0.0))
+
+    def _battery_actual_w(self, cfg):
+        if not cfg.get("battery_actual"):
+            return 0.0
+        v = _numv(self._snum(cfg["battery_actual"])) or 0.0
+        st = self._st(cfg["battery_actual"])
+        if str((getattr(st, "attributes", {}) or {}).get("unit_of_measurement") or "").lower() == "kw":
+            v *= 1000.0
+        if (cfg.get("extras") or {}).get("battery", {}).get("charge_positive") is False:
+            v = -v
+        return v
+
+    def _fuse_clamp(self, cfg, s, p_w):
+        """Charge power capped so the house stays under its main fuse (discharging is never capped)."""
+        if p_w <= 0:
+            return p_w
+        head = self._fuse_headroom(cfg, max(self._battery_actual_w(cfg), 0.0))
+        return p_w if head is None else max(0.0, min(float(p_w), head))
+
+    def _fuse_info(self, cfg, s):
+        from . import battery as bat_mod
+        fw = bat_mod.fuse_w(cfg)
+        if not fw:
+            return None
+        gw = self._grid_w(cfg)
+        return {"fuse_w": round(fw), "import_w": None if gw is None else round(gw),
+                "headroom_w": None if gw is None else round(0.95 * fw - gw)}
+
+    def _export_cap_block(self, cfg):
+        """Negative sell price: cap the export (an inverter export-limit entity). Command only while
+        the 'Export cap at negative prices' switch is on; the normal value comes back otherwise."""
+        from . import battery as bat_mod
+        from .const import ENT_EXPORT_CAP
+        ent = cfg.get("export_limit")
+        if not ent:
+            return None
+        on, why = bat_mod.export_cap(self._sell_now(cfg), self._grid_w(cfg), float(cfg.get("export_cap_below") or 0.0))
+        control = self._state(ENT_EXPORT_CAP) == "on"
+        lim, normal = cfg.get("export_limit_on", 0), cfg.get("export_limit_off")
+        dom = str(ent).split(".", 1)[0]
+        if dom in ("switch", "input_boolean"):
+            value = "on" if on else "off"
+        else:
+            value = float(lim if on else (normal if normal is not None else 100))
+        return {"active": on, "reason": why, "control": control, "entity": ent,
+                "normal": None if dom in ("switch", "input_boolean") else float(normal if normal is not None else 100),
+                "cmd": {"entity": ent, "value": value} if control else None}
+
+    def _battery_replan(self, cfg, s, bp, h, soc_kwh, hours=12, t0=None, now=None):
+        """The next ``hours`` re-planned every cycle at 15-minute resolution (moprecont 1.8): the
+        price entity's quarter prices when it has them (EPEX day-ahead is per 15 min since Oct 2025),
+        else the hourly plan's; load/solar/EV/hot water from the 7-day plan, the first quarter from
+        the live meters; ends where the 7-day plan wants to be. Returns optimise()'s dict plus "t"
+        (epoch per step) and "dt_h"."""
         from . import battery as bat_mod
         need = ("buy_h", "load_h", "pv_h")
         if soc_kwh is None or not all(bp.get(k) for k in need) or h >= len(bp["buy_h"]) - 1:
             return None
+        now = time.time() if now is None else float(now)
         k1 = min(len(bp["buy_h"]), h + hours)
-        buy = np.asarray(bp["buy_h"][h:k1], float)
-        sell = np.asarray((bp.get("sell_h") or [0.0] * len(bp["buy_h"]))[h:k1], float)
-        load = np.asarray(bp["load_h"][h:k1], float)
-        pv = np.asarray(bp["pv_h"][h:k1], float)
+        q0 = float(int(now // 900 * 900))
+        t_h0 = (float(t0) if t0 is not None else q0 - (q0 % 3600)) + h * 3600.0
+        nq = int((t_h0 + (k1 - h) * 3600.0 - q0) // 900)
+        if nq < 2:
+            return None
+        tq = q0 + np.arange(nq) * 900.0
+        idx = np.clip(((tq - t_h0) // 3600).astype(int) + h, h, k1 - 1)
+
+        def qs(key, default=0.0):
+            arr = bp.get(key)
+            if not arr:
+                return np.full(nq, default)
+            a = np.asarray(arr, float)
+            return a[np.minimum(idx, len(a) - 1)]
+        buy, sell = qs("buy_h"), qs("sell_h")
+        load, pv, ev, dhw = qs("load_h"), qs("pv_h"), qs("ev_h"), qs("dhw_h")
+        margin = qs("margin_h") if bp.get("margin_h") else None
+        # quarter prices: this cycle's price series (every price-sensor shape the engine reads),
+        # where it covers the quarter
+        try:
+            pq = getattr(self, "_price_q", None)
+            if pq is not None and len(pq[0]):
+                g, pr = pq
+                k = np.searchsorted(g, tq, side="right") - 1
+                ok = (k >= 0) & (tq < g[-1] + 900) & np.isfinite(pr[np.clip(k, 0, len(pr) - 1)])
+                buy = np.where(ok, pr[np.clip(k, 0, len(pr) - 1)], buy)
+            ss = self._sell_series(cfg, tq)
+            if ss is not None and cfg.get("feed_in_entity"):
+                sell = np.where(np.isfinite(np.asarray(ss, float)), np.asarray(ss, float), sell)
+        except Exception:   # noqa: BLE001
+            pass
         house = _numv(self._snum(cfg.get("house_power"))) if cfg.get("house_power") else None
         pv_now = _numv(self._snum(cfg.get("pv"))) if cfg.get("pv") else None
         if house is not None:
@@ -1442,13 +1551,15 @@ class EngineCore:
         if pv_now is not None:
             pv[0] = max(0.0, pv_now)
         soc_end = (bp.get("soc_kwh") or [None] * k1)[k1 - 1] if k1 - 1 < len(bp.get("soc_kwh") or []) else None
-        ev = np.asarray((bp.get("ev_h") or [0.0] * len(bp["buy_h"]))[h:k1], float)
-        dhw = np.asarray((bp.get("dhw_h") or [0.0] * len(bp["buy_h"]))[h:k1], float)
         try:
-            return bat_mod.optimise(buy, sell, load, pv, s, soc_kwh, ev_h=ev, flex_h=dhw, end_soc_kwh=soc_end,
-                                    snap_strength=self._storm_strength(cfg))
+            out = bat_mod.optimise(buy, sell, load, pv, s, soc_kwh, ev_h=ev, flex_h=dhw, end_soc_kwh=soc_end,
+                                   snap_strength=self._storm_strength(cfg), dt_h=0.25, margin_w=margin)
         except Exception:       # noqa: BLE001
             return None
+        out["t"] = [int(x) for x in tq]
+        out["dt_h"] = 0.25
+        out["buy_q"] = [round(float(x), 4) for x in buy]
+        return out
 
     @staticmethod
     def _hours_left(soc_kwh, s, bp, h):
@@ -2858,6 +2969,12 @@ class EngineCore:
                      surplus_w=surplus, car_target_pct=car_target, tz=tz)
         control = self._state(ENT_EV_CONTROL) == "on"
         amps = p["amps_now"]
+        head = self._fuse_headroom(cfg, pw or 0.0)
+        fuse_limited = False
+        if head is not None and amps > 0:
+            a_max = head / (s["ev_volt"] * s["ev_phases"])
+            if a_max < amps:
+                amps, fuse_limited = max(0.0, float(np.floor(a_max))), True
         if 0 < amps < s["ev_min_a"]:
             amps = 0.0
         cmd = {"entity": evcfg["current"], "amps": round(float(amps), 0)} if control else None
@@ -2869,7 +2986,8 @@ class EngineCore:
                 "steps": p["steps"][:96], "soc": soc, "connected": self._ev_connected(evcfg),
                 "control": control, "cmd": cmd, "restore": {"entity": evcfg["current"], "amps": s["ev_max_a"]},
                 "mode": s["ev_mode"], "target_pct": s["ev_target_pct"],
-                "car_target_pct": car_target, "amps_set": amps_set, "power_w": pw}
+                "car_target_pct": car_target, "amps_set": amps_set, "power_w": pw,
+                "fuse_limited": fuse_limited, "amps_cmd": round(float(amps), 0)}
 
     def _update_trust(self, out, temps, sps, names, cfg, summary):
         """Prediction-error tracking, authority (trust gating), fallback safety-net, learn probe."""

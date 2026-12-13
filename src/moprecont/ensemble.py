@@ -515,9 +515,12 @@ def run(mc, ctx, members=40, seed=None, attr_members=6):
         soc_k = None if ctx.get("battery_soc") is None else float(ctx["battery_soc"]) / 100.0 * cap
         sell = ctx.get("sell")
         sell_h = hr(np.resize(np.asarray(sell, float), N)) if sell is not None else np.zeros(H)
+        # forecast margin per hour: how much worse the net load can be (load p90 - p50, solar p50 - p10)
+        margin_h = np.maximum(Lq90 - Lq50, 0) + (np.maximum(pv_h - hr(S10), 0) if pv_on else 0.0)
         bat = bat_mod.optimise(price_h, sell_h, np.maximum(Lq50, 0), pv_h, bs, soc_k,
                                ev_h=hr(ev), flex_h=hr(dhw_P), snap_strength=float(ctx.get("snap_strength") or 0.0),
-                               load_p90=np.maximum(Lq90, 0))
+                               load_p90=np.maximum(Lq90, 0), margin_w=margin_h)
+        bat["margin_h"] = _r1(margin_h, 0)
         bat["sell_h"] = _r1(sell_h, 3)
         bat["buy_h"] = _r1(price_h, 3)
         # the inputs, so the engine can re-plan the next hours every cycle and draw the timeline
