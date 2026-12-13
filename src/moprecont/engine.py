@@ -1098,10 +1098,52 @@ class EngineCore:
             except Exception as err:          # never break the cycle for the battery view
                 summary["battery"] = {"error": repr(err)}
             summary["health"] = self._health(cfg, summary)       # after the battery: electric checks
+            try:
+                summary["incidents"] = self._incidents(cfg, summary)
+            except Exception as err:          # the timeline is diagnostics; never break the cycle
+                summary["incidents_error"] = repr(err)
             self._dirty = True
             return summary
         except Exception as err:
             return {"optimised": False, "error": repr(err), "t_out": t_out, "price": price}
+    # ------------------------------------------------------------------ incident timeline
+    def _incidents(self, cfg, summary, now=None):
+        """Open/close the state incidents from this cycle and add point incidents; returns
+        {"open": [...], "recent": [...], "notify": [...]} (notify = open for >= 1 h, not yet sent)."""
+        from . import incidents as inc_mod
+        now = time.time() if now is None else float(now)
+        store = self._act.setdefault("incidents", [])
+        active = {}
+        b = self._act.get("backup") or {}
+        if b.get("active"):
+            active["backup"] = ("grid_status", {"entity": cfg.get("grid_status")})
+        if b.get("doubt"):
+            active["grid_doubt"] = ("grid_meter_import", b["doubt"])
+        held = (summary.get("trust") or {}).get("held") or []
+        if held:
+            active["safety_net"] = ("too_cold", {"zones": ", ".join(held)})
+        if summary.get("fallback"):
+            active["fallback"] = ("no_plan", {"why": str(summary["fallback"])[:120]})
+        inc_mod.update(store, now, active)
+        fl = self._track.get("fit_last") or {}
+        if fl.get("accepted") is False and fl.get("epoch") and now - float(fl["epoch"]) < 3 * 3600:
+            seen = self._act.setdefault("incident_fit_seen", 0)
+            if float(fl["epoch"]) > float(seen):
+                inc_mod.point(store, fl["epoch"], "fit_rejected", "worse_validation",
+                              {"new": fl.get("val_new"), "old": fl.get("val_old")}, dedupe_s=0)
+                self._act["incident_fit_seen"] = fl["epoch"]
+        for w in self._act.pop("write_failures", None) or []:
+            inc_mod.point(store, now, "write_failed", "rejected", w)
+        notify = [dict(i, text=inc_mod.text(i)) for i in inc_mod.due_notifications(
+            store, now, float(cfg.get("incident_notify_s") or inc_mod.NOTIFY_AFTER_S))]
+        return {"open": inc_mod.open_incidents(store), "recent": list(reversed(store[-30:])), "notify": notify}
+
+    def incident(self, kind, cause, v=None):
+        """Point incident from the integration (e.g. a control entity rejected a write)."""
+        from . import incidents as inc_mod
+        inc_mod.point(self._act.setdefault("incidents", []), time.time(), kind, cause, v)
+        self._dirty = True
+
     # ------------------------------------------------------------------ power failure / backup
     def _grid_down(self, cfg):
         """True while the grid is down: cfg grid_status (binary_sensor/sensor/switch) in its down state
@@ -1121,10 +1163,19 @@ class EngineCore:
         the event log records start and end."""
         down = self._grid_down(cfg)
         b = self._act.setdefault("backup", {"active": False})
+        # plausibility (Cende 2026-12-12): the grid-status entity says down while the grid meter still
+        # measures import -> not a power cut (e.g. a battery inverter in island mode, not wired to the
+        # house). The house keeps its normal plan; the incident timeline shows the doubt.
+        b.pop("doubt", None)
+        if down:
+            gw = self._grid_w(cfg)
+            if gw is not None and gw > float(cfg.get("grid_doubt_w") or 150.0):
+                b["doubt"] = {"w": int(round(gw)), "entity": cfg.get("grid_status")}
+                down = False
         if down and not b.get("active"):
             b.update(active=True, since=int(time.time()))
             self.event("Stroomstoring: op de thuisbatterij, verwarming naar het noodniveau")
-        elif b.get("active") and (down is False or not cfg.get("grid_status")):  # back, or entity removed
+        elif b.get("active") and (down is False or not cfg.get("grid_status")):  # back, doubt, or removed
             # (an unreadable entity keeps backup on: the inverter may be offline during the cut)
             b.update(active=False, ended=int(time.time()))
             self.event("Stroom terug: normale regeling")
@@ -1143,10 +1194,8 @@ class EngineCore:
         Cende 2026-12-13) does not follow this plan, so the heat plan uses the grid price."""
         if not inp or inp.get("price") is None or cfg.get("battery_joint") is False:
             return inp
-        try:
-            if self._state(ENT_BAT_CONTROL) != "on":
-                return inp
-        except Exception:  # noqa: BLE001
+        from .const import ENT_BAT_CONTROL
+        if self._state(ENT_BAT_CONTROL) != "on":
             return inp
         bat = (self._act.get("outlook") or {}).get("battery") or {}
         hp = bat.get("heat_price_h")
