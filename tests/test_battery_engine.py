@@ -385,3 +385,22 @@ def test_backup_ends_when_grid_status_is_removed_but_not_when_unreadable():
     assert h._backup_adjust([21.0], dict(cfg, grid_status="sensor.gone")) == [18.0]
     assert h._backup_adjust([21.0], dict(CFG, backup_setpoint=18.0)) == [21.0]
     assert h._act["backup"]["active"] is False and "ended" in h._act["backup"]
+
+
+def test_health_flags_an_energy_counter_as_grid_power():
+    """Cende 2026-12-13: grid_power was the meter's kWh counter (12229 kWh read as 12 MW import)."""
+    from moprecont import health
+    st = {"sensor.kwh": ("12229.9", "kWh"), "sensor.w": ("800", "W")}
+
+    def gs(e, attr=None):
+        v = st.get(e)
+        if v is None:
+            return None
+        return v[1] if attr == "unit_of_measurement" else v[0]
+    out = []
+    health.electric_checks(out, {"grid_power": ["sensor.kwh"]}, gs, None, None)
+    c = [x for x in out if x["id"] == "grid_power"]
+    assert c and c[0]["status"] == "error" and "sensor.kwh" in c[0]["detail"]
+    out = []
+    health.electric_checks(out, {"grid_power": ["sensor.w"]}, gs, None, None)
+    assert not [x for x in out if x["id"] == "grid_power"]

@@ -154,3 +154,19 @@ def test_export_cap_at_negative_prices_and_normal_value_back():
     h.states_.update({"sensor.sell": "-0.01", "switch.mpc_heating_export_cap": "on"})
     assert h._export_cap_block(sw)["cmd"]["value"] == "on"
     assert Host({})._export_cap_block(dict(CFG)) is None
+
+
+def test_surplus_the_battery_stores_costs_the_heat_plan_its_value():
+    """Solar into heat competes with the battery: in a surplus hour while the battery charges, the
+    heat plan's price is what the battery would have made of that kWh, not the sell price."""
+    H = 8
+    pv = np.array([3000.0] * 3 + [0.0] * 5)
+    buy = np.array([0.25] * 3 + [0.45] * 5)
+    sell = np.full(H, 0.02)
+    s = _s()
+    o = b.optimise(buy, sell, np.full(H, 500.0), pv, s, soc_kwh=2.0, reasons=False)
+    assert o["plan_w"][0] > 0
+    assert o["heat_price_h"][0] > 0.2                 # ~0.45 later x losses, far above 0.02
+    s_full = _s()
+    o2 = b.optimise(buy, sell, np.full(H, 500.0), pv, s_full, soc_kwh=10.0, reasons=False)
+    assert o2["heat_price_h"][0] == 0.02                # battery full: the surplus is exported

@@ -109,6 +109,15 @@ keeps the car off the battery; `grid_power` decides solar vs grid charging; a st
 `backup_shed` lists switches to turn off during a power cut; the block carries today's savings and
 the next changes.
 
+Since 1.9: `moprecont.supply` learns per room the water it needs (k = (Tw - Tz) / (Tz - T_o) while the
+valve is open and the room holds its setpoint) and makes the water the most demanding heated room needs
+the supply baseline, never above the weather curve (switch `mpc_heating_lowest_supply`);
+`moprecont.felt` corrects the air setpoint for cold outer surfaces and humidity with a weight
+(`mpc_heating_felt_weight`, 0 = air only); solar surplus the battery stores now costs the heat plan
+the battery's value of it (heat and battery compete for every kWh); `moprecont.savings` gives a
+comfort-versus-cost estimate and a 400-day savings ledger (heating, battery, car); a kWh counter
+configured as grid power is flagged by health.
+
 Since 1.8 the battery re-plan runs on 15-minute steps (`optimise(..., dt_h=0.25)`) with the
 quarter prices of the cycle; a forecast margin (`battery_margin`, load p90 - p50 and solar p50 - p10
 over the next 3 h) raises the floor; `main_fuse_a` x phases x volts caps grid import in the plan and
