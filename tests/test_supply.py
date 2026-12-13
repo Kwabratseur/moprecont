@@ -79,3 +79,22 @@ def test_engine_demand_baseline_and_curve_mode():
     # an office that is off (setpoint 5) does not count
     out2 = h._demand_baseline(cfg, curve, [20.0, 5.0], {"T_o": np.full(4, 5.0)}, 4)
     assert np.allclose(out2, 20 + 0.8 * 15 + sp.MARGIN_K) and h._supply_info["lead"] == "living"
+
+
+def test_baseline_may_go_above_the_curve_when_allowed():
+    curve = np.full(3, 46.9)
+    need = np.full(3, 49.6)
+    assert np.allclose(sp.baseline(curve, need), 46.9)                      # default: never above
+    assert np.allclose(sp.baseline(curve, need, above_k=5.0), 49.6)         # allowed: what the room needs
+    assert np.allclose(sp.baseline(curve, need, above_k=2.0), 48.9)         # up to the margin
+    assert np.allclose(sp.baseline(curve, np.full(3, 40.0), above_k=5.0), 40.0)
+
+
+def test_engine_above_curve_capped_by_supply_limit():
+    h = Host({})
+    h.house = {"zones": [{"id": "office", "name": "Office"}]}
+    h._plant = {}
+    h._track = {"supply_k": {"t": time.time(), "k": [1.6], "n": [100]}}
+    cfg = {"supply_setpoint": "number.sup", "supply_above_curve_k": 20.0, "supply_limits": [28.0, 50.0]}
+    out = h._demand_baseline(cfg, np.full(4, 40.0), [21.0], {"T_o": np.full(4, 5.0)}, 4)
+    assert np.allclose(out, min(50.0, 21 + 1.6 * 16 + sp.MARGIN_K))

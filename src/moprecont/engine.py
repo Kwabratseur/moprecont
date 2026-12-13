@@ -1010,7 +1010,9 @@ class EngineCore:
         need = sup_mod.to_setpoint(water, self._plant, t_o)
         if curve is None:              # no weather-curve sensor: the plan's default is the upper limit
             curve = np.full(n, float(plan_mod.DEFAULT_SUPPLY))
-        out = sup_mod.baseline(curve, need, float(cfg.get("supply_lowest_c") or sup_mod.LOWEST_C))
+        out = sup_mod.baseline(curve, need, float(cfg.get("supply_lowest_c") or sup_mod.LOWEST_C),
+                               above_k=float(cfg.get("supply_above_curve_k") or 0.0))
+        out = np.minimum(out, float((cfg.get("supply_limits") or plan_mod.SUPPLY_LIMITS)[1]))
         zid = [z.get("id") for z in self.house.get("zones", [])]
         lead = None
         best = -1e9
