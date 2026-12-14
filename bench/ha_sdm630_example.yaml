@@ -1,8 +1,8 @@
 # Home Assistant config — Eastron SDM630 (3-fase gridmeter) achter de Waveshare
-# RS485 TO ETH (B) op 192.168.1.200, RS485 slave-adres 1.
+# RS485 TO ETH (B) op 192.168.1.201, RS485 slave-adres 1.
 #
 # BELANGRIJK: zet de Waveshare eerst in Modbus-TCP mode:
-#   http://192.168.1.200 -> login (admin) -> Work mode = "Modbus TCP", poort 502.
+#   http://192.168.1.201 -> login (admin) -> Work mode = "Modbus TCP", poort 502.
 #   (Nu staat hij op raw-RTU passthrough; HA's modbus tcp spricht MBAP.)
 #
 # Registeradressen = input registers (function 04), float32 ABCD, geverifieerd
@@ -11,7 +11,7 @@
 modbus:
   - name: sdm630
     type: tcp
-    host: 192.168.1.200
+    host: 192.168.1.201
     port: 502
     message_wait_milliseconds: 60
     sensors:
