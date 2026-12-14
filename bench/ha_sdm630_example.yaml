@@ -1,16 +1,17 @@
 # Home Assistant config — Eastron SDM630 (3-fase gridmeter) achter de Waveshare
-# RS485 TO ETH (B) op 192.168.1.201, RS485 slave-adres 1.
+# RS485 TO ETH (B) op 192.168.1.201, RS485 slave-adres 1, 9600 8N1.
 #
-# BELANGRIJK: zet de Waveshare eerst in Modbus-TCP mode:
-#   http://192.168.1.201 -> login (admin) -> Work mode = "Modbus TCP", poort 502.
-#   (Nu staat hij op raw-RTU passthrough; HA's modbus tcp spricht MBAP.)
+# De Waveshare staat op RAW RTU passthrough (ptc=0, "TCP server" op poort 502,
+# zonder MBAP-header). Daarom in HA: type: rtuovertcp — NIET "tcp" (die spricht
+# MBAP en krijgt geen antwoord). Er hoeft dus NIETS aan de adapter-instelling
+# veranderd te worden.
 #
-# Registeradressen = input registers (function 04), float32 ABCD, geverifieerd
-# live tegen de meter (V/A/W/VA/PF per fase, freq, totalen, kWh import/export).
+# Registeradressen = input registers (function 04), float32, live geverifieerd
+# tegen de meter op 192.168.1.201:502 (V/A/W per fase, totalen, PF, freq, kWh).
 
 modbus:
   - name: sdm630
-    type: tcp
+    type: rtuovertcp      # de gateway stuurt raw RTU frames door (geen Modbus-TCP/MBAP header)
     host: 192.168.1.201
     port: 502
     message_wait_milliseconds: 60
@@ -121,7 +122,7 @@ modbus:
       - name: "SDM630 Power factor totaal"
         unique_id: sdm630_pf_total
         slave: 1
-        address: 30          # 0x001E, teken = stroomrichting
+        address: 62          # 0x003E totaal (0x001E = alleen L1); teken = stroomrichting
         input_type: input
         data_type: float32
         precision: 3
@@ -140,7 +141,7 @@ modbus:
       - name: "SDM630 kWh import totaal"
         unique_id: sdm630_kwh_import
         slave: 1
-        address: 48          # 0x0030
+        address: 72          # 0x0048
         input_type: input
         data_type: float32
         precision: 2
@@ -150,7 +151,7 @@ modbus:
       - name: "SDM630 kWh export totaal"
         unique_id: sdm630_kwh_export
         slave: 1
-        address: 56          # 0x0038
+        address: 74          # 0x004A
         input_type: input
         data_type: float32
         precision: 2
@@ -159,9 +160,8 @@ modbus:
         state_class: total_increasing
 
 # --- Sign omdraaien (veilig, in HA ipv op de meter) ---
-# De SDM630 geeft export als negatief. Wil je HA-conventie "afnemen = +, terugleveren = -"
-# (dat is wat hij al is), dan hoef je niets te doen. Staat het in jouw HA verkeerdom,
-# gebruik dan deze template (vermenigvuldig met -1):
+# De SDM630 geeft export als negatief vermogen: + = afnemen/import, - = terugleveren/export.
+# Staat het in jouw HA verkeerdom, gebruik dan deze template (vermenigvuldig met -1):
 template:
   - sensor:
       - name: "Grid vermogen (sign geflipd)"
@@ -171,6 +171,5 @@ template:
         state_class: measurement
         state: "{{ -1 * states('sensor.sdm630_vermogen_totaal') | float(0) }}"
 
-# Alternatief op de meter zelf (hardware): front-menu SET -> sys cont -> current
-# direction per fase Frd/Rev (als een CT verkeerd om zit). Niet per register
-# Russisch roulette spelen — via het menu is het geraten.
+# Alternatief op de meter zelf (hardware): front-menu SET -> CT direction per fase
+# Frd/Rev (als een CT verkeerd om zit). Via het menu, niet per register.

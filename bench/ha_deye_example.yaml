@@ -1,8 +1,9 @@
 # Home Assistant config — Deye/Sunsynk inverter BEDRAAD via RS485 op waveshare #2
 # (Waveshare RS485 TO ETH (B) op 192.168.1.202, TCP-server poort 502).
 #
-# STAP 0 — waveshare .202 goed zetten (web UI http://192.168.1.202, login admin):
-#   - ptc = 1  ("Modbus TCP -> RTU")  zodat HA's modbus tcp (MBAP) het serial converts
+# STAP 0 — waveshare .202: de adapter kan op raw-RTU passthrough blijven
+# (ptc=0, TCP server, poort 502) — in HA gebruik je dan type: rtuovertcp
+# (geen MBAP). Alleen de serial settings moeten kloppen:
 #   - bdr = 4 (9600), dtb = 8, prt = none, stb = 1   (Deye default 9600 8N1)
 #   - wkm = 0 (TCP server), lcp = 502
 #   - LET OP: de RS485-bus van .202 hangt nu nog mee aan de SDM630-bus (via .201)!
@@ -18,7 +19,7 @@
 
 modbus:
   - name: deye_inverter
-    type: tcp
+    type: rtuovertcp   # raw RTU passthrough op de waveshare (ptc=0), geen MBAP
     host: 192.168.1.202
     port: 502
     message_wait_milliseconds: 100
