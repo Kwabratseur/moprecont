@@ -116,6 +116,35 @@ device's N slots, so it keeps following the plan if the host goes down) and a **
 (Powerwall, Enphase: `reserve_target`). The battery command carries the schedule they read
 (`cmd["schedule"]`: per step start, length, power, charge at the end, floor and grid power).
 
+### `moprecont.drivers` API (1.10)
+
+All three drivers read the same schedule, so one plan serves every battery type:
+
+```python
+from moprecont import drivers
+
+st = drivers.steps(cmd["schedule"], now=None, hours=24.0)
+# [{"t": epoch, "dt": s, "p": W (+ = charge), "soc": %, "floor": %, "grid": W}, ...]
+
+plan = drivers.slot_plan(cmd["schedule"], n_slots=6, soc_now=91.0,
+                         now=None, max_charge_w=5000.0, max_discharge_w=5000.0,
+                         step_min=5, keep=prev["current"])
+# {"slots": [{"start": "HH:MM", "grid": bool, "soc": %, "power": W, "charge_w": W, "action": ...}],
+#  "now": index of the slot running now, "current": its start epoch, "start_min": ...}
+# keep= the previous call's "current": while the running action continues, its slot keeps that
+# start, so an unchanged plan writes nothing new.
+
+vals = drivers.slot_values(segment, soc_now, max_charge_w, max_discharge_w)  # one slot's values
+res  = drivers.reserve_target(cmd["schedule"], soc_now, now=None)
+# {"reserve": %, "grid": bool, "action": "charge"|"charge_grid"|"hold"|"discharge"} for the step now
+```
+
+`slot_plan` merges consecutive same-action steps into segments, fits them into `n_slots` (merging the
+shortest when there are too many, splitting the longest when there are too few), sorts by start time
+of day and fills every slot with `slot_values`: charge → target SoC + grid flag + discharge limit,
+discharge → floor + power limit, hold → current charge. The result covers the next 24 h from the
+current segment's start, so the device can repeat the day on its own.
+
 Since 1.9.3 the battery command also carries `soc_next_pct` (where the plan wants the charge at
 the end of the current step), `floor_pct` and `grid_w`, for inverters driven by a target charge
 per time slot (Deye time-of-use) instead of a power setpoint.
@@ -260,6 +289,64 @@ python -m bench.cards battery --out /tmp/battery_benchmark.png /tmp/battery_benc
 The battery gate (`.github/workflows/battery-gate.yml`) runs on every pull request that touches the
 planner: moprecont must keep ≥ 85 % of the maximum saving on every house and never do worse than
 self-consumption. The card is regenerated after every release, like the BOPTEST card.
+
+## Offline replay & live bench (run it yourself)
+
+`bench/` can replay a **fully synthetic, seeded house** through the real engine, cycle by cycle, with
+production invariants asserted and a KPI report written — no network, no FMU, no real household data
+(all series are generated from the seed; the synthetic year includes a heat pump, an EV with
+weekday-evening sessions and a home battery, plus stretches of missing sensor data to exercise the
+fallback paths). The engine runs on a simulated clock starting 1 January, so a replay is
+deterministic. It is an invariant/robustness harness, not a performance benchmark
+(`bench/run_boptest.py` is that — see above).
+
+Run from the repo root with the package importable:
+
+```bash
+pip install -e ".[bench]"        # or: PYTHONPATH=src
+
+# quick check: 14 days at 15-minute steps (~1 min)
+PYTHONPATH=src python -m bench.replay --days 14 --step-s 900 --out /tmp/replay_14d.json
+
+# a full year at hourly steps (8760 cycles, overnight on a laptop)
+PYTHONPATH=src python -m bench.replay --days 365 --step-s 3600 --out /tmp/replay_year.json
+
+# parallel + live feed: the year is split into slices, each replayed by its own worker process
+# (engine learning state resets at slice boundaries); fragments are merged into --live
+PYTHONPATH=src python -m bench.replay --days 365 --step-s 3600 --workers 24 \
+    --live bench/live.jsonl --out /tmp/replay_year.json
+```
+
+Options: `--days`, `--step-s`, `--out` (summed report: per-cycle invariants + window KPIs — cost plan
+vs baseline, comfort Kh, fuse headroom, backup incidents), `--workers N`, `--live FILE.jsonl`
+(per-cycle fragments for the dashboard), `--outlook` (also run the hourly 7-day outlook), `--seed`.
+Room temperatures are fed back as fixed readings (no thermal simulation).
+
+### Live replay dashboard
+
+While a parallel replay runs (or start it from the dashboard), serve the live view:
+
+```bash
+PYTHONPATH=src python3 bench/serve.py --port 8765 --workers 24
+# open http://127.0.0.1:8765/bench/replay_live.html
+```
+
+`bench/serve.py` serves the static files plus a small control API the dashboard uses:
+`GET /api/status` (running/paused, k of n cycles, report), `GET /api/pause` + `/api/resume`
+(SIGSTOP/SIGCONT the replay — the simulated clock freezes), `GET /api/restart?workers=N`,
+`GET /api/goals` / `POST /api/goals` (read/write `bench/goals.json`, picked up next cycle — change the
+house goals live without restarting the replay). Process-control events are appended to
+`bench/control.log`.
+
+### Regenerating the benchmark cards
+
+```bash
+PYTHONPATH=src python -m bench.cards boptest  --out docs/boptest_benchmark.png  results/*.json
+PYTHONPATH=src python -m bench.cards battery --out docs/battery_benchmark.png   /tmp/battery_bench.json
+```
+
+Matplotlib only (no browser), so CI regenerates them on every release
+(`.github/workflows/benchmark-cards.yml`).
 
 ## Citing
 
