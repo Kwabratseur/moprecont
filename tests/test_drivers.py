@@ -9,10 +9,13 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 from moprecont import drivers as dr  # noqa: E402
 
-T0 = time.mktime((2026, 12, 15, 14, 0, 0, 0, 0, -1))    # 14:00 local
+def _t0():
+    # 14:00 local, computed when the test runs (another test module may change TZ at import)
+    return time.mktime((2026, 12, 15, 14, 0, 0, 0, 0, -1))
 
 
-def _sched(rows, t0=T0, dt=3600):
+def _sched(rows, t0=None, dt=3600):
+    t0 = _t0() if t0 is None else t0
     """rows: (p, soc_end, grid) per hour."""
     return {"t": [t0 + k * dt for k in range(len(rows))], "dt": [dt] * len(rows),
             "p": [r[0] for r in rows], "soc": [r[1] for r in rows], "floor": [20.0] * len(rows),
@@ -25,7 +28,7 @@ DAY = [(0, 60, 500)] * 3 + [(-2000, 50, 0), (-2000, 40, 0), (-2000, 30, 0)] + [(
 
 
 def test_segments_and_slots():
-    sp = dr.slot_plan(_sched(DAY), 6, 60.0, now=T0 + 60, max_charge_w=3000, max_discharge_w=8000)
+    sp = dr.slot_plan(_sched(DAY), 6, 60.0, now=_t0() + 60, max_charge_w=3000, max_discharge_w=8000)
     s = sp["slots"]
     assert len(s) == 6
     starts = [x["start"] for x in s]
@@ -41,29 +44,29 @@ def test_more_segments_than_slots_merge_shortest():
     rows = []
     for k in range(24):     # alternating 1 h charge / hold / discharge -> 24 segments
         rows.append([(2000, 50 + k, 2500), (0, 50 + k, 0), (-1000, 50 + k, 0)][k % 3])
-    sp = dr.slot_plan(_sched(rows), 6, 50.0, now=T0 + 60)
+    sp = dr.slot_plan(_sched(rows), 6, 50.0, now=_t0() + 60)
     assert len(sp["slots"]) == 6 and len({x["start"] for x in sp["slots"]}) == 6
     assert sp["slots"][sp["now"]]["start"] == "14:00"        # the running segment is never merged away
 
 
 def test_keep_start_writes_nothing_new():
-    a = dr.slot_plan(_sched(DAY), 6, 60.0, now=T0 + 60)
+    a = dr.slot_plan(_sched(DAY), 6, 60.0, now=_t0() + 60)
     # a quarter later the plan is the same but starts at the next quarter: same slots
-    later = _sched(DAY[:], t0=T0)
-    b = dr.slot_plan(later, 6, 60.0, now=T0 + 960, keep=a["current"])
+    later = _sched(DAY[:], t0=_t0())
+    b = dr.slot_plan(later, 6, 60.0, now=_t0() + 960, keep=a["current"])
     assert a["slots"] == b["slots"]
 
 
 def test_reserve():
     sch = _sched(DAY)
-    assert dr.reserve_target(sch, 60.0, now=T0 + 60) == {"reserve": 60, "grid": False, "action": "hold"}
-    assert dr.reserve_target(sch, 55.0, now=T0 + 3 * 3600 + 60) == {"reserve": 20, "grid": False, "action": "discharge"}
-    assert dr.reserve_target(sch, 30.0, now=T0 + 12 * 3600 + 60) == {"reserve": 60, "grid": True, "action": "charge_grid"}
+    assert dr.reserve_target(sch, 60.0, now=_t0() + 60) == {"reserve": 60, "grid": False, "action": "hold"}
+    assert dr.reserve_target(sch, 55.0, now=_t0() + 3 * 3600 + 60) == {"reserve": 20, "grid": False, "action": "discharge"}
+    assert dr.reserve_target(sch, 30.0, now=_t0() + 12 * 3600 + 60) == {"reserve": 60, "grid": True, "action": "charge_grid"}
 
 
 def test_solar_charge_is_not_grid():
     rows = [(1500, 70, -800)] * 4 + [(0, 70, 0)] * 20
-    sp = dr.slot_plan(_sched(rows), 6, 64.0, now=T0 + 60)
+    sp = dr.slot_plan(_sched(rows), 6, 64.0, now=_t0() + 60)
     cur = sp["slots"][sp["now"]]
     assert cur["action"] == "charge" and not cur["grid"] and cur["soc"] == 70
 
