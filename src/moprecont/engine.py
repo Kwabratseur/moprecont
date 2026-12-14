@@ -1508,9 +1508,33 @@ class EngineCore:
                 "fuse": self._fuse_info(cfg, s),
                 "learned": bat_mod.learned(self._track.get("battery_learn") or {}),
                 "cmd": None if backup.get("active") else
-                       {"power_w": round(float(self._fuse_clamp(cfg, s, p_now))),
-                        "min_soc_pct": round(100.0 * s["safety_kwh"] / s["cap"], 1),
-                        "grid_charge": s["mode"] != "own_use"}}
+                       dict({"power_w": round(float(self._fuse_clamp(cfg, s, p_now))),
+                             "min_soc_pct": round(100.0 * s["safety_kwh"] / s["cap"], 1),
+                             "grid_charge": s["mode"] != "own_use"}, **self._step_targets(s, bp, short, h))}
+
+    @staticmethod
+    def _step_targets(s, bp, short, h):
+        """Where the plan wants the battery at the end of the current step, the floor now and the
+        planned grid power (1.9.3): an inverter driven by a target charge per time slot (Deye
+        time-of-use) is set to these instead of a power setpoint."""
+        try:
+            if short:
+                socs, fl, gw = short.get("soc_kwh") or [], short.get("floor_kwh") or [], short.get("grid_w") or []
+                k = 0
+            else:
+                socs, fl, gw = bp.get("soc_kwh") or [], bp.get("floor_kwh") or [], bp.get("grid_w") or []
+                k = h
+            cap = float(s["cap"])
+            out = {}
+            if k + 1 < len(socs):
+                out["soc_next_pct"] = round(100.0 * float(socs[k + 1]) / cap, 1)
+            if k < len(fl):
+                out["floor_pct"] = round(100.0 * float(fl[k]) / cap, 1)
+            if k < len(gw):
+                out["grid_w"] = round(float(gw[k]))
+            return out
+        except Exception:       # noqa: BLE001
+            return {}
 
     def _savings_blocks(self, cfg, summary, inp, sps, plan_h):
         """Comfort-versus-cost estimate and the savings ledger (moprecont 1.9)."""
