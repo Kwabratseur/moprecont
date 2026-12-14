@@ -1510,7 +1510,48 @@ class EngineCore:
                 "cmd": None if backup.get("active") else
                        dict({"power_w": round(float(self._fuse_clamp(cfg, s, p_now))),
                              "min_soc_pct": round(100.0 * s["safety_kwh"] / s["cap"], 1),
-                             "grid_charge": s["mode"] != "own_use"}, **self._step_targets(s, bp, short, h))}
+                             "grid_charge": s["mode"] != "own_use",
+                             "schedule": self._battery_schedule(s, bp, short, h, t0)},
+                            **self._step_targets(s, bp, short, h))}
+
+    @staticmethod
+    def _battery_schedule(s, bp, short, h, t0, hours=26):
+        """The next ``hours`` of the battery plan as one schedule (1.10): the quarter re-plan where it
+        runs, the hourly 7-day plan after it. Lists per step: start ``t`` (epoch), length ``dt`` (s),
+        power ``p`` (W, + = charge), charge at its end ``soc`` (%), ``floor`` (%) and planned ``grid``
+        power (W). moprecont.drivers turns it into slots (Deye-style) or a reserve (Powerwall-style)."""
+        try:
+            cap = float(s["cap"])
+            out = {"t": [], "dt": [], "p": [], "soc": [], "floor": [], "grid": []}
+
+            def add(t, dt, p, soc, fl, gw):
+                out["t"].append(int(t))
+                out["dt"].append(int(dt))
+                out["p"].append(round(float(p)))
+                out["soc"].append(round(100.0 * float(soc) / cap, 1))
+                out["floor"].append(round(100.0 * float(fl) / cap, 1))
+                out["grid"].append(None if gw is None else round(float(gw)))
+            t_end = None
+            if short and short.get("plan_w"):
+                sk, fk, gk = short.get("soc_kwh") or [], short.get("floor_kwh") or [], short.get("grid_w") or []
+                for k, p in enumerate(short["plan_w"]):
+                    if k + 1 >= len(sk):
+                        break
+                    add(short["t"][k], 900, p, sk[k + 1], fk[k] if k < len(fk) else 0.0, gk[k] if k < len(gk) else None)
+                t_end = out["t"][-1] + 900 if out["t"] else None
+            pw, sk = bp.get("plan_w") or [], bp.get("soc_kwh") or []
+            fk, gk = bp.get("floor_kwh") or [], bp.get("grid_w") or []
+            start_t = out["t"][0] if out["t"] else float(t0) + h * 3600.0
+            for k in range(h, len(pw)):
+                t = float(t0) + k * 3600.0
+                if t_end is not None and t < t_end:
+                    continue
+                if t >= start_t + hours * 3600.0 or k + 1 >= len(sk):
+                    break
+                add(t, 3600, pw[k], sk[k + 1], fk[k] if k < len(fk) else 0.0, gk[k] if k < len(gk) else None)
+            return out if out["t"] else None
+        except Exception:       # noqa: BLE001
+            return None
 
     @staticmethod
     def _step_targets(s, bp, short, h):
