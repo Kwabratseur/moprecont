@@ -109,6 +109,10 @@ keeps the car off the battery; `grid_power` decides solar vs grid charging; a st
 `backup_shed` lists switches to turn off during a power cut; the block carries today's savings and
 the next changes.
 
+Since 1.9.3 the battery command also carries `soc_next_pct` (where the plan wants the charge at
+the end of the current step), `floor_pct` and `grid_w`, for inverters driven by a target charge
+per time slot (Deye time-of-use) instead of a power setpoint.
+
 Since 1.9.1 the plan keeps clear of the safety net: per zone the comfort band never reaches
 `fallback_cold` minus the zone's 1 h prediction error (at least 0.25 K), the own-weights comfort
 slider also sets how much being under the preferred temperature costs (following the profiles by

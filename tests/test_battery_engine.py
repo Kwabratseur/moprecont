@@ -95,7 +95,8 @@ def test_block_gives_the_current_hour_command_and_reason():
     blk = h._battery_block(CFG)
     assert blk["now"]["hour"] == 2 and blk["now"]["power_w"] == 2000
     assert blk["now"]["reason"].startswith("charge:")
-    assert blk["cmd"] == {"power_w": 2000, "min_soc_pct": 10.0, "grid_charge": True}
+    assert blk["cmd"] == {"power_w": 2000, "min_soc_pct": 10.0, "grid_charge": True,
+                          "soc_next_pct": 50.0, "floor_pct": 10.0}             # 1.9.3: slot targets
     assert blk["control"] is True and blk["soc_kwh"] == 5.0
     assert blk["plan"]["week_saving_eur"] == 3.2 and blk["plan_t0"] == t0
     # own use never asks for grid charging
@@ -413,3 +414,13 @@ def test_health_flags_an_energy_counter_as_grid_power():
     out = []
     health.electric_checks(out, {"grid_power": ["sensor.w"]}, gs, None, None)
     assert not [x for x in out if x["id"] == "grid_power"]
+
+
+def test_step_targets_for_time_of_use_inverters():
+    from moprecont.engine import EngineCore
+    s = {"cap": 20.0}
+    short = {"soc_kwh": [10.0, 10.5, 11.0], "floor_kwh": [4.0, 4.0], "grid_w": [2100, 0]}
+    assert EngineCore._step_targets(s, {}, short, 5) == {"soc_next_pct": 52.5, "floor_pct": 20.0, "grid_w": 2100}
+    bp = {"soc_kwh": [1.0, 2.0, 3.0], "floor_kwh": [2.0, 2.0, 2.0]}
+    assert EngineCore._step_targets(s, bp, None, 1) == {"soc_next_pct": 15.0, "floor_pct": 10.0}
+    assert EngineCore._step_targets(s, {}, None, 0) == {}
