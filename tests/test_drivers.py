@@ -71,6 +71,15 @@ def test_solar_charge_is_not_grid():
     assert cur["action"] == "charge" and not cur["grid"] and cur["soc"] == 70
 
 
+def test_discharge_target_uses_the_floor_where_it_ends():
+    sch = _sched([(-1000, 80 - 2 * k, 0) for k in range(12)] + [(0, 56, 0)] * 12)
+    sch["floor"] = [85.0] * 3 + [50.0] * 21          # evening reserve first, lower later
+    sch["soc"][0:3] = [90, 88, 86]
+    sp = dr.slot_plan(sch, 6, 92.0, now=_t0() + 60)
+    cur = sp["slots"][sp["now"]]
+    assert cur["action"] == "discharge" and cur["soc"] == 58, cur          # ends at 58 %, not the 85 % evening floor
+
+
 def test_empty():
     assert dr.slot_plan(None, 6, 50.0) is None and dr.reserve_target({}, 50.0) is None
 

@@ -58,7 +58,7 @@ def _segments(st, soc_now):
             g = segs[-1]
             g["end"] = s["t"] + s["dt"]
             g["soc"] = s["soc"]
-            g["floor"] = max(g["floor"], s["floor"])
+            g["floor"] = s["floor"]          # the floor where the segment ends (the plan stays above it)
             g["power"] = max(g["power"], abs(s["p"]))
         else:
             segs.append({"start": s["t"], "end": s["t"] + s["dt"], "action": a, "soc": s["soc"],
@@ -77,7 +77,7 @@ def _merge(segs, i, j):
     act = a["action"] if rank[a["action"]] >= rank[b["action"]] else b["action"]
     m = {"start": a["start"], "end": b["end"], "action": act,
          "soc": b["soc"] if act != "discharge" else min(a["soc"], b["soc"]),
-         "floor": max(a["floor"], b["floor"]), "power": max(a["power"], b["power"]),
+         "floor": b["floor"], "power": max(a["power"], b["power"]),
          "soc_start": a["soc_start"]}
     lo = min(i, j)
     segs[lo:lo + 2] = [m]
