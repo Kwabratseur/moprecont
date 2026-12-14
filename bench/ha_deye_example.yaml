@@ -3,13 +3,19 @@
 #
 # STAP 0 — waveshare .202: de adapter kan op raw-RTU passthrough blijven
 # (ptc=0, TCP server, poort 502) — in HA gebruik je dan type: rtuovertcp
-# (geen MBAP). Alleen de serial settings moeten kloppen:
+# (geen MBAP). Serial settings:
 #   - bdr = 4 (9600), dtb = 8, prt = none, stb = 1   (Deye default 9600 8N1)
 #   - wkm = 0 (TCP server), lcp = 502
-#   - LET OP: de RS485-bus van .202 hangt nu nog mee aan de SDM630-bus (via .201)!
-#     Sluit de Deye RS485 A/B aan op .202 (120 ohm terminator aan beide einden),
-#     en zet een AFWIJKEND slave-adres op de Deye (SDM zit al op 1; Deye default = 1
-#     -> zet Deye op 2 via zijn display, of Stel de SDM op 2).
+#
+# KRITIEK — juiste Deye-poort: de waveshare moet op de poort van de Deye zitten
+# waar de Deye ANTWOORDT als slave (Modbus/RS485 of BMS-485, per model), Deye op
+# default slave-adres 1. NIET op de meterpoort: dat is de Deye's eigen UITGAANDE
+# master-poort (daar zit de SDM630 aan) — daar antwoordt niets. Zie je via .202
+# alleen polls "01 04 000C 0006" / "01 04 0048 0004" voorbijkomen? Dan hangt de
+# kabel nog op de SDM-bus — omleggen. Als de Solarman WiFi-stick op dezelfde
+# poort parallel hangt: twee masters — stick verplaatsen.
+# De Deye antwoordt ALLEEN op holding registers (function 03), niet op input (04).
+# Test eerst met deye_modbus_test.yaml (SoC ~78 % verwacht).
 #
 # STAP 1 — verifieer de registeradressen van JOUW model/firmware:
 #   python3 bench/deye_probe.py --host 192.168.1.202 --port 502 --unit 1

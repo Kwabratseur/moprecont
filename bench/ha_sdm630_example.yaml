@@ -1,175 +1,76 @@
-# Home Assistant config — Eastron SDM630 (3-fase gridmeter) achter de Waveshare
-# RS485 TO ETH (B) op 192.168.1.201, RS485 slave-adres 1, 9600 8N1.
+# ============================================================
+#  SDM630 — ALLEEN ALS REFERENTIE / REGISTERMAP. NIET IN GEBRUIK NEMEN!
+# ============================================================
+# De SDM630 hangt aan de METER-poort van de Deye, en de DEYE is master op die
+# RS485-paar (live geverifieerd: via de waveshares .201/.202 komen alleen de
+# Deye's eigen polls voorbij — unit 1, func 04, register 0x000C (6 regs, fase-
+# vermogens) en 0x0048 (4 regs, kWh-tellers). Home Assistant die dezelfde paar
+# via .201/.202 poll is een TWEEDE master: je krijgt gaps in de Deye-metingen en
+# de exportbegrenzing van de Deye kan verkeerd gaan.
 #
-# De Waveshare staat op RAW RTU passthrough (ptc=0, "TCP server" op poort 502,
-# zonder MBAP-header). Daarom in HA: type: rtuovertcp — NIET "tcp" (die spricht
-# MBAP en krijgt geen antwoord). Er hoeft dus NIETS aan de adapter-instelling
-# veranderd te worden.
+# DAAROM: geen sdm630 modbus-hub in HA. Gebruik de Deye-passthrough sensors
+# (sensor.deye_inverter_grid_l1_power / grid_l2_power / grid_l3_power /
+# grid_power, nu ~2.2 kW) voor grid power én de per-fase zekeringcheck in
+# HeatMind/mpc_heating (config flow veld "grid_power").
 #
-# Registeradressen = input registers (function 04), float32, live geverifieerd
-# tegen de meter op 192.168.1.201:502 (V/A/W per fase, totalen, PF, freq, kWh).
+# Hieronder: de werkende registermap (rtuovertcp, live geverifieerd op
+# 192.168.1.201:502, slave 1, float32 input registers) — alleen voor als je de
+# SDM630 ooit op een EIGEN bus zet zonder Deye als master.
+#
+# modbus:
+#   - name: sdm630
+#     type: rtuovertcp      # waveshare op raw RTU passthrough (ptc=0), geen MBAP
+#     host: 192.168.1.201
+#     port: 502
+#     message_wait_milliseconds: 60
+#     sensors:
+#       - name: "SDM630 Spanning L1"        # address 0   (0x0000), float32, V
+#       - name: "SDM630 Spanning L2"        # address 2   (0x0002)
+#       - name: "SDM630 Spanning L3"        # address 4   (0x0004)
+#       - name: "SDM630 Stroom L1"          # address 6   (0x0006), A
+#       - name: "SDM630 Stroom L2"          # address 8   (0x0008)
+#       - name: "SDM630 Stroom L3"          # address 10  (0x000A)
+#       - name: "SDM630 Vermogen L1"        # address 12  (0x000C), W signed
+#       - name: "SDM630 Vermogen L2"        # address 14  (0x000E)
+#       - name: "SDM630 Vermogen L3"        # address 16  (0x0010)
+#       - name: "SDM630 Vermogen totaal"    # address 52  (0x0034), W signed: + import / - export
+#       - name: "SDM630 Power factor totaal" # address 62  (0x003E); 0x001E = alleen L1
+#       - name: "SDM630 Frequentie"         # address 70  (0x0046), Hz
+#       - name: "SDM630 kWh import totaal"  # address 72  (0x0048)
+#       - name: "SDM630 kWh export totaal"  # address 74  (0x004A)
+#     (allemaal: slave: 1, input_type: input, data_type: float32)
+#
+# ============================================================
+#  VERVANGING: grid power uit de Deye-sensors (aanbevolen)
+# ============================================================
+# In de mpc_heating config flow stel je in:
+#   grid_power = sensor.deye_inverter_grid_power
+# (per-fase zekeringcheck: sensor.deye_inverter_grid_l1_power, _l2_, _l3_)
+# De Deye geeft grid power met eigen sign-conventie; zo flip je 'm indien nodig:
 
-modbus:
-  - name: sdm630
-    type: rtuovertcp      # de gateway stuurt raw RTU frames door (geen Modbus-TCP/MBAP header)
-    host: 192.168.1.201
-    port: 502
-    message_wait_milliseconds: 60
-    sensors:
-      # --- per fase ---
-      - name: "SDM630 Spanning L1"
-        unique_id: sdm630_v_l1
-        slave: 1
-        address: 0
-        input_type: input
-        data_type: float32
-        precision: 1
-        unit_of_measurement: "V"
-        device_class: voltage
-        state_class: measurement
-      - name: "SDM630 Spanning L2"
-        unique_id: sdm630_v_l2
-        slave: 1
-        address: 2
-        input_type: input
-        data_type: float32
-        precision: 1
-        unit_of_measurement: "V"
-        device_class: voltage
-        state_class: measurement
-      - name: "SDM630 Spanning L3"
-        unique_id: sdm630_v_l3
-        slave: 1
-        address: 4
-        input_type: input
-        data_type: float32
-        precision: 1
-        unit_of_measurement: "V"
-        device_class: voltage
-        state_class: measurement
-      - name: "SDM630 Stroom L1"
-        unique_id: sdm630_a_l1
-        slave: 1
-        address: 6
-        input_type: input
-        data_type: float32
-        precision: 2
-        unit_of_measurement: "A"
-        device_class: current
-        state_class: measurement
-      - name: "SDM630 Stroom L2"
-        unique_id: sdm630_a_l2
-        slave: 1
-        address: 8
-        input_type: input
-        data_type: float32
-        precision: 2
-        unit_of_measurement: "A"
-        device_class: current
-        state_class: measurement
-      - name: "SDM630 Stroom L3"
-        unique_id: sdm630_a_l3
-        slave: 1
-        address: 10
-        input_type: input
-        data_type: float32
-        precision: 2
-        unit_of_measurement: "A"
-        device_class: current
-        state_class: measurement
-      # vermogen per fase (signed: + = import/afnemen, - = export/terugleveren)
-      - name: "SDM630 Vermogen L1"
-        unique_id: sdm630_w_l1
-        slave: 1
-        address: 12
-        input_type: input
-        data_type: float32
-        precision: 0
-        unit_of_measurement: "W"
-        device_class: power
-        state_class: measurement
-      - name: "SDM630 Vermogen L2"
-        unique_id: sdm630_w_l2
-        slave: 1
-        address: 14
-        input_type: input
-        data_type: float32
-        precision: 0
-        unit_of_measurement: "W"
-        device_class: power
-        state_class: measurement
-      - name: "SDM630 Vermogen L3"
-        unique_id: sdm630_w_l3
-        slave: 1
-        address: 16
-        input_type: input
-        data_type: float32
-        precision: 0
-        unit_of_measurement: "W"
-        device_class: power
-        state_class: measurement
-      # --- totalen ---
-      - name: "SDM630 Vermogen totaal"
-        unique_id: sdm630_w_total
-        slave: 1
-        address: 52          # 0x0034, signed: + import / - export
-        input_type: input
-        data_type: float32
-        precision: 0
-        unit_of_measurement: "W"
-        device_class: power
-        state_class: measurement
-      - name: "SDM630 Power factor totaal"
-        unique_id: sdm630_pf_total
-        slave: 1
-        address: 62          # 0x003E totaal (0x001E = alleen L1); teken = stroomrichting
-        input_type: input
-        data_type: float32
-        precision: 3
-        device_class: power_factor
-        state_class: measurement
-      - name: "SDM630 Frequentie"
-        unique_id: sdm630_freq
-        slave: 1
-        address: 70          # 0x0046
-        input_type: input
-        data_type: float32
-        precision: 2
-        unit_of_measurement: "Hz"
-        device_class: frequency
-        state_class: measurement
-      - name: "SDM630 kWh import totaal"
-        unique_id: sdm630_kwh_import
-        slave: 1
-        address: 72          # 0x0048
-        input_type: input
-        data_type: float32
-        precision: 2
-        unit_of_measurement: "kWh"
-        device_class: energy
-        state_class: total_increasing
-      - name: "SDM630 kWh export totaal"
-        unique_id: sdm630_kwh_export
-        slave: 1
-        address: 74          # 0x004A
-        input_type: input
-        data_type: float32
-        precision: 2
-        unit_of_measurement: "kWh"
-        device_class: energy
-        state_class: total_increasing
-
-# --- Sign omdraaien (veilig, in HA ipv op de meter) ---
-# De SDM630 geeft export als negatief vermogen: + = afnemen/import, - = terugleveren/export.
-# Staat het in jouw HA verkeerdom, gebruik dan deze template (vermenigvuldig met -1):
 template:
   - sensor:
-      - name: "Grid vermogen (sign geflipd)"
-        unique_id: grid_power_flipped
+      - name: "Grid vermogen (uit Deye, sign geflipd)"
+        unique_id: grid_power_from_deye
         unit_of_measurement: "W"
         device_class: power
         state_class: measurement
-        state: "{{ -1 * states('sensor.sdm630_vermogen_totaal') | float(0) }}"
-
-# Alternatief op de meter zelf (hardware): front-menu SET -> CT direction per fase
-# Frd/Rev (als een CT verkeerd om zit). Via het menu, niet per register.
+        state: "{{ -1 * states('sensor.deye_inverter_grid_power') | float(0) }}"
+      - name: "Grid L1 (uit Deye, sign geflipd)"
+        unique_id: grid_l1_from_deye
+        unit_of_measurement: "W"
+        device_class: power
+        state_class: measurement
+        state: "{{ -1 * states('sensor.deye_inverter_grid_l1_power') | float(0) }}"
+      - name: "Grid L2 (uit Deye, sign geflipd)"
+        unique_id: grid_l2_from_deye
+        unit_of_measurement: "W"
+        device_class: power
+        state_class: measurement
+        state: "{{ -1 * states('sensor.deye_inverter_grid_l2_power') | float(0) }}"
+      - name: "Grid L3 (uit Deye, sign geflipd)"
+        unique_id: grid_l3_from_deye
+        unit_of_measurement: "W"
+        device_class: power
+        state_class: measurement
+        state: "{{ -1 * states('sensor.deye_inverter_grid_l3_power') | float(0) }}"
