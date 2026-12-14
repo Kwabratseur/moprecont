@@ -305,7 +305,7 @@ Run from the repo root with the package importable:
 ```bash
 pip install -e ".[bench]"        # or: PYTHONPATH=src
 
-# quick check: 14 days at 15-minute steps (~1 min)
+# quick check: 14 days at 15-minute steps (a few minutes)
 PYTHONPATH=src python -m bench.replay --days 14 --step-s 900 --out /tmp/replay_14d.json
 
 # a full year at hourly steps (8760 cycles, overnight on a laptop)
