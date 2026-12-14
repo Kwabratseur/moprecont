@@ -95,8 +95,11 @@ def test_block_gives_the_current_hour_command_and_reason():
     blk = h._battery_block(CFG)
     assert blk["now"]["hour"] == 2 and blk["now"]["power_w"] == 2000
     assert blk["now"]["reason"].startswith("charge:")
+    sched = blk["cmd"].pop("schedule")
     assert blk["cmd"] == {"power_w": 2000, "min_soc_pct": 10.0, "grid_charge": True,
                           "soc_next_pct": 50.0, "floor_pct": 10.0}             # 1.9.3: slot targets
+    # 1.10: the schedule behind the slot / reserve drivers, hourly here (no quarter re-plan)
+    assert sched["dt"][0] == 3600 and sched["p"][0] == 2000 and sched["soc"][0] == 50.0
     assert blk["control"] is True and blk["soc_kwh"] == 5.0
     assert blk["plan"]["week_saving_eur"] == 3.2 and blk["plan_t0"] == t0
     # own use never asks for grid charging
@@ -414,6 +417,21 @@ def test_health_flags_an_energy_counter_as_grid_power():
     out = []
     health.electric_checks(out, {"grid_power": ["sensor.w"]}, gs, None, None)
     assert not [x for x in out if x["id"] == "grid_power"]
+
+
+def test_battery_schedule_joins_quarters_and_hours():
+    from moprecont.engine import EngineCore
+    s = {"cap": 10.0}
+    t0 = 1_800_000_000 - 1_800_000_000 % 3600
+    short = {"plan_w": [1000, 1000, 0, 0], "t": [t0 + 900 * k for k in range(4)],
+             "soc_kwh": [5, 5.25, 5.5, 5.5, 5.5], "floor_kwh": [1] * 4, "grid_w": [1200, 1200, 0, 0]}
+    bp = {"plan_w": [0, -500, -500] + [0] * 30, "soc_kwh": [5, 5, 4.5, 4] + [4] * 30, "floor_kwh": [1] * 33,
+          "grid_w": [0] * 33}
+    sc = EngineCore._battery_schedule(s, bp, short, 0, t0)
+    assert sc["dt"][:4] == [900] * 4 and sc["t"][4] == t0 + 3600 and sc["dt"][4] == 3600
+    assert sc["p"][4] == -500 and sc["soc"][4] == 45.0 and sc["soc"][1] == 55.0
+    assert sc["t"][-1] < t0 + 26 * 3600
+    assert EngineCore._battery_schedule(s, {}, None, 0, t0) is None
 
 
 def test_step_targets_for_time_of_use_inverters():

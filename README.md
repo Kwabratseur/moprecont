@@ -109,6 +109,13 @@ keeps the car off the battery; `grid_power` decides solar vs grid charging; a st
 `backup_shed` lists switches to turn off during a power cut; the block carries today's savings and
 the next changes.
 
+Since 1.10 `moprecont.drivers` turns the battery plan into the three shapes home batteries take
+commands in: a **power setpoint** (Victron, Huawei, SMA, Sungrow, GoodWe, SolarEdge, Solax, ...),
+**time slots** (Deye, Sunsynk, Growatt, Fox ESS: `slot_plan` compiles the next 24 h into the
+device's N slots, so it keeps following the plan if the host goes down) and a **reserve %**
+(Powerwall, Enphase: `reserve_target`). The battery command carries the schedule they read
+(`cmd["schedule"]`: per step start, length, power, charge at the end, floor and grid power).
+
 Since 1.9.3 the battery command also carries `soc_next_pct` (where the plan wants the charge at
 the end of the current step), `floor_pct` and `grid_w`, for inverters driven by a target charge
 per time slot (Deye time-of-use) instead of a power setpoint.
