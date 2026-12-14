@@ -4,5 +4,6 @@ live.jsonl*
 .worker*.log
 replay_year.log
 replay_year.json
+replay_year_report.pdf
 control.log
 goals.json

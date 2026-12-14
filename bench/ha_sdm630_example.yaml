@@ -1,0 +1,176 @@
+# Home Assistant config — Eastron SDM630 (3-fase gridmeter) achter de Waveshare
+# RS485 TO ETH (B) op 192.168.1.200, RS485 slave-adres 1.
+#
+# BELANGRIJK: zet de Waveshare eerst in Modbus-TCP mode:
+#   http://192.168.1.200 -> login (admin) -> Work mode = "Modbus TCP", poort 502.
+#   (Nu staat hij op raw-RTU passthrough; HA's modbus tcp spricht MBAP.)
+#
+# Registeradressen = input registers (function 04), float32 ABCD, geverifieerd
+# live tegen de meter (V/A/W/VA/PF per fase, freq, totalen, kWh import/export).
+
+modbus:
+  - name: sdm630
+    type: tcp
+    host: 192.168.1.200
+    port: 502
+    message_wait_milliseconds: 60
+    sensors:
+      # --- per fase ---
+      - name: "SDM630 Spanning L1"
+        unique_id: sdm630_v_l1
+        slave: 1
+        address: 0
+        input_type: input
+        data_type: float32
+        precision: 1
+        unit_of_measurement: "V"
+        device_class: voltage
+        state_class: measurement
+      - name: "SDM630 Spanning L2"
+        unique_id: sdm630_v_l2
+        slave: 1
+        address: 2
+        input_type: input
+        data_type: float32
+        precision: 1
+        unit_of_measurement: "V"
+        device_class: voltage
+        state_class: measurement
+      - name: "SDM630 Spanning L3"
+        unique_id: sdm630_v_l3
+        slave: 1
+        address: 4
+        input_type: input
+        data_type: float32
+        precision: 1
+        unit_of_measurement: "V"
+        device_class: voltage
+        state_class: measurement
+      - name: "SDM630 Stroom L1"
+        unique_id: sdm630_a_l1
+        slave: 1
+        address: 6
+        input_type: input
+        data_type: float32
+        precision: 2
+        unit_of_measurement: "A"
+        device_class: current
+        state_class: measurement
+      - name: "SDM630 Stroom L2"
+        unique_id: sdm630_a_l2
+        slave: 1
+        address: 8
+        input_type: input
+        data_type: float32
+        precision: 2
+        unit_of_measurement: "A"
+        device_class: current
+        state_class: measurement
+      - name: "SDM630 Stroom L3"
+        unique_id: sdm630_a_l3
+        slave: 1
+        address: 10
+        input_type: input
+        data_type: float32
+        precision: 2
+        unit_of_measurement: "A"
+        device_class: current
+        state_class: measurement
+      # vermogen per fase (signed: + = import/afnemen, - = export/terugleveren)
+      - name: "SDM630 Vermogen L1"
+        unique_id: sdm630_w_l1
+        slave: 1
+        address: 12
+        input_type: input
+        data_type: float32
+        precision: 0
+        unit_of_measurement: "W"
+        device_class: power
+        state_class: measurement
+      - name: "SDM630 Vermogen L2"
+        unique_id: sdm630_w_l2
+        slave: 1
+        address: 14
+        input_type: input
+        data_type: float32
+        precision: 0
+        unit_of_measurement: "W"
+        device_class: power
+        state_class: measurement
+      - name: "SDM630 Vermogen L3"
+        unique_id: sdm630_w_l3
+        slave: 1
+        address: 16
+        input_type: input
+        data_type: float32
+        precision: 0
+        unit_of_measurement: "W"
+        device_class: power
+        state_class: measurement
+      # --- totalen ---
+      - name: "SDM630 Vermogen totaal"
+        unique_id: sdm630_w_total
+        slave: 1
+        address: 52          # 0x0034, signed: + import / - export
+        input_type: input
+        data_type: float32
+        precision: 0
+        unit_of_measurement: "W"
+        device_class: power
+        state_class: measurement
+      - name: "SDM630 Power factor totaal"
+        unique_id: sdm630_pf_total
+        slave: 1
+        address: 30          # 0x001E, teken = stroomrichting
+        input_type: input
+        data_type: float32
+        precision: 3
+        device_class: power_factor
+        state_class: measurement
+      - name: "SDM630 Frequentie"
+        unique_id: sdm630_freq
+        slave: 1
+        address: 70          # 0x0046
+        input_type: input
+        data_type: float32
+        precision: 2
+        unit_of_measurement: "Hz"
+        device_class: frequency
+        state_class: measurement
+      - name: "SDM630 kWh import totaal"
+        unique_id: sdm630_kwh_import
+        slave: 1
+        address: 48          # 0x0030
+        input_type: input
+        data_type: float32
+        precision: 2
+        unit_of_measurement: "kWh"
+        device_class: energy
+        state_class: total_increasing
+      - name: "SDM630 kWh export totaal"
+        unique_id: sdm630_kwh_export
+        slave: 1
+        address: 56          # 0x0038
+        input_type: input
+        data_type: float32
+        precision: 2
+        unit_of_measurement: "kWh"
+        device_class: energy
+        state_class: total_increasing
+
+# --- Sign omdraaien (veilig, in HA ipv op de meter) ---
+# De SDM630 geeft export als negatief. Wil je HA-conventie "afnemen = +, terugleveren = -"
+# (dat is wat hij al is), dan hoef je niets te doen. Staat het in jouw HA verkeerdom,
+# gebruik dan deze template (vermenigvuldig met -1):
+template:
+  - sensor:
+      - name: "Grid vermogen (sign geflipd)"
+        unique_id: grid_power_flipped
+        unit_of_measurement: "W"
+        device_class: power
+        state_class: measurement
+        state: "{{ -1 * states('sensor.sdm630_vermogen_totaal') | float(0) }}"
+
+# Alternatief op de meter zelf (hardware): front-menu SET -> sys cont -> current
+# direction per fase Frd/Rev (als een CT verkeerd om zit). Niet per register
+# Russisch roulette spelen — via het menu is het geraten.
