@@ -118,7 +118,8 @@ Since 1.10 `moprecont.drivers` turns the battery plan into the three shapes home
 commands in: a **power setpoint** (Victron, Huawei, SMA, Sungrow, GoodWe, SolarEdge, Solax, ...),
 **time slots** (Deye, Sunsynk, Growatt, Fox ESS: `slot_plan` compiles the next 24 h into the
 device's N slots, so it keeps following the plan if the host goes down) and a **reserve %**
-(Powerwall, Enphase: `reserve_target`). The battery command carries the schedule they read
+(Powerwall, Enphase: `reserve_target`). Since 1.10.4 a discharge slot is not capped at the predicted
+house load: its target charge bounds the energy and the battery covers what the house really uses. The battery command carries the schedule they read
 (`cmd["schedule"]`: per step start, length, power, charge at the end, floor and grid power).
 
 ### `moprecont.drivers` API (1.10)

@@ -112,9 +112,12 @@ def slot_values(seg, soc_now, max_charge_w, max_discharge_w):
         return {"grid": a == "charge_grid", "soc": int(min(100, math.ceil(tgt))),
                 "power": float(max_discharge_w), "charge_w": min(float(max_charge_w), seg["power"])}
     if a == "discharge":
+        # the target charge bounds how much the battery gives; the power is not capped at the predicted
+        # house load (1.10.4): the battery covers what the house really uses until it reaches the
+        # target, and the next re-plan spreads what is left (a capped slot left the grid covering the rest)
         tgt = max(seg["floor"], seg["soc"])
         return {"grid": False, "soc": int(max(math.ceil(seg["floor"]), math.floor(tgt))),
-                "power": float(min(max_discharge_w, math.ceil(seg["power"] / 100.0) * 100.0)), "charge_w": 0.0}
+                "power": float(max_discharge_w), "charge_w": 0.0}
     hold = seg.get("soc_start") if seg.get("soc_start") is not None else seg["soc"]
     return {"grid": False, "soc": int(min(100, math.ceil(hold))), "power": 0.0, "charge_w": 0.0}
 
