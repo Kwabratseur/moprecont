@@ -61,6 +61,17 @@ def test_new_day_and_48h_window():
     assert len(tr["hist"]["t"]) <= 48 * 4 + 1
 
 
+def test_expected_soc_from_the_kept_schedule():
+    t = _t0()
+    kept = ef.keep_schedule({"t": [t, t + 900, t + 1800], "dt": [900, 900, 3600], "p": [0, 0, 0],
+                             "soc": [50.0, 45.0, 45.0], "floor": [20.0, 21.0, 22.0]}, 52.0, t)
+    assert ef.expected_soc(kept, t + 450) == (51.0, 20.0)
+    s, fl = ef.expected_soc(kept, t + 900 + 450)
+    assert abs(s - 47.5) < 1e-9 and fl == 21.0
+    assert ef.expected_soc(kept, t + 9000) is None and ef.expected_soc(None, t) is None
+    assert ef.keep_schedule(None, 50, t) is None
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):

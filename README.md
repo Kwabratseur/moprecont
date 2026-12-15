@@ -224,6 +224,12 @@ holds `flows` and `now` (W per link), `today.kwh` (kWh per link since midnight, 
 `hist`: 15-minute averages over 48 h of every flow, with `plan_w` (the battery command) and
 `soc_plan` (the charge the hourly plan expected) next to the measured `battery` and `soc`.
 
+Since 1.12.2 the live snapshot (`build_live`, every minute in the integration) carries `energy`
+too: the flows of that moment, and the same samples feed today's kWh and the history, so a car that
+starts between two cycles shows at once. The planned charge in the history is where the quarter-hour
+battery plan of the previous cycle expected the charge to be (the plan that drives the battery), not
+the hourly outlook with its wider reserves.
+
 Since 1.12.1 an outlook made before the measured week is loaded (right after a restart) keeps the
 last band calibration and is redone as soon as the week is there.
 

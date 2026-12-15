@@ -127,3 +127,33 @@ def block(track):
             "today": {"date": today.get("date"),
                       "kwh": {k: round(v, 3) for k, v in (today.get("kwh") or {}).items()}},
             "hist": hist}
+
+
+def keep_schedule(sched, soc_pct, now):
+    """The first 12 h of the battery schedule (engine cmd.schedule: t, dt, p, soc at the end of each
+    step, floor), with the charge at its start; kept until the next cycle to compare with."""
+    if not sched or not sched.get("t") or soc_pct is None:
+        return None
+    n = 0
+    t = list(sched["t"])
+    while n < len(t) and t[n] < now + 12 * 3600:
+        n += 1
+    return {"t0": float(now), "soc0": float(soc_pct), "t": t[:n], "dt": list(sched.get("dt") or [])[:n],
+            "soc": list(sched.get("soc") or [])[:n], "floor": list(sched.get("floor") or [])[:n]}
+
+
+def expected_soc(kept, now):
+    """(charge %, floor %) the kept schedule expected at ``now`` (linear within a step); None when
+    nothing is kept or ``now`` is outside it."""
+    if not kept or not kept.get("t"):
+        return None
+    prev = kept["soc0"]
+    for i, ti in enumerate(kept["t"]):
+        dt = float(kept["dt"][i]) if i < len(kept["dt"]) else 900.0
+        end = kept["soc"][i] if i < len(kept["soc"]) else prev
+        if ti <= now < ti + dt:
+            x = (now - ti) / dt if dt > 0 else 1.0
+            fl = kept["floor"][i] if i < len(kept["floor"]) else None
+            return prev + (end - prev) * x, fl
+        prev = end
+    return None
