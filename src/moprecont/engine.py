@@ -1389,10 +1389,12 @@ class EngineCore:
                 return float(min(1.5, max(0.3, a))), len(tr)
         return 1.0, len(tr)
 
-    def _sell_series(self, cfg, grid):
-        """Sell price per step: the feed-in entity's forecast attributes (same shapes as the buy price);
-        a feed-in entity with only a current price (EnergyZero "current hour price", a market-price
-        sensor) follows the buy price forecast from its current value (1.10.2); else the fixed price."""
+    def _sell_series(self, cfg, grid, buy=None):
+        """Sell price per step: the feed-in entity's forecast attributes (same shapes as the buy price).
+        A feed-in entity with only a current price (EnergyZero "current hour price", a market-price
+        sensor) follows the plan's own buy forecast ``buy`` (the series this plan uses, so also HeatMind's
+        price model when the price entity has no forecast) from its current value (1.10.3); without
+        ``buy`` the price entity's forecast; else the fixed price."""
         now = self._sell_now(cfg)
         e = cfg.get("feed_in_entity")
         st = self._st(e) if e else None
@@ -1401,18 +1403,24 @@ class EngineCore:
                 return fc.price_to_series(st.attributes, grid, default=0.0 if now is None else now)
             except Exception:   # noqa: BLE001
                 pass
-        if st is not None and now is not None and cfg.get("price"):
-            pst = self._st(cfg["price"])
-            buy_now = _num(pst)
-            if pst is not None and buy_now is not None and self._has_price_forecast(pst.attributes):
-                try:
-                    buy = fc.price_to_series(pst.attributes, grid, default=float("nan"))
-                    a, n = self._sell_slope(buy_now, now)
-                    self._sell_info = {"derived": True, "slope": round(a, 3), "pairs": n}
-                    out = float(now) + a * (np.asarray(buy, float) - float(buy_now))
+        if st is not None and now is not None:
+            try:
+                b = None
+                if buy is not None and len(buy):
+                    b = np.resize(np.asarray(buy, float), len(grid))
+                elif cfg.get("price"):
+                    pst = self._st(cfg["price"])
+                    if pst is not None and self._has_price_forecast(pst.attributes):
+                        b = np.asarray(fc.price_to_series(pst.attributes, grid, default=float("nan")), float)
+                if b is not None and np.isfinite(b).any():
+                    ref = float(b[np.isfinite(b)][0])
+                    a, n = self._sell_slope(ref, now)
+                    out = float(now) + a * (b - ref)
+                    flat = float(np.nanmax(b) - np.nanmin(b)) < 1e-6
+                    self._sell_info = {"derived": True, "slope": round(a, 3), "pairs": n, "flat_buy": flat}
                     return np.where(np.isfinite(out), out, float(now))
-                except Exception:   # noqa: BLE001
-                    pass
+            except Exception:   # noqa: BLE001
+                pass
         return None if now is None else np.full(len(grid), float(now))
 
     def _battery_block(self, cfg):
@@ -1741,7 +1749,7 @@ class EngineCore:
                 k = np.searchsorted(g, tq, side="right") - 1
                 ok = (k >= 0) & (tq < g[-1] + 900) & np.isfinite(pr[np.clip(k, 0, len(pr) - 1)])
                 buy = np.where(ok, pr[np.clip(k, 0, len(pr) - 1)], buy)
-            ss = self._sell_series(cfg, tq)
+            ss = self._sell_series(cfg, tq, buy=buy)
             if ss is not None and cfg.get("feed_in_entity"):
                 sell = np.where(np.isfinite(np.asarray(ss, float)), np.asarray(ss, float), sell)
         except Exception:   # noqa: BLE001
@@ -2625,7 +2633,7 @@ class EngineCore:
                "zones": [{"id": z["id"], "name": z["name"]} for z in self.house.get("zones", [])],
                "cfg": {**ocfg, "pv_policy": self._pv_policy(cfg)}, "cal": (st.get("outlook_cal") or {}).get("factor") or {},
                "battery_soc": _numv(self._snum(cfg.get("battery_soc"))),
-               "battery": self._battery_settings(cfg), "sell": self._sell_series(cfg, grid),
+               "battery": self._battery_settings(cfg), "sell": self._sell_series(cfg, grid, buy=np.asarray(inp7["price"], float)),
                "battery_tradeoff": self._fresh_tradeoff(prev_out, now, cfg),
                "snap_strength": max(float(((self._act.get("outlook") or {}).get("cold_snap") or {}).get("strength") or 0.0),
                                     self._storm_strength(cfg))}
@@ -3208,7 +3216,7 @@ class EngineCore:
                 out.append(float(np.nanmean(a[m])) if m.any() else (out[-1] if out else float(a[0])))
             return np.array(out)
         buy_h = hourly(price)
-        sell_h = hourly(self._sell_series(cfg, g))
+        sell_h = hourly(self._sell_series(cfg, g, buy=price))
         # solar surplus per hour from the last 7-day plan (pv - house), when there is one
         surplus = None
         o = self._act.get("outlook") or {}
