@@ -109,6 +109,10 @@ keeps the car off the battery; `grid_power` decides solar vs grid charging; a st
 `backup_shed` lists switches to turn off during a power cut; the block carries today's savings and
 the next changes.
 
+Since 1.10.2 a feed-in entity that only has a current price (EnergyZero's current-hour price, a
+market-price sensor) follows the buy price forecast from its own value, with a slope fitted on the
+last week's hourly (buy, sell) pairs (1.0 until there are enough), instead of staying flat.
+
 Since 1.10 `moprecont.drivers` turns the battery plan into the three shapes home batteries take
 commands in: a **power setpoint** (Victron, Huawei, SMA, Sungrow, GoodWe, SolarEdge, Solax, ...),
 **time slots** (Deye, Sunsynk, Growatt, Fox ESS: `slot_plan` compiles the next 24 h into the
