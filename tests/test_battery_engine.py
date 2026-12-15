@@ -465,5 +465,11 @@ def test_sell_follows_buy_forecast_when_feed_in_has_none():
     # a feed-in entity with its own forecast is used as is
     states["sensor.sell"].attributes = {"forecast": [{"start": t0 + 3600 * k, "value": 0.1 * k} for k in range(6)]}
     assert np.allclose(eng._sell_series(cfg, grid), [0.0, 0.1, 0.2, 0.3, 0.4, 0.5])
+    # 1.10.3: the plan's own buy series (HeatMind's price model) leads, also when the price entity is flat
+    states["sensor.sell"].attributes = {}
+    states["sensor.buy"].attributes = {"forecast": [{"start": t0 + 3600 * k, "value": 0.27} for k in range(6)]}
+    plan_buy = np.array([0.27, 0.30, 0.45, 0.47, 0.33, 0.26])
+    ss = eng._sell_series(cfg, grid, buy=plan_buy)
+    assert np.allclose(ss, [0.16, 0.19, 0.34, 0.36, 0.22, 0.15]), ss
     # no feed-in entity: the fixed price, flat
     assert np.allclose(eng._sell_series({"feed_in_price": 0.07}, grid), 0.07)

@@ -110,7 +110,8 @@ keeps the car off the battery; `grid_power` decides solar vs grid charging; a st
 the next changes.
 
 Since 1.10.2 a feed-in entity that only has a current price (EnergyZero's current-hour price, a
-market-price sensor) follows the buy price forecast from its own value, with a slope fitted on the
+market-price sensor) follows the plan's own buy price forecast (since 1.10.3 also HeatMind's price
+model when the price entity itself has no forecast) from its own value, with a slope fitted on the
 last week's hourly (buy, sell) pairs (1.0 until there are enough), instead of staying flat.
 
 Since 1.10 `moprecont.drivers` turns the battery plan into the three shapes home batteries take
