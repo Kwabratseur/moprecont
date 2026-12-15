@@ -214,6 +214,19 @@ the dashboard's cross chart; `flex_windows` gives the cheapest start for applian
 (grid down) the engine lowers the rooms to `backup_setpoint`, keeps the boiler at its minimum and
 reports the hours left. Health level 5 = heat pump + PV + controllable battery + EV.
 
+### Where the electricity goes (1.12)
+
+`moprecont.energyflow` splits every cycle's measured power into flows from a source (grid, own
+solar, battery) to a use (rest of the house, heat pump, car, battery, export). The rest of the house
+is the balance: grid (+ = import) - battery (+ = charging) + solar - heat pump - car. A net meter only
+shows net power, so each source feeds every use in proportion to its share. The summary key `energy`
+holds `flows` and `now` (W per link), `today.kwh` (kWh per link since midnight, for a Sankey) and
+`hist`: 15-minute averages over 48 h of every flow, with `plan_w` (the battery command) and
+`soc_plan` (the charge the hourly plan expected) next to the measured `battery` and `soc`.
+
+The integration can publish the rest of the house as a power sensor; pointing `internal_gains` at it
+replaces a hand-made "rest of the house" template, which picks up battery and car flows by mistake.
+
 ## Water storage (1.2)
 
 Hot water that heats up with the supply — a buffer tank, the water in pipes and radiators, or a
