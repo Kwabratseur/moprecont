@@ -224,6 +224,9 @@ holds `flows` and `now` (W per link), `today.kwh` (kWh per link since midnight, 
 `hist`: 15-minute averages over 48 h of every flow, with `plan_w` (the battery command) and
 `soc_plan` (the charge the hourly plan expected) next to the measured `battery` and `soc`.
 
+Since 1.12.1 an outlook made before the measured week is loaded (right after a restart) keeps the
+last band calibration and is redone as soon as the week is there.
+
 The integration can publish the rest of the house as a power sensor; pointing `internal_gains` at it
 replaces a hand-made "rest of the house" template, which picks up battery and car flows by mistake.
 

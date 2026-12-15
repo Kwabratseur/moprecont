@@ -318,6 +318,10 @@ def update_cal(state, week, today):
     the same day instead of a day later.
     """
     log = state.get("outlook_log", {})
+    if not week or "P" not in week:
+        # the measured week is not loaded yet (right after a restart): keep the last calibration
+        # instead of marking every day as waiting and dropping the band factors
+        return state.get("outlook_cal")
     errs, hist, waiting = {}, [], []
     for date_iso, leads in sorted(log.items()):
         if datetime.fromisoformat(date_iso).date() >= today:

@@ -2574,7 +2574,10 @@ class EngineCore:
         prev = self._act.get("outlook") or {}
         # an outlook that failed (e.g. asked for right after a restart, before the first plan) is
         # retried on the next cycle instead of being kept for an hour
-        if now - float(self._act.get("outlook_t") or 0.0) < 3600 and prev and not prev.get("error"):
+        # an outlook made before the measured week was loaded (a restart) is redone once it is there:
+        # its calibration and fitted inputs were missing
+        early = bool(prev) and prev.get("week_loaded") is False and getattr(self, "_week", None) is not None
+        if now - float(self._act.get("outlook_t") or 0.0) < 3600 and prev and not prev.get("error") and not early:
             summary["outlook"] = self._act["outlook"]
             return
         try:
@@ -2726,6 +2729,7 @@ class EngineCore:
         ens_mod.log_outlook(st, ens["daily"], today.isoformat())
         ens_mod.update_cal(st, week, today)          # every run: picks up a day once its data are complete
         ens["cal"] = st.get("outlook_cal")
+        out["week_loaded"] = week is not None
         prev = set(st.get("alerts") or [])
         for a in ens["alerts"]:
             key = f'{a["zone"]}|{a["date"]}'
