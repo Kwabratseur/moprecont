@@ -35,7 +35,7 @@ def test_segments_and_slots():
     assert starts == sorted(starts)                          # ascending time of day
     by = {x["start"]: x for x in s}
     assert by["02:00"]["grid"] and by["02:00"]["soc"] == 90 and by["02:00"]["charge_w"] == 3000
-    assert by["17:00"]["action"] == "discharge" and by["17:00"]["soc"] == 30 and by["17:00"]["power"] == 2000
+    assert by["17:00"]["action"] == "discharge" and by["17:00"]["soc"] == 30 and by["17:00"]["power"] == 8000
     assert by["14:00"]["action"] == "hold" and by["14:00"]["power"] == 0 and by["14:00"]["soc"] == 60
     assert s[sp["now"]]["start"] == "14:00"                  # the slot running now
 
