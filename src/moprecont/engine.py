@@ -1736,17 +1736,15 @@ class EngineCore:
             cap = float(b.get("cap_kwh") or 0.0)
             extra["soc"] = b.get("soc_pct")
             extra["plan_w"] = ((b.get("cmd") or {}).get("power_w") if b.get("cmd") else (b.get("now") or {}).get("power_w"))
-            # the charge the hourly plan expected now (interpolated in the hour) and the floor
-            pl, t0 = b.get("plan") or {}, b.get("plan_t0")
-            sk, fk = pl.get("soc_kwh") or [], pl.get("floor_kwh") or []
-            if cap > 0 and t0 and sk:
-                x = (time.time() - float(t0)) / 3600.0
-                k = int(x)
-                if 0 <= k < len(sk) - 1:
-                    extra["soc_plan"] = 100.0 * (sk[k] + (sk[k + 1] - sk[k]) * (x - k)) / cap
-                if 0 <= k < len(fk):
-                    extra["floor"] = 100.0 * fk[k] / cap
         tr = self._track.setdefault("energy", {})
+        # planned against measured charge: where the battery plan of the previous cycle (the
+        # quarter-hour re-plan that drives the battery, not the hourly outlook with its wider
+        # reserves) expected the charge to be by now, and its floor
+        exp = ef.expected_soc(tr.get("sched"), time.time())
+        if exp is not None:
+            extra["soc_plan"], extra["floor"] = exp
+        sch = (b.get("cmd") or {}).get("schedule") if b else None
+        tr["sched"] = ef.keep_schedule(sch, b.get("soc_pct") if b else None, time.time())
         tr["flows"] = f
         tr["extra"] = {k: v for k, v in extra.items() if k in ("plan_w", "soc_plan", "floor")}
         ef.record(tr, f, extra)
@@ -1765,6 +1763,9 @@ class EngineCore:
         tr["flows"] = f
         extra = dict(tr.get("extra") or {})
         extra["soc"] = _numv(self._snum(cfg.get("battery_soc")))
+        exp = ef.expected_soc(tr.get("sched"), time.time())   # the last cycle's plan, followed in time
+        if exp is not None:
+            extra["soc_plan"], extra["floor"] = exp
         ef.record(tr, f, extra)
         today = tr.get("today") or {}
         return {"t": int(time.time()),

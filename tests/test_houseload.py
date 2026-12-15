@@ -65,8 +65,11 @@ def test_engine_measures_house_and_base():
     # Deye: +1941 = discharging -> -1941 charge-positive; house = 2956 + 1941; base = house - 2200
     assert b["house_w"] == 4897 and b["now_w"] == 2697 and not b["used"]
     # the energy view (1.12): same balance, split into links, with the battery plan beside it
-    bat = {"cap_kwh": 10.0, "soc_pct": 40.0, "cmd": {"power_w": -2000}, "plan_t0": time.time() - 1800,
-           "plan": {"soc_kwh": [5.0, 3.0, 2.0], "floor_kwh": [1.0, 1.0, 1.0]}}
+    t = time.time()
+    sched = {"t": [t - 60, t + 840], "dt": [900, 900], "p": [-2000, -2000], "soc": [35.0, 30.0], "floor": [10.0, 10.0]}
+    bat = {"cap_kwh": 10.0, "soc_pct": 40.0, "cmd": {"power_w": -2000, "schedule": sched}}
+    e = eng._energy_block(cfg, bat)
+    assert e["hist"]["soc_plan"][-1] is None          # nothing kept yet to compare with
     e = eng._energy_block(cfg, bat)
     assert e["flows"]["rest"] == 2697 and e["flows"]["heat_pump"] == 2200
     assert abs(sum(e["now"].values()) - 4897) <= 3
