@@ -1167,6 +1167,10 @@ class EngineCore:
                 summary["battery"] = self._battery_block(cfg)
             except Exception as err:          # never break the cycle for the battery view
                 summary["battery"] = {"error": repr(err)}
+            try:
+                summary["energy"] = self._energy_block(cfg, summary.get("battery"))
+            except Exception as err:          # noqa: BLE001 - diagnostics only
+                summary["energy"] = {"error": repr(err)}
             summary["health"] = self._health(cfg, summary)       # after the battery: electric checks
             try:
                 summary["comfort_cost"], summary["savings"] = self._savings_blocks(cfg, summary, inp, sps, plan_h)
@@ -1681,21 +1685,64 @@ class EngineCore:
         pv = _numv(self._snum(cfg.get("pv_actual"))) if cfg.get("pv_actual") else 0.0
         return hl.house_w(self._grid_w(cfg), self._battery_actual_w(cfg), pv or 0.0)
 
+    def _kw_aware(self, ent):
+        """A power entity in W (kW entities are scaled); None when unavailable."""
+        if not ent:
+            return None
+        v = _numv(self._snum(ent))
+        st = self._st(ent)
+        if v is not None and str((getattr(st, "attributes", {}) or {}).get("unit_of_measurement") or "").lower() == "kw":
+            v *= 1000.0
+        return v
+
+    def _house_parts(self, cfg):
+        """Heat pump and car power now (W, 0 when not configured)."""
+        hp = self._kw_aware(cfg.get("hp_power")) or 0.0
+        evp = ((cfg.get("extras") or {}).get("ev") or {}).get("power")
+        ev = self._kw_aware(evp) or 0.0
+        return hp, ev
+
     def _house_load(self, cfg):
         """Learn the rest of the house (house - heat pump - car) per hour of the day (1.11)."""
         from . import houseload as hl
         tr = self._track.setdefault("house_load", {})
         house = self._house_now_w(cfg)
-        hp = _numv(self._snum(cfg.get("hp_power"))) if cfg.get("hp_power") else 0.0
-        evp = ((cfg.get("extras") or {}).get("ev") or {}).get("power")
-        ev = _numv(self._snum(evp)) if evp else 0.0
-        st = self._st(cfg.get("hp_power")) if cfg.get("hp_power") else None
-        if hp is not None and str((getattr(st, "attributes", {}) or {}).get("unit_of_measurement") or "").lower() == "kw":
-            hp *= 1000.0
-        base = hl.update(tr, house, hp or 0.0, ev or 0.0)
+        hp, ev = self._house_parts(cfg)
+        base = hl.update(tr, house, hp, ev)
         tr["now_w"] = None if base is None else round(base)
         tr["house_w"] = None if house is None else round(house)
         return hl.block(tr, float(cfg.get("base_load_w", 400.0)))
+
+    def _energy_block(self, cfg, battery=None):
+        """Where the electricity goes now, today and over the last 48 h, with the battery plan
+        against what the battery did (1.12)."""
+        from . import energyflow as ef
+        gw = self._grid_w(cfg)
+        if gw is None:
+            return None
+        hp, ev = self._house_parts(cfg)
+        pv = self._kw_aware(cfg.get("pv_actual")) if cfg.get("pv_actual") else 0.0
+        f = ef.flows(gw, self._battery_actual_w(cfg), pv or 0.0, hp, ev)
+        extra = {}
+        b = battery if isinstance(battery, dict) else {}
+        if b and not b.get("error"):
+            cap = float(b.get("cap_kwh") or 0.0)
+            extra["soc"] = b.get("soc_pct")
+            extra["plan_w"] = ((b.get("cmd") or {}).get("power_w") if b.get("cmd") else (b.get("now") or {}).get("power_w"))
+            # the charge the hourly plan expected now (interpolated in the hour) and the floor
+            pl, t0 = b.get("plan") or {}, b.get("plan_t0")
+            sk, fk = pl.get("soc_kwh") or [], pl.get("floor_kwh") or []
+            if cap > 0 and t0 and sk:
+                x = (time.time() - float(t0)) / 3600.0
+                k = int(x)
+                if 0 <= k < len(sk) - 1:
+                    extra["soc_plan"] = 100.0 * (sk[k] + (sk[k + 1] - sk[k]) * (x - k)) / cap
+                if 0 <= k < len(fk):
+                    extra["floor"] = 100.0 * fk[k] / cap
+        tr = self._track.setdefault("energy", {})
+        tr["flows"] = f
+        ef.record(tr, f, extra)
+        return ef.block(tr)
 
     def _battery_actual_w(self, cfg):
         if not cfg.get("battery_actual"):

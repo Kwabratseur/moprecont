@@ -56,13 +56,22 @@ def test_engine_measures_house_and_base():
           "sensor.ev": types.SimpleNamespace(state="0", attributes={"unit_of_measurement": "W"})}
     eng = types.SimpleNamespace(_track={}, _st=lambda e: st.get(e))
     eng._snum = lambda e: (st.get(e).state if st.get(e) else None)
-    for name in ("_grid_w", "_battery_actual_w", "_house_now_w", "_house_load", "_base_series"):
+    for name in ("_grid_w", "_battery_actual_w", "_house_now_w", "_house_load", "_base_series",
+                 "_kw_aware", "_house_parts", "_energy_block"):
         setattr(eng, name, types.MethodType(getattr(EngineCore, name), eng))
     cfg = {"grid_power": "sensor.p1_in", "grid_export": "sensor.p1_out", "battery_actual": "sensor.bat",
            "hp_power": "sensor.hp", "extras": {"battery": {"charge_positive": False}, "ev": {"power": "sensor.ev"}}}
     b = eng._house_load(cfg)
     # Deye: +1941 = discharging -> -1941 charge-positive; house = 2956 + 1941; base = house - 2200
     assert b["house_w"] == 4897 and b["now_w"] == 2697 and not b["used"]
+    # the energy view (1.12): same balance, split into links, with the battery plan beside it
+    bat = {"cap_kwh": 10.0, "soc_pct": 40.0, "cmd": {"power_w": -2000}, "plan_t0": time.time() - 1800,
+           "plan": {"soc_kwh": [5.0, 3.0, 2.0], "floor_kwh": [1.0, 1.0, 1.0]}}
+    e = eng._energy_block(cfg, bat)
+    assert e["flows"]["rest"] == 2697 and e["flows"]["heat_pump"] == 2200
+    assert abs(sum(e["now"].values()) - 4897) <= 3
+    assert e["hist"]["plan_w"][-1] == -2000 and e["hist"]["soc"][-1] == 40.0
+    assert abs(e["hist"]["soc_plan"][-1] - 40.0) < 1.0 and e["hist"]["floor"][-1] == 10.0
 
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
