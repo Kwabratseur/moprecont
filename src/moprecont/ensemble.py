@@ -401,6 +401,8 @@ def run(mc, ctx, members=40, seed=None, attr_members=6):
     known = np.asarray(ctx.get("price_known") if ctx.get("price_known") is not None else np.ones(N, bool), bool)
     dhw_P = np.asarray(ctx["dhw_P"], float)
     base_w = float(cfg.get("base_load_w", 400.0))
+    if ctx.get("base_w") is not None:          # 1.11: the measured hour-of-day profile per step
+        base_w = np.resize(np.asarray(ctx["base_w"], float), N)
     # solar surplus policy (#97): what a kWh of own PV is worth decides where flexible loads go.
     # auto = use it yourself when exporting earns less than buying (almost always without net
     # metering); self_consume = always; export_first = plan on the grid price only.
@@ -505,7 +507,7 @@ def run(mc, ctx, members=40, seed=None, attr_members=6):
     price_h = hr(price)
     load_out = {"p10": _r1(np.maximum(Lq10, 0), 0), "p50": _r1(np.maximum(Lq50, 0), 0),
                 "p90": _r1(np.maximum(Lq90, 0), 0), "net50": _r1(np.maximum(Lq50, 0) - pv_h, 0),
-                "ev50": _r1(hr(ev), 0), "pv50": _r1(pv_h, 0), "base_w": round(base_w, 0)}
+                "ev50": _r1(hr(ev), 0), "pv50": _r1(pv_h, 0), "base_w": round(float(np.mean(base_w)), 0)}
     ev_days = ev_windows(hr(eff_price), q90, hr(ev), grid[0], cfg)
     solar = solar_split(surplus, dhw_P, ev, grid, cfg, ctx.get("battery_soc")) if pv_on else None
     bs = ctx.get("battery")
