@@ -1713,16 +1713,23 @@ class EngineCore:
         tr["house_w"] = None if house is None else round(house)
         return hl.block(tr, float(cfg.get("base_load_w", 400.0)))
 
-    def _energy_block(self, cfg, battery=None):
-        """Where the electricity goes now, today and over the last 48 h, with the battery plan
-        against what the battery did (1.12)."""
+    def _energy_flows_now(self, cfg):
+        """The measured flows of this moment (energyflow.flows), None without a grid meter."""
         from . import energyflow as ef
         gw = self._grid_w(cfg)
         if gw is None:
             return None
         hp, ev = self._house_parts(cfg)
         pv = self._kw_aware(cfg.get("pv_actual")) if cfg.get("pv_actual") else 0.0
-        f = ef.flows(gw, self._battery_actual_w(cfg), pv or 0.0, hp, ev)
+        return ef.flows(gw, self._battery_actual_w(cfg), pv or 0.0, hp, ev)
+
+    def _energy_block(self, cfg, battery=None):
+        """Where the electricity goes now, today and over the last 48 h, with the battery plan
+        against what the battery did (1.12)."""
+        from . import energyflow as ef
+        f = self._energy_flows_now(cfg)
+        if f is None:
+            return None
         extra = {}
         b = battery if isinstance(battery, dict) else {}
         if b and not b.get("error"):
@@ -1741,8 +1748,30 @@ class EngineCore:
                     extra["floor"] = 100.0 * fk[k] / cap
         tr = self._track.setdefault("energy", {})
         tr["flows"] = f
+        tr["extra"] = {k: v for k, v in extra.items() if k in ("plan_w", "soc_plan", "floor")}
         ef.record(tr, f, extra)
         return ef.block(tr)
+
+    def energy_live(self, cfg=None):
+        """The flows on the live tick (1.12.2): recorded too, so today's kWh and the history follow
+        a car or heat pump at minute resolution instead of per 15-min cycle. The battery plan of
+        the last cycle is carried along; the measured charge is read fresh."""
+        from . import energyflow as ef
+        cfg = cfg if cfg is not None else self._effective_cfg()
+        f = self._energy_flows_now(cfg)
+        if f is None:
+            return None
+        tr = self._track.setdefault("energy", {})
+        tr["flows"] = f
+        extra = dict(tr.get("extra") or {})
+        extra["soc"] = _numv(self._snum(cfg.get("battery_soc")))
+        ef.record(tr, f, extra)
+        today = tr.get("today") or {}
+        return {"t": int(time.time()),
+                "flows": {k: round(v) for k, v in f.items()},
+                "now": {k: round(v) for k, v in ef.links(f).items()},
+                "today": {"date": today.get("date"),
+                          "kwh": {k: round(v, 3) for k, v in (today.get("kwh") or {}).items()}}}
 
     def _battery_actual_w(self, cfg):
         if not cfg.get("battery_actual"):
@@ -2775,8 +2804,15 @@ class EngineCore:
             if st is None:
                 return None
             return st.attributes.get(attribute) if attribute else st.state
-        return live_mod.build_live(cfg, self.house.get("zones", []), get_state, marker_on,
-                                   next_cycle_in_s=next_cycle_in_s, track=self._track)
+        out = live_mod.build_live(cfg, self.house.get("zones", []), get_state, marker_on,
+                                  next_cycle_in_s=next_cycle_in_s, track=self._track)
+        try:
+            if isinstance(out, dict):
+                out["energy"] = self.energy_live(cfg)
+        except Exception as err:          # noqa: BLE001 - diagnostics only
+            if isinstance(out, dict):
+                out["energy"] = {"error": repr(err)}
+        return out
     def water_cfg(self, cfg=None):
         """Water-meter config: extras 'water' dict, or the flat keys water_meter / water_tank_l / water_cold_c."""
         cfg = cfg if cfg is not None else self.cfg

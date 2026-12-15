@@ -57,7 +57,7 @@ def test_engine_measures_house_and_base():
     eng = types.SimpleNamespace(_track={}, _st=lambda e: st.get(e))
     eng._snum = lambda e: (st.get(e).state if st.get(e) else None)
     for name in ("_grid_w", "_battery_actual_w", "_house_now_w", "_house_load", "_base_series",
-                 "_kw_aware", "_house_parts", "_energy_block"):
+                 "_kw_aware", "_house_parts", "_energy_block", "_energy_flows_now", "energy_live"):
         setattr(eng, name, types.MethodType(getattr(EngineCore, name), eng))
     cfg = {"grid_power": "sensor.p1_in", "grid_export": "sensor.p1_out", "battery_actual": "sensor.bat",
            "hp_power": "sensor.hp", "extras": {"battery": {"charge_positive": False}, "ev": {"power": "sensor.ev"}}}
@@ -72,6 +72,13 @@ def test_engine_measures_house_and_base():
     assert abs(sum(e["now"].values()) - 4897) <= 3
     assert e["hist"]["plan_w"][-1] == -2000 and e["hist"]["soc"][-1] == 40.0
     assert abs(e["hist"]["soc_plan"][-1] - 40.0) < 1.0 and e["hist"]["floor"][-1] == 10.0
+    # the live tick (1.12.2): the car starts between cycles, "now" follows at once
+    st["sensor.ev"] = types.SimpleNamespace(state="11000", attributes={"unit_of_measurement": "W"})
+    st["sensor.p1_in"] = types.SimpleNamespace(state="13.956", attributes={"unit_of_measurement": "kW"})
+    lv = eng.energy_live(cfg)
+    assert lv["flows"]["car"] == 11000 and lv["flows"]["rest"] == 2697
+    assert lv["now"]["grid>car"] > 8000 and "date" in lv["today"]
+    assert eng._track["energy"]["extra"]["plan_w"] == -2000      # the last cycle's plan carried along
 
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
