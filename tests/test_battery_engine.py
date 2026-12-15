@@ -442,3 +442,28 @@ def test_step_targets_for_time_of_use_inverters():
     bp = {"soc_kwh": [1.0, 2.0, 3.0], "floor_kwh": [2.0, 2.0, 2.0]}
     assert EngineCore._step_targets(s, bp, None, 1) == {"soc_next_pct": 15.0, "floor_pct": 10.0}
     assert EngineCore._step_targets(s, {}, None, 0) == {}
+
+
+def test_sell_follows_buy_forecast_when_feed_in_has_none():
+    """1.10.2: a feed-in entity with only a current price (EnergyZero current hour) follows the buy
+    price forecast from its own value instead of staying flat."""
+    import types
+    from moprecont.engine import EngineCore
+    t0 = 1_800_000_000.0
+    grid = np.arange(t0, t0 + 6 * 3600, 3600.0)
+    buy_fc = [{"start": t0 + 3600 * k, "value": v} for k, v in enumerate([0.27, 0.28, 0.40, 0.48, 0.30, 0.25])]
+    states = {"sensor.buy": types.SimpleNamespace(state="0.27", attributes={"forecast": buy_fc}),
+              "sensor.sell": types.SimpleNamespace(state="0.16", attributes={"unit_of_measurement": "EUR/kWh"})}
+    eng = types.SimpleNamespace(_track={}, _st=lambda e: states.get(e))
+    for name in ("_sell_now", "_sell_series", "_sell_slope"):
+        setattr(eng, name, types.MethodType(getattr(EngineCore, name), eng))
+    eng._has_price_forecast = EngineCore._has_price_forecast
+    cfg = {"feed_in_entity": "sensor.sell", "price": "sensor.buy"}
+    ss = eng._sell_series(cfg, grid)
+    assert np.allclose(ss, [0.16, 0.17, 0.29, 0.37, 0.19, 0.14]), ss
+    assert eng._sell_info["derived"] and eng._sell_info["slope"] == 1.0
+    # a feed-in entity with its own forecast is used as is
+    states["sensor.sell"].attributes = {"forecast": [{"start": t0 + 3600 * k, "value": 0.1 * k} for k in range(6)]}
+    assert np.allclose(eng._sell_series(cfg, grid), [0.0, 0.1, 0.2, 0.3, 0.4, 0.5])
+    # no feed-in entity: the fixed price, flat
+    assert np.allclose(eng._sell_series({"feed_in_price": 0.07}, grid), 0.07)

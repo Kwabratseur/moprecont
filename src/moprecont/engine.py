@@ -1366,17 +1366,53 @@ class EngineCore:
             v = _numv(cfg.get("export_price", 0.05))      # the control-settings default
         return v
 
+    @staticmethod
+    def _has_price_forecast(attrs):
+        attrs = attrs or {}
+        return (isinstance(attrs.get("forecast"), list) and len(attrs["forecast"]) > 1) or \
+            (isinstance(attrs.get("prices"), list) and len(attrs["prices"]) > 1)
+
+    def _sell_slope(self, buy_now, sell_now):
+        """How the sell price moves with the buy price (1.10.2): fitted on hourly (buy, sell) pairs of
+        the last 7 days when the buy price moved enough, else 1.0 (a market-price feed-in moves with the
+        market part of the buy price; taxes and markup are a fixed offset). Clamped to 0.3..1.5."""
+        tr = self._track.setdefault("sell_pairs", [])
+        now = time.time()
+        if buy_now is not None and sell_now is not None and (not tr or now - tr[-1][0] >= 3000):
+            tr.append((now, float(buy_now), float(sell_now)))
+        tr[:] = [x for x in tr if now - x[0] < 7 * 86400][-200:]
+        if len(tr) >= 24:
+            b = np.array([x[1] for x in tr])
+            sv = np.array([x[2] for x in tr])
+            if float(np.std(b)) >= 0.02:
+                a = float(np.polyfit(b, sv, 1)[0])
+                return float(min(1.5, max(0.3, a))), len(tr)
+        return 1.0, len(tr)
+
     def _sell_series(self, cfg, grid):
-        """Sell price per step: the feed-in entity's forecast attributes (same shapes as the buy price),
-        else its state / the fixed feed-in price."""
+        """Sell price per step: the feed-in entity's forecast attributes (same shapes as the buy price);
+        a feed-in entity with only a current price (EnergyZero "current hour price", a market-price
+        sensor) follows the buy price forecast from its current value (1.10.2); else the fixed price."""
         now = self._sell_now(cfg)
         e = cfg.get("feed_in_entity")
         st = self._st(e) if e else None
-        if st is not None:
+        if st is not None and self._has_price_forecast(getattr(st, "attributes", None)):
             try:
                 return fc.price_to_series(st.attributes, grid, default=0.0 if now is None else now)
             except Exception:   # noqa: BLE001
                 pass
+        if st is not None and now is not None and cfg.get("price"):
+            pst = self._st(cfg["price"])
+            buy_now = _num(pst)
+            if pst is not None and buy_now is not None and self._has_price_forecast(pst.attributes):
+                try:
+                    buy = fc.price_to_series(pst.attributes, grid, default=float("nan"))
+                    a, n = self._sell_slope(buy_now, now)
+                    self._sell_info = {"derived": True, "slope": round(a, 3), "pairs": n}
+                    out = float(now) + a * (np.asarray(buy, float) - float(buy_now))
+                    return np.where(np.isfinite(out), out, float(now))
+                except Exception:   # noqa: BLE001
+                    pass
         return None if now is None else np.full(len(grid), float(now))
 
     def _battery_block(self, cfg):
@@ -1498,6 +1534,7 @@ class EngineCore:
                 "backup_hours_now": self._hours_left(soc_kwh, s, bp, h),
                 "backup_hours": s.get("backup_h"), "grid_cap_w": s.get("grid_cap_w"), "trading": s.get("trading"),
                 "tradeoff": bp.get("tradeoff"),
+                "sell_model": getattr(self, "_sell_info", None),
                 "plan": {k: bp.get(k) for k in ("plan_w", "soc_kwh", "grid_w", "floor_kwh", "reasons", "buy_h", "sell_h",
                                                 "week_saving_eur", "cost_with_eur", "cost_without_eur") if bp.get(k) is not None},
                 "plan_t0": t0, "soc_kwh": None if soc_kwh is None else round(soc_kwh, 2),
