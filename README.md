@@ -109,6 +109,11 @@ keeps the car off the battery; `grid_power` decides solar vs grid charging; a st
 `backup_shed` lists switches to turn off during a power cut; the block carries today's savings and
 the next changes.
 
+Since 1.11 the house's own electric use is measured (grid meter - battery + own solar, or
+`house_power` when set): the rest after the heat pump and the car is learned per hour of the day
+(`moprecont.houseload`) and replaces the fixed `base_load_w` in the load forecast once every hour
+has a few samples (about a day). The measured house use also starts each quarter re-plan.
+
 Since 1.10.2 a feed-in entity that only has a current price (EnergyZero's current-hour price, a
 market-price sensor) follows the plan's own buy price forecast (since 1.10.3 also HeatMind's price
 model when the price entity itself has no forecast) from its own value, with a slope fitted on the

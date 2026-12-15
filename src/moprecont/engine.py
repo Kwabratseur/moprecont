@@ -1158,6 +1158,10 @@ class EngineCore:
                 summary["network_error"] = repr(err)
             summary["model"] = self._model_block()
             summary["sources"] = self._sources_block(cfg)
+            try:
+                summary["house_load"] = self._house_load(cfg)
+            except Exception as err:          # noqa: BLE001 - diagnostics only
+                summary["house_load"] = {"error": repr(err)}
             self._maybe_outlook(cfg, summary)
             try:
                 summary["battery"] = self._battery_block(cfg)
@@ -1664,6 +1668,35 @@ class EngineCore:
             return None
         return 0.95 * fw - (gw - float(own_w or 0.0))
 
+    def _base_series(self, cfg, grid):
+        from . import houseload as hl
+        return hl.series(self._track.get("house_load"), grid, float(cfg.get("base_load_w", 400.0)))
+
+    def _house_now_w(self, cfg):
+        """The house's own use now (W): house_power when configured, else grid meter - battery
+        (+ = charging) + own solar (pv_actual). None without a grid meter."""
+        from . import houseload as hl
+        if cfg.get("house_power"):
+            return _numv(self._snum(cfg.get("house_power")))
+        pv = _numv(self._snum(cfg.get("pv_actual"))) if cfg.get("pv_actual") else 0.0
+        return hl.house_w(self._grid_w(cfg), self._battery_actual_w(cfg), pv or 0.0)
+
+    def _house_load(self, cfg):
+        """Learn the rest of the house (house - heat pump - car) per hour of the day (1.11)."""
+        from . import houseload as hl
+        tr = self._track.setdefault("house_load", {})
+        house = self._house_now_w(cfg)
+        hp = _numv(self._snum(cfg.get("hp_power"))) if cfg.get("hp_power") else 0.0
+        evp = ((cfg.get("extras") or {}).get("ev") or {}).get("power")
+        ev = _numv(self._snum(evp)) if evp else 0.0
+        st = self._st(cfg.get("hp_power")) if cfg.get("hp_power") else None
+        if hp is not None and str((getattr(st, "attributes", {}) or {}).get("unit_of_measurement") or "").lower() == "kw":
+            hp *= 1000.0
+        base = hl.update(tr, house, hp or 0.0, ev or 0.0)
+        tr["now_w"] = None if base is None else round(base)
+        tr["house_w"] = None if house is None else round(house)
+        return hl.block(tr, float(cfg.get("base_load_w", 400.0)))
+
     def _battery_actual_w(self, cfg):
         if not cfg.get("battery_actual"):
             return 0.0
@@ -1754,7 +1787,7 @@ class EngineCore:
                 sell = np.where(np.isfinite(np.asarray(ss, float)), np.asarray(ss, float), sell)
         except Exception:   # noqa: BLE001
             pass
-        house = _numv(self._snum(cfg.get("house_power"))) if cfg.get("house_power") else None
+        house = self._house_now_w(cfg)
         pv_now = _numv(self._snum(cfg.get("pv"))) if cfg.get("pv") else None
         if house is not None:
             load[0] = max(0.0, house)
@@ -1832,7 +1865,7 @@ class EngineCore:
             cr["band_zone"] = [round(b, 2) for b in band_zone]
             ctx = crit_mod.build_ctx(mc, grid, sp_base, inp, price_s, cr, trm, nmin, band_zone=band_zone,
                                      pv=None if pv is None else np.asarray(pv, float)[:n],
-                                     base_load=float(cfg.get("base_load_w", 400.0)),
+                                     base_load=float(self._base_series(cfg, [time.time()])[0]),
                                      export=float(cfg.get("export_price", 0.05)))
             if inp.get("price_gas") is not None:
                 ctx["price_gas"] = np.asarray(inp["price_gas"], float)[:n]
@@ -2628,6 +2661,7 @@ class EngineCore:
                "price_known": None if band is None else band[3],
                "pv50": None if pv is None else pv[0], "pv10": None if pv is None else pv[1],
                "pv90": None if pv is None else pv[2],
+               "base_w": self._base_series(cfg, grid),
                "dhw_P": dhw_P, "ev": ev, "sysd": (self._est.Ad, self._est.Bd), "p": self._p, "plant": self._sun_plant(cfg),
                "x0": np.asarray(self._est.T, float), "d0": np.asarray(self._est.d, float), "Pdd": Pd, "sd_b": sd_b,
                "zones": [{"id": z["id"], "name": z["name"]} for z in self.house.get("zones", [])],
