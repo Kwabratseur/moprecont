@@ -109,6 +109,57 @@ keeps the car off the battery; `grid_power` decides solar vs grid charging; a st
 `backup_shed` lists switches to turn off during a power cut; the block carries today's savings and
 the next changes.
 
+Since 1.11 the house's own electric use is measured (grid meter - battery + own solar, or
+`house_power` when set): the rest after the heat pump and the car is learned per hour of the day
+(`moprecont.houseload`) and replaces the fixed `base_load_w` in the load forecast once every hour
+has a few samples (about a day). The measured house use also starts each quarter re-plan.
+
+Since 1.10.2 a feed-in entity that only has a current price (EnergyZero's current-hour price, a
+market-price sensor) follows the plan's own buy price forecast (since 1.10.3 also HeatMind's price
+model when the price entity itself has no forecast) from its own value, with a slope fitted on the
+last week's hourly (buy, sell) pairs (1.0 until there are enough), instead of staying flat.
+
+Since 1.10 `moprecont.drivers` turns the battery plan into the three shapes home batteries take
+commands in: a **power setpoint** (Victron, Huawei, SMA, Sungrow, GoodWe, SolarEdge, Solax, ...),
+**time slots** (Deye, Sunsynk, Growatt, Fox ESS: `slot_plan` compiles the next 24 h into the
+device's N slots, so it keeps following the plan if the host goes down) and a **reserve %**
+(Powerwall, Enphase: `reserve_target`). Since 1.10.4 a discharge slot is not capped at the predicted
+house load: its target charge bounds the energy and the battery covers what the house really uses. The battery command carries the schedule they read
+(`cmd["schedule"]`: per step start, length, power, charge at the end, floor and grid power).
+
+### `moprecont.drivers` API (1.10)
+
+All three drivers read the same schedule, so one plan serves every battery type:
+
+```python
+from moprecont import drivers
+
+st = drivers.steps(cmd["schedule"], now=None, hours=24.0)
+# [{"t": epoch, "dt": s, "p": W (+ = charge), "soc": %, "floor": %, "grid": W}, ...]
+
+plan = drivers.slot_plan(cmd["schedule"], n_slots=6, soc_now=91.0,
+                         now=None, max_charge_w=5000.0, max_discharge_w=5000.0,
+                         step_min=5, keep=prev["current"])
+# {"slots": [{"start": "HH:MM", "grid": bool, "soc": %, "power": W, "charge_w": W, "action": ...}],
+#  "now": index of the slot running now, "current": its start epoch, "start_min": ...}
+# keep= the previous call's "current": while the running action continues, its slot keeps that
+# start, so an unchanged plan writes nothing new.
+
+vals = drivers.slot_values(segment, soc_now, max_charge_w, max_discharge_w)  # one slot's values
+res  = drivers.reserve_target(cmd["schedule"], soc_now, now=None)
+# {"reserve": %, "grid": bool, "action": "charge"|"charge_grid"|"hold"|"discharge"} for the step now
+```
+
+`slot_plan` merges consecutive same-action steps into segments, fits them into `n_slots` (merging the
+shortest when there are too many, splitting the longest when there are too few), sorts by start time
+of day and fills every slot with `slot_values`: charge → target SoC + grid flag + discharge limit,
+discharge → floor + power limit, hold → current charge. The result covers the next 24 h from the
+current segment's start, so the device can repeat the day on its own.
+
+Since 1.9.3 the battery command also carries `soc_next_pct` (where the plan wants the charge at
+the end of the current step), `floor_pct` and `grid_w`, for inverters driven by a target charge
+per time slot (Deye time-of-use) instead of a power setpoint.
+
 Since 1.9.1 the plan keeps clear of the safety net: per zone the comfort band never reaches
 `fallback_cold` minus the zone's 1 h prediction error (at least 0.25 K), the own-weights comfort
 slider also sets how much being under the preferred temperature costs (following the profiles by
@@ -162,6 +213,28 @@ track what the stored energy cost (by source) and is worth; `tradeoff()` sweeps 
 the dashboard's cross chart; `flex_windows` gives the cheapest start for appliances. In backup mode
 (grid down) the engine lowers the rooms to `backup_setpoint`, keeps the boiler at its minimum and
 reports the hours left. Health level 5 = heat pump + PV + controllable battery + EV.
+
+### Where the electricity goes (1.12)
+
+`moprecont.energyflow` splits every cycle's measured power into flows from a source (grid, own
+solar, battery) to a use (rest of the house, heat pump, car, battery, export). The rest of the house
+is the balance: grid (+ = import) - battery (+ = charging) + solar - heat pump - car. A net meter only
+shows net power, so each source feeds every use in proportion to its share. The summary key `energy`
+holds `flows` and `now` (W per link), `today.kwh` (kWh per link since midnight, for a Sankey) and
+`hist`: 15-minute averages over 48 h of every flow, with `plan_w` (the battery command) and
+`soc_plan` (the charge the hourly plan expected) next to the measured `battery` and `soc`.
+
+Since 1.12.2 the live snapshot (`build_live`, every minute in the integration) carries `energy`
+too: the flows of that moment, and the same samples feed today's kWh and the history, so a car that
+starts between two cycles shows at once. The planned charge in the history is where the quarter-hour
+battery plan of the previous cycle expected the charge to be (the plan that drives the battery), not
+the hourly outlook with its wider reserves.
+
+Since 1.12.1 an outlook made before the measured week is loaded (right after a restart) keeps the
+last band calibration and is redone as soon as the week is there.
+
+The integration can publish the rest of the house as a power sensor; pointing `internal_gains` at it
+replaces a hand-made "rest of the house" template, which picks up battery and car flows by mistake.
 
 ## Water storage (1.2)
 
@@ -249,6 +322,64 @@ python -m bench.cards battery --out /tmp/battery_benchmark.png /tmp/battery_benc
 The battery gate (`.github/workflows/battery-gate.yml`) runs on every pull request that touches the
 planner: moprecont must keep ≥ 85 % of the maximum saving on every house and never do worse than
 self-consumption. The card is regenerated after every release, like the BOPTEST card.
+
+## Offline replay & live bench (run it yourself)
+
+`bench/` can replay a **fully synthetic, seeded house** through the real engine, cycle by cycle, with
+production invariants asserted and a KPI report written — no network, no FMU, no real household data
+(all series are generated from the seed; the synthetic year includes a heat pump, an EV with
+weekday-evening sessions and a home battery, plus stretches of missing sensor data to exercise the
+fallback paths). The engine runs on a simulated clock starting 1 January, so a replay is
+deterministic. It is an invariant/robustness harness, not a performance benchmark
+(`bench/run_boptest.py` is that — see above).
+
+Run from the repo root with the package importable:
+
+```bash
+pip install -e ".[bench]"        # or: PYTHONPATH=src
+
+# quick check: 14 days at 15-minute steps (a few minutes)
+PYTHONPATH=src python -m bench.replay --days 14 --step-s 900 --out /tmp/replay_14d.json
+
+# a full year at hourly steps (8760 cycles, overnight on a laptop)
+PYTHONPATH=src python -m bench.replay --days 365 --step-s 3600 --out /tmp/replay_year.json
+
+# parallel + live feed: the year is split into slices, each replayed by its own worker process
+# (engine learning state resets at slice boundaries); fragments are merged into --live
+PYTHONPATH=src python -m bench.replay --days 365 --step-s 3600 --workers 24 \
+    --live bench/live.jsonl --out /tmp/replay_year.json
+```
+
+Options: `--days`, `--step-s`, `--out` (summed report: per-cycle invariants + window KPIs — cost plan
+vs baseline, comfort Kh, fuse headroom, backup incidents), `--workers N`, `--live FILE.jsonl`
+(per-cycle fragments for the dashboard), `--outlook` (also run the hourly 7-day outlook), `--seed`.
+Room temperatures are fed back as fixed readings (no thermal simulation).
+
+### Live replay dashboard
+
+While a parallel replay runs (or start it from the dashboard), serve the live view:
+
+```bash
+PYTHONPATH=src python3 bench/serve.py --port 8765 --workers 24
+# open http://127.0.0.1:8765/bench/replay_live.html
+```
+
+`bench/serve.py` serves the static files plus a small control API the dashboard uses:
+`GET /api/status` (running/paused, k of n cycles, report), `GET /api/pause` + `/api/resume`
+(SIGSTOP/SIGCONT the replay — the simulated clock freezes), `GET /api/restart?workers=N`,
+`GET /api/goals` / `POST /api/goals` (read/write `bench/goals.json`, picked up next cycle — change the
+house goals live without restarting the replay). Process-control events are appended to
+`bench/control.log`.
+
+### Regenerating the benchmark cards
+
+```bash
+PYTHONPATH=src python -m bench.cards boptest  --out docs/boptest_benchmark.png  results/*.json
+PYTHONPATH=src python -m bench.cards battery --out docs/battery_benchmark.png   /tmp/battery_bench.json
+```
+
+Matplotlib only (no browser), so CI regenerates them on every release
+(`.github/workflows/benchmark-cards.yml`).
 
 ## Citing
 

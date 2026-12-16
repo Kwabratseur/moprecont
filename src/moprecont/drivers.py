@@ -1,0 +1,187 @@
+"""Battery drivers: one command, three ways inverters take it (moprecont 1.10).
+
+The engine plans the battery as a power per step. Inverters take that in one of three shapes:
+
+* **power setpoint** ("charge/discharge X W now"): Victron, Huawei, SMA, Sungrow, GoodWe,
+  SolarEdge, Solax, Alpha ESS, Sigenergy, Marstek. The host writes the step's power.
+* **time slots** (a day of N slots, each with a start time, target charge, grid-charge flag and
+  power limit): Deye, Sunsynk, Growatt, Fox ESS, older Solis. ``slot_plan`` compiles the next 24 h
+  of the plan into the N slots, so the inverter keeps following the plan if the host goes down.
+* **reserve** (a mode and a backup-reserve %): Tesla Powerwall, Enphase. ``reserve_target``
+  raises the reserve to charge or hold and lowers it to the floor to let the battery discharge.
+
+All three read the same schedule (``EngineCore._battery_schedule``): per step its start ``t``,
+length ``dt`` (s), power ``p`` (W, + = charge), charge at its end ``soc`` (%), the floor ``floor``
+(%) and the planned grid power ``grid`` (W, + = import).
+"""
+import math
+import time
+
+CHARGE_W = 50.0          # below this a step is a hold
+
+
+def _action(p, grid):
+    if p > CHARGE_W:
+        return "charge_grid" if (grid is None or grid > CHARGE_W) else "charge"
+    if p < -CHARGE_W:
+        return "discharge"
+    return "hold"
+
+
+def steps(sched, now=None, hours=24.0):
+    """The schedule as a list of dicts, from the step that holds ``now`` for ``hours``."""
+    if not sched or not sched.get("t"):
+        return []
+    now = time.time() if now is None else float(now)
+    out = []
+    n = len(sched["t"])
+    for k in range(n):
+        t, dt = float(sched["t"][k]), float(sched["dt"][k])
+        if t + dt <= now:
+            continue
+        if t >= now + hours * 3600.0:
+            break
+        g = (sched.get("grid") or [None] * n)[k]
+        out.append({"t": t, "dt": dt, "p": float(sched["p"][k]), "soc": float(sched["soc"][k]),
+                    "floor": float((sched.get("floor") or [0.0] * n)[k]),
+                    "grid": None if g is None else float(g)})
+    return out
+
+
+def _segments(st, soc_now):
+    """Consecutive steps with the same action as one segment: its start, end, action, the charge
+    at its end (charge/discharge target), its floor and its largest power."""
+    segs = []
+    for s in st:
+        a = _action(s["p"], s["grid"])
+        if segs and segs[-1]["action"] == a:
+            g = segs[-1]
+            g["end"] = s["t"] + s["dt"]
+            g["soc"] = s["soc"]
+            g["floor"] = s["floor"]          # the floor where the segment ends (the plan stays above it)
+            g["power"] = max(g["power"], abs(s["p"]))
+        else:
+            segs.append({"start": s["t"], "end": s["t"] + s["dt"], "action": a, "soc": s["soc"],
+                         "floor": s["floor"], "power": abs(s["p"]),
+                         "soc_start": segs[-1]["soc"] if segs else soc_now})
+    return segs
+
+
+def _merge(segs, i, j):
+    """Merge segment j into its neighbour i (adjacent). The merged segment ends where the later one
+    ends at the later one's charge; a charge wins over a hold or discharge (it is the one that costs
+    money to miss), else a discharge wins over a hold (a hold is a discharge down to its own
+    charge)."""
+    a, b = (segs[i], segs[j]) if i < j else (segs[j], segs[i])
+    rank = {"charge_grid": 3, "charge": 2, "discharge": 1, "hold": 0}
+    act = a["action"] if rank[a["action"]] >= rank[b["action"]] else b["action"]
+    m = {"start": a["start"], "end": b["end"], "action": act,
+         "soc": b["soc"] if act != "discharge" else min(a["soc"], b["soc"]),
+         "floor": b["floor"], "power": max(a["power"], b["power"]),
+         "soc_start": a["soc_start"]}
+    lo = min(i, j)
+    segs[lo:lo + 2] = [m]
+
+
+def _fit(segs, n):
+    """At most n segments: merge the shortest one (never the one running now) into the neighbour
+    with the same action, else into the shorter neighbour."""
+    segs = list(segs)
+    while len(segs) > n:
+        cand = range(1, len(segs))
+        k = min(cand, key=lambda q: segs[q]["end"] - segs[q]["start"])
+        nb = [q for q in (k - 1, k + 1) if 0 <= q < len(segs)]
+        same = [q for q in nb if segs[q]["action"] == segs[k]["action"]]
+        tgt = same[0] if same else min(nb, key=lambda q: segs[q]["end"] - segs[q]["start"])
+        _merge(segs, tgt, k)
+    return segs
+
+
+def _hhmm(t, step_min):
+    lt = time.localtime(t)
+    m = (lt.tm_hour * 60 + lt.tm_min) // step_min * step_min
+    return m
+
+
+def slot_values(seg, soc_now, max_charge_w, max_discharge_w):
+    """What one slot holds for a segment: grid charging, target charge (%), discharge limit (W) and
+    the charge power (W) the grid-charge current is set to."""
+    a = seg["action"]
+    if a in ("charge_grid", "charge"):
+        tgt = max(seg["soc"], (seg.get("soc_start") or 0.0) + 1.0)
+        return {"grid": a == "charge_grid", "soc": int(min(100, math.ceil(tgt))),
+                "power": float(max_discharge_w), "charge_w": min(float(max_charge_w), seg["power"])}
+    if a == "discharge":
+        # the target charge bounds how much the battery gives; the power is not capped at the predicted
+        # house load (1.10.4): the battery covers what the house really uses until it reaches the
+        # target, and the next re-plan spreads what is left (a capped slot left the grid covering the rest)
+        tgt = max(seg["floor"], seg["soc"])
+        return {"grid": False, "soc": int(max(math.ceil(seg["floor"]), math.floor(tgt))),
+                "power": float(max_discharge_w), "charge_w": 0.0}
+    hold = seg.get("soc_start") if seg.get("soc_start") is not None else seg["soc"]
+    return {"grid": False, "soc": int(min(100, math.ceil(hold))), "power": 0.0, "charge_w": 0.0}
+
+
+def slot_plan(sched, n_slots, soc_now, now=None, max_charge_w=5000.0, max_discharge_w=5000.0,
+              step_min=5, keep=None):
+    """The next 24 h of the plan as ``n_slots`` time slots, sorted by start time of day.
+
+    Returns ``{"slots": [{"start": "HH:MM", "grid", "soc", "power", "charge_w", "action"}],
+    "now": index of the slot running now, "current": its start epoch}``. ``keep`` = the previous
+    result's ``current`` (epoch): while the action running now continues, its slot keeps that start,
+    so a plan that did not change writes nothing new."""
+    now = time.time() if now is None else float(now)
+    st = steps(sched, now)
+    if not st or n_slots < 1:
+        return None
+    segs = _segments(st, soc_now)
+    if keep is not None and segs and keep <= segs[0]["start"] and now - keep < 24 * 3600:
+        segs[0]["start"] = float(keep)
+    # 24 h from the current segment's start: the device repeats the day
+    end = segs[0]["start"] + 24 * 3600.0
+    segs = [g for g in segs if g["start"] < end]
+    segs[-1]["end"] = min(segs[-1]["end"], end)
+    segs = _fit(segs, n_slots)
+    # two segments in the same slot-time step: the later one wins
+    rows = []
+    for g in segs:
+        m = _hhmm(g["start"], step_min)
+        if rows and rows[-1][0] == m:
+            rows[-1] = (m, g)
+        else:
+            rows.append((m, g))
+    # fewer segments than slots: split the longest so every slot has its own start
+    while len(rows) < n_slots:
+        k = max(range(len(rows)), key=lambda q: (rows[(q + 1) % len(rows)][0] - rows[q][0]) % 1440 or 1440)
+        nxt = rows[(k + 1) % len(rows)][0]
+        span = (nxt - rows[k][0]) % 1440 or 1440
+        if span < 2 * step_min:
+            break
+        mid = (rows[k][0] + (span // 2) // step_min * step_min) % 1440
+        rows.insert(k + 1, (mid, rows[k][1]))
+    cur = rows[0][0]
+    order = sorted(range(len(rows)), key=lambda q: rows[q][0])
+    slots = []
+    for q in order:
+        m, g = rows[q]
+        v = slot_values(g, soc_now, max_charge_w, max_discharge_w)
+        v.update({"start": f"{m // 60:02d}:{m % 60:02d}", "action": g["action"]})
+        slots.append(v)
+    return {"slots": slots, "now": order.index(0), "current": segs[0]["start"],
+            "start_min": cur}
+
+
+def reserve_target(sched, soc_now, now=None):
+    """Reserve-style batteries: the reserve % and whether grid charging is wanted for the step
+    running now. Charge -> reserve at the step's target (the battery charges up to it), hold ->
+    reserve at the charge now, discharge -> reserve at the floor (it may cover the house)."""
+    st = steps(sched, now, hours=1.0)
+    if not st or soc_now is None:
+        return None
+    s = st[0]
+    a = _action(s["p"], s["grid"])
+    if a in ("charge_grid", "charge"):
+        return {"reserve": int(min(100, math.ceil(max(s["soc"], soc_now + 1.0)))), "grid": a == "charge_grid", "action": a}
+    if a == "discharge":
+        return {"reserve": int(max(0, math.ceil(s["floor"]))), "grid": False, "action": a}
+    return {"reserve": int(min(100, math.ceil(soc_now))), "grid": False, "action": a}

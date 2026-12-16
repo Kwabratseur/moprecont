@@ -1158,11 +1158,19 @@ class EngineCore:
                 summary["network_error"] = repr(err)
             summary["model"] = self._model_block()
             summary["sources"] = self._sources_block(cfg)
+            try:
+                summary["house_load"] = self._house_load(cfg)
+            except Exception as err:          # noqa: BLE001 - diagnostics only
+                summary["house_load"] = {"error": repr(err)}
             self._maybe_outlook(cfg, summary)
             try:
                 summary["battery"] = self._battery_block(cfg)
             except Exception as err:          # never break the cycle for the battery view
                 summary["battery"] = {"error": repr(err)}
+            try:
+                summary["energy"] = self._energy_block(cfg, summary.get("battery"))
+            except Exception as err:          # noqa: BLE001 - diagnostics only
+                summary["energy"] = {"error": repr(err)}
             summary["health"] = self._health(cfg, summary)       # after the battery: electric checks
             try:
                 summary["comfort_cost"], summary["savings"] = self._savings_blocks(cfg, summary, inp, sps, plan_h)
@@ -1366,15 +1374,59 @@ class EngineCore:
             v = _numv(cfg.get("export_price", 0.05))      # the control-settings default
         return v
 
-    def _sell_series(self, cfg, grid):
-        """Sell price per step: the feed-in entity's forecast attributes (same shapes as the buy price),
-        else its state / the fixed feed-in price."""
+    @staticmethod
+    def _has_price_forecast(attrs):
+        attrs = attrs or {}
+        return (isinstance(attrs.get("forecast"), list) and len(attrs["forecast"]) > 1) or \
+            (isinstance(attrs.get("prices"), list) and len(attrs["prices"]) > 1)
+
+    def _sell_slope(self, buy_now, sell_now):
+        """How the sell price moves with the buy price (1.10.2): fitted on hourly (buy, sell) pairs of
+        the last 7 days when the buy price moved enough, else 1.0 (a market-price feed-in moves with the
+        market part of the buy price; taxes and markup are a fixed offset). Clamped to 0.3..1.5."""
+        tr = self._track.setdefault("sell_pairs", [])
+        now = time.time()
+        if buy_now is not None and sell_now is not None and (not tr or now - tr[-1][0] >= 3000):
+            tr.append((now, float(buy_now), float(sell_now)))
+        tr[:] = [x for x in tr if now - x[0] < 7 * 86400][-200:]
+        if len(tr) >= 24:
+            b = np.array([x[1] for x in tr])
+            sv = np.array([x[2] for x in tr])
+            if float(np.std(b)) >= 0.02:
+                a = float(np.polyfit(b, sv, 1)[0])
+                return float(min(1.5, max(0.3, a))), len(tr)
+        return 1.0, len(tr)
+
+    def _sell_series(self, cfg, grid, buy=None):
+        """Sell price per step: the feed-in entity's forecast attributes (same shapes as the buy price).
+        A feed-in entity with only a current price (EnergyZero "current hour price", a market-price
+        sensor) follows the plan's own buy forecast ``buy`` (the series this plan uses, so also HeatMind's
+        price model when the price entity has no forecast) from its current value (1.10.3); without
+        ``buy`` the price entity's forecast; else the fixed price."""
         now = self._sell_now(cfg)
         e = cfg.get("feed_in_entity")
         st = self._st(e) if e else None
-        if st is not None:
+        if st is not None and self._has_price_forecast(getattr(st, "attributes", None)):
             try:
                 return fc.price_to_series(st.attributes, grid, default=0.0 if now is None else now)
+            except Exception:   # noqa: BLE001
+                pass
+        if st is not None and now is not None:
+            try:
+                b = None
+                if buy is not None and len(buy):
+                    b = np.resize(np.asarray(buy, float), len(grid))
+                elif cfg.get("price"):
+                    pst = self._st(cfg["price"])
+                    if pst is not None and self._has_price_forecast(pst.attributes):
+                        b = np.asarray(fc.price_to_series(pst.attributes, grid, default=float("nan")), float)
+                if b is not None and np.isfinite(b).any():
+                    ref = float(b[np.isfinite(b)][0])
+                    a, n = self._sell_slope(ref, now)
+                    out = float(now) + a * (b - ref)
+                    flat = float(np.nanmax(b) - np.nanmin(b)) < 1e-6
+                    self._sell_info = {"derived": True, "slope": round(a, 3), "pairs": n, "flat_buy": flat}
+                    return np.where(np.isfinite(out), out, float(now))
             except Exception:   # noqa: BLE001
                 pass
         return None if now is None else np.full(len(grid), float(now))
@@ -1498,6 +1550,7 @@ class EngineCore:
                 "backup_hours_now": self._hours_left(soc_kwh, s, bp, h),
                 "backup_hours": s.get("backup_h"), "grid_cap_w": s.get("grid_cap_w"), "trading": s.get("trading"),
                 "tradeoff": bp.get("tradeoff"),
+                "sell_model": getattr(self, "_sell_info", None),
                 "plan": {k: bp.get(k) for k in ("plan_w", "soc_kwh", "grid_w", "floor_kwh", "reasons", "buy_h", "sell_h",
                                                 "week_saving_eur", "cost_with_eur", "cost_without_eur") if bp.get(k) is not None},
                 "plan_t0": t0, "soc_kwh": None if soc_kwh is None else round(soc_kwh, 2),
@@ -1508,9 +1561,74 @@ class EngineCore:
                 "fuse": self._fuse_info(cfg, s),
                 "learned": bat_mod.learned(self._track.get("battery_learn") or {}),
                 "cmd": None if backup.get("active") else
-                       {"power_w": round(float(self._fuse_clamp(cfg, s, p_now))),
-                        "min_soc_pct": round(100.0 * s["safety_kwh"] / s["cap"], 1),
-                        "grid_charge": s["mode"] != "own_use"}}
+                       dict({"power_w": round(float(self._fuse_clamp(cfg, s, p_now))),
+                             "min_soc_pct": round(100.0 * s["safety_kwh"] / s["cap"], 1),
+                             "grid_charge": s["mode"] != "own_use",
+                             "schedule": self._battery_schedule(s, bp, short, h, t0)},
+                            **self._step_targets(s, bp, short, h))}
+
+    @staticmethod
+    def _battery_schedule(s, bp, short, h, t0, hours=26):
+        """The next ``hours`` of the battery plan as one schedule (1.10): the quarter re-plan where it
+        runs, the hourly 7-day plan after it. Lists per step: start ``t`` (epoch), length ``dt`` (s),
+        power ``p`` (W, + = charge), charge at its end ``soc`` (%), ``floor`` (%) and planned ``grid``
+        power (W). moprecont.drivers turns it into slots (Deye-style) or a reserve (Powerwall-style)."""
+        try:
+            cap = float(s["cap"])
+            out = {"t": [], "dt": [], "p": [], "soc": [], "floor": [], "grid": []}
+
+            def add(t, dt, p, soc, fl, gw):
+                out["t"].append(int(t))
+                out["dt"].append(int(dt))
+                out["p"].append(round(float(p)))
+                out["soc"].append(round(100.0 * float(soc) / cap, 1))
+                out["floor"].append(round(100.0 * float(fl) / cap, 1))
+                out["grid"].append(None if gw is None else round(float(gw)))
+            t_end = None
+            if short and short.get("plan_w"):
+                sk, fk, gk = short.get("soc_kwh") or [], short.get("floor_kwh") or [], short.get("grid_w") or []
+                for k, p in enumerate(short["plan_w"]):
+                    if k + 1 >= len(sk):
+                        break
+                    add(short["t"][k], 900, p, sk[k + 1], fk[k] if k < len(fk) else 0.0, gk[k] if k < len(gk) else None)
+                t_end = out["t"][-1] + 900 if out["t"] else None
+            pw, sk = bp.get("plan_w") or [], bp.get("soc_kwh") or []
+            fk, gk = bp.get("floor_kwh") or [], bp.get("grid_w") or []
+            start_t = out["t"][0] if out["t"] else float(t0) + h * 3600.0
+            for k in range(h, len(pw)):
+                t = float(t0) + k * 3600.0
+                if t_end is not None and t < t_end:
+                    continue
+                if t >= start_t + hours * 3600.0 or k + 1 >= len(sk):
+                    break
+                add(t, 3600, pw[k], sk[k + 1], fk[k] if k < len(fk) else 0.0, gk[k] if k < len(gk) else None)
+            return out if out["t"] else None
+        except Exception:       # noqa: BLE001
+            return None
+
+    @staticmethod
+    def _step_targets(s, bp, short, h):
+        """Where the plan wants the battery at the end of the current step, the floor now and the
+        planned grid power (1.9.3): an inverter driven by a target charge per time slot (Deye
+        time-of-use) is set to these instead of a power setpoint."""
+        try:
+            if short:
+                socs, fl, gw = short.get("soc_kwh") or [], short.get("floor_kwh") or [], short.get("grid_w") or []
+                k = 0
+            else:
+                socs, fl, gw = bp.get("soc_kwh") or [], bp.get("floor_kwh") or [], bp.get("grid_w") or []
+                k = h
+            cap = float(s["cap"])
+            out = {}
+            if k + 1 < len(socs):
+                out["soc_next_pct"] = round(100.0 * float(socs[k + 1]) / cap, 1)
+            if k < len(fl):
+                out["floor_pct"] = round(100.0 * float(fl[k]) / cap, 1)
+            if k < len(gw):
+                out["grid_w"] = round(float(gw[k]))
+            return out
+        except Exception:       # noqa: BLE001
+            return {}
 
     def _savings_blocks(self, cfg, summary, inp, sps, plan_h):
         """Comfort-versus-cost estimate and the savings ledger (moprecont 1.9)."""
@@ -1553,6 +1671,108 @@ class EngineCore:
         if not fw or gw is None:
             return None
         return 0.95 * fw - (gw - float(own_w or 0.0))
+
+    def _base_series(self, cfg, grid):
+        from . import houseload as hl
+        return hl.series(self._track.get("house_load"), grid, float(cfg.get("base_load_w", 400.0)))
+
+    def _house_now_w(self, cfg):
+        """The house's own use now (W): house_power when configured, else grid meter - battery
+        (+ = charging) + own solar (pv_actual). None without a grid meter."""
+        from . import houseload as hl
+        if cfg.get("house_power"):
+            return _numv(self._snum(cfg.get("house_power")))
+        pv = _numv(self._snum(cfg.get("pv_actual"))) if cfg.get("pv_actual") else 0.0
+        return hl.house_w(self._grid_w(cfg), self._battery_actual_w(cfg), pv or 0.0)
+
+    def _kw_aware(self, ent):
+        """A power entity in W (kW entities are scaled); None when unavailable."""
+        if not ent:
+            return None
+        v = _numv(self._snum(ent))
+        st = self._st(ent)
+        if v is not None and str((getattr(st, "attributes", {}) or {}).get("unit_of_measurement") or "").lower() == "kw":
+            v *= 1000.0
+        return v
+
+    def _house_parts(self, cfg):
+        """Heat pump and car power now (W, 0 when not configured)."""
+        hp = self._kw_aware(cfg.get("hp_power")) or 0.0
+        evp = ((cfg.get("extras") or {}).get("ev") or {}).get("power")
+        ev = self._kw_aware(evp) or 0.0
+        return hp, ev
+
+    def _house_load(self, cfg):
+        """Learn the rest of the house (house - heat pump - car) per hour of the day (1.11)."""
+        from . import houseload as hl
+        tr = self._track.setdefault("house_load", {})
+        house = self._house_now_w(cfg)
+        hp, ev = self._house_parts(cfg)
+        base = hl.update(tr, house, hp, ev)
+        tr["now_w"] = None if base is None else round(base)
+        tr["house_w"] = None if house is None else round(house)
+        return hl.block(tr, float(cfg.get("base_load_w", 400.0)))
+
+    def _energy_flows_now(self, cfg):
+        """The measured flows of this moment (energyflow.flows), None without a grid meter."""
+        from . import energyflow as ef
+        gw = self._grid_w(cfg)
+        if gw is None:
+            return None
+        hp, ev = self._house_parts(cfg)
+        pv = self._kw_aware(cfg.get("pv_actual")) if cfg.get("pv_actual") else 0.0
+        return ef.flows(gw, self._battery_actual_w(cfg), pv or 0.0, hp, ev)
+
+    def _energy_block(self, cfg, battery=None):
+        """Where the electricity goes now, today and over the last 48 h, with the battery plan
+        against what the battery did (1.12)."""
+        from . import energyflow as ef
+        f = self._energy_flows_now(cfg)
+        if f is None:
+            return None
+        extra = {}
+        b = battery if isinstance(battery, dict) else {}
+        if b and not b.get("error"):
+            cap = float(b.get("cap_kwh") or 0.0)
+            extra["soc"] = b.get("soc_pct")
+            extra["plan_w"] = ((b.get("cmd") or {}).get("power_w") if b.get("cmd") else (b.get("now") or {}).get("power_w"))
+        tr = self._track.setdefault("energy", {})
+        # planned against measured charge: where the battery plan of the previous cycle (the
+        # quarter-hour re-plan that drives the battery, not the hourly outlook with its wider
+        # reserves) expected the charge to be by now, and its floor
+        exp = ef.expected_soc(tr.get("sched"), time.time())
+        if exp is not None:
+            extra["soc_plan"], extra["floor"] = exp
+        sch = (b.get("cmd") or {}).get("schedule") if b else None
+        tr["sched"] = ef.keep_schedule(sch, b.get("soc_pct") if b else None, time.time())
+        tr["flows"] = f
+        tr["extra"] = {k: v for k, v in extra.items() if k in ("plan_w", "soc_plan", "floor")}
+        ef.record(tr, f, extra)
+        return ef.block(tr)
+
+    def energy_live(self, cfg=None):
+        """The flows on the live tick (1.12.2): recorded too, so today's kWh and the history follow
+        a car or heat pump at minute resolution instead of per 15-min cycle. The battery plan of
+        the last cycle is carried along; the measured charge is read fresh."""
+        from . import energyflow as ef
+        cfg = cfg if cfg is not None else self._effective_cfg()
+        f = self._energy_flows_now(cfg)
+        if f is None:
+            return None
+        tr = self._track.setdefault("energy", {})
+        tr["flows"] = f
+        extra = dict(tr.get("extra") or {})
+        extra["soc"] = _numv(self._snum(cfg.get("battery_soc")))
+        exp = ef.expected_soc(tr.get("sched"), time.time())   # the last cycle's plan, followed in time
+        if exp is not None:
+            extra["soc_plan"], extra["floor"] = exp
+        ef.record(tr, f, extra)
+        today = tr.get("today") or {}
+        return {"t": int(time.time()),
+                "flows": {k: round(v) for k, v in f.items()},
+                "now": {k: round(v) for k, v in ef.links(f).items()},
+                "today": {"date": today.get("date"),
+                          "kwh": {k: round(v, 3) for k, v in (today.get("kwh") or {}).items()}}}
 
     def _battery_actual_w(self, cfg):
         if not cfg.get("battery_actual"):
@@ -1639,12 +1859,12 @@ class EngineCore:
                 k = np.searchsorted(g, tq, side="right") - 1
                 ok = (k >= 0) & (tq < g[-1] + 900) & np.isfinite(pr[np.clip(k, 0, len(pr) - 1)])
                 buy = np.where(ok, pr[np.clip(k, 0, len(pr) - 1)], buy)
-            ss = self._sell_series(cfg, tq)
+            ss = self._sell_series(cfg, tq, buy=buy)
             if ss is not None and cfg.get("feed_in_entity"):
                 sell = np.where(np.isfinite(np.asarray(ss, float)), np.asarray(ss, float), sell)
         except Exception:   # noqa: BLE001
             pass
-        house = _numv(self._snum(cfg.get("house_power"))) if cfg.get("house_power") else None
+        house = self._house_now_w(cfg)
         pv_now = _numv(self._snum(cfg.get("pv"))) if cfg.get("pv") else None
         if house is not None:
             load[0] = max(0.0, house)
@@ -1722,7 +1942,7 @@ class EngineCore:
             cr["band_zone"] = [round(b, 2) for b in band_zone]
             ctx = crit_mod.build_ctx(mc, grid, sp_base, inp, price_s, cr, trm, nmin, band_zone=band_zone,
                                      pv=None if pv is None else np.asarray(pv, float)[:n],
-                                     base_load=float(cfg.get("base_load_w", 400.0)),
+                                     base_load=float(self._base_series(cfg, [time.time()])[0]),
                                      export=float(cfg.get("export_price", 0.05)))
             if inp.get("price_gas") is not None:
                 ctx["price_gas"] = np.asarray(inp["price_gas"], float)[:n]
@@ -2384,7 +2604,10 @@ class EngineCore:
         prev = self._act.get("outlook") or {}
         # an outlook that failed (e.g. asked for right after a restart, before the first plan) is
         # retried on the next cycle instead of being kept for an hour
-        if now - float(self._act.get("outlook_t") or 0.0) < 3600 and prev and not prev.get("error"):
+        # an outlook made before the measured week was loaded (a restart) is redone once it is there:
+        # its calibration and fitted inputs were missing
+        early = bool(prev) and prev.get("week_loaded") is False and getattr(self, "_week", None) is not None
+        if now - float(self._act.get("outlook_t") or 0.0) < 3600 and prev and not prev.get("error") and not early:
             summary["outlook"] = self._act["outlook"]
             return
         try:
@@ -2518,12 +2741,13 @@ class EngineCore:
                "price_known": None if band is None else band[3],
                "pv50": None if pv is None else pv[0], "pv10": None if pv is None else pv[1],
                "pv90": None if pv is None else pv[2],
+               "base_w": self._base_series(cfg, grid),
                "dhw_P": dhw_P, "ev": ev, "sysd": (self._est.Ad, self._est.Bd), "p": self._p, "plant": self._sun_plant(cfg),
                "x0": np.asarray(self._est.T, float), "d0": np.asarray(self._est.d, float), "Pdd": Pd, "sd_b": sd_b,
                "zones": [{"id": z["id"], "name": z["name"]} for z in self.house.get("zones", [])],
                "cfg": {**ocfg, "pv_policy": self._pv_policy(cfg)}, "cal": (st.get("outlook_cal") or {}).get("factor") or {},
                "battery_soc": _numv(self._snum(cfg.get("battery_soc"))),
-               "battery": self._battery_settings(cfg), "sell": self._sell_series(cfg, grid),
+               "battery": self._battery_settings(cfg), "sell": self._sell_series(cfg, grid, buy=np.asarray(inp7["price"], float)),
                "battery_tradeoff": self._fresh_tradeoff(prev_out, now, cfg),
                "snap_strength": max(float(((self._act.get("outlook") or {}).get("cold_snap") or {}).get("strength") or 0.0),
                                     self._storm_strength(cfg))}
@@ -2535,6 +2759,7 @@ class EngineCore:
         ens_mod.log_outlook(st, ens["daily"], today.isoformat())
         ens_mod.update_cal(st, week, today)          # every run: picks up a day once its data are complete
         ens["cal"] = st.get("outlook_cal")
+        out["week_loaded"] = week is not None
         prev = set(st.get("alerts") or [])
         for a in ens["alerts"]:
             key = f'{a["zone"]}|{a["date"]}'
@@ -2580,8 +2805,15 @@ class EngineCore:
             if st is None:
                 return None
             return st.attributes.get(attribute) if attribute else st.state
-        return live_mod.build_live(cfg, self.house.get("zones", []), get_state, marker_on,
-                                   next_cycle_in_s=next_cycle_in_s, track=self._track)
+        out = live_mod.build_live(cfg, self.house.get("zones", []), get_state, marker_on,
+                                  next_cycle_in_s=next_cycle_in_s, track=self._track)
+        try:
+            if isinstance(out, dict):
+                out["energy"] = self.energy_live(cfg)
+        except Exception as err:          # noqa: BLE001 - diagnostics only
+            if isinstance(out, dict):
+                out["energy"] = {"error": repr(err)}
+        return out
     def water_cfg(self, cfg=None):
         """Water-meter config: extras 'water' dict, or the flat keys water_meter / water_tank_l / water_cold_c."""
         cfg = cfg if cfg is not None else self.cfg
@@ -3106,7 +3338,7 @@ class EngineCore:
                 out.append(float(np.nanmean(a[m])) if m.any() else (out[-1] if out else float(a[0])))
             return np.array(out)
         buy_h = hourly(price)
-        sell_h = hourly(self._sell_series(cfg, g))
+        sell_h = hourly(self._sell_series(cfg, g, buy=price))
         # solar surplus per hour from the last 7-day plan (pv - house), when there is one
         surplus = None
         o = self._act.get("outlook") or {}

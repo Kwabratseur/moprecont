@@ -95,7 +95,11 @@ def test_block_gives_the_current_hour_command_and_reason():
     blk = h._battery_block(CFG)
     assert blk["now"]["hour"] == 2 and blk["now"]["power_w"] == 2000
     assert blk["now"]["reason"].startswith("charge:")
-    assert blk["cmd"] == {"power_w": 2000, "min_soc_pct": 10.0, "grid_charge": True}
+    sched = blk["cmd"].pop("schedule")
+    assert blk["cmd"] == {"power_w": 2000, "min_soc_pct": 10.0, "grid_charge": True,
+                          "soc_next_pct": 50.0, "floor_pct": 10.0}             # 1.9.3: slot targets
+    # 1.10: the schedule behind the slot / reserve drivers, hourly here (no quarter re-plan)
+    assert sched["dt"][0] == 3600 and sched["p"][0] == 2000 and sched["soc"][0] == 50.0
     assert blk["control"] is True and blk["soc_kwh"] == 5.0
     assert blk["plan"]["week_saving_eur"] == 3.2 and blk["plan_t0"] == t0
     # own use never asks for grid charging
@@ -413,3 +417,59 @@ def test_health_flags_an_energy_counter_as_grid_power():
     out = []
     health.electric_checks(out, {"grid_power": ["sensor.w"]}, gs, None, None)
     assert not [x for x in out if x["id"] == "grid_power"]
+
+
+def test_battery_schedule_joins_quarters_and_hours():
+    from moprecont.engine import EngineCore
+    s = {"cap": 10.0}
+    t0 = 1_800_000_000 - 1_800_000_000 % 3600
+    short = {"plan_w": [1000, 1000, 0, 0], "t": [t0 + 900 * k for k in range(4)],
+             "soc_kwh": [5, 5.25, 5.5, 5.5, 5.5], "floor_kwh": [1] * 4, "grid_w": [1200, 1200, 0, 0]}
+    bp = {"plan_w": [0, -500, -500] + [0] * 30, "soc_kwh": [5, 5, 4.5, 4] + [4] * 30, "floor_kwh": [1] * 33,
+          "grid_w": [0] * 33}
+    sc = EngineCore._battery_schedule(s, bp, short, 0, t0)
+    assert sc["dt"][:4] == [900] * 4 and sc["t"][4] == t0 + 3600 and sc["dt"][4] == 3600
+    assert sc["p"][4] == -500 and sc["soc"][4] == 45.0 and sc["soc"][1] == 55.0
+    assert sc["t"][-1] < t0 + 26 * 3600
+    assert EngineCore._battery_schedule(s, {}, None, 0, t0) is None
+
+
+def test_step_targets_for_time_of_use_inverters():
+    from moprecont.engine import EngineCore
+    s = {"cap": 20.0}
+    short = {"soc_kwh": [10.0, 10.5, 11.0], "floor_kwh": [4.0, 4.0], "grid_w": [2100, 0]}
+    assert EngineCore._step_targets(s, {}, short, 5) == {"soc_next_pct": 52.5, "floor_pct": 20.0, "grid_w": 2100}
+    bp = {"soc_kwh": [1.0, 2.0, 3.0], "floor_kwh": [2.0, 2.0, 2.0]}
+    assert EngineCore._step_targets(s, bp, None, 1) == {"soc_next_pct": 15.0, "floor_pct": 10.0}
+    assert EngineCore._step_targets(s, {}, None, 0) == {}
+
+
+def test_sell_follows_buy_forecast_when_feed_in_has_none():
+    """1.10.2: a feed-in entity with only a current price (EnergyZero current hour) follows the buy
+    price forecast from its own value instead of staying flat."""
+    import types
+    from moprecont.engine import EngineCore
+    t0 = 1_800_000_000.0
+    grid = np.arange(t0, t0 + 6 * 3600, 3600.0)
+    buy_fc = [{"start": t0 + 3600 * k, "value": v} for k, v in enumerate([0.27, 0.28, 0.40, 0.48, 0.30, 0.25])]
+    states = {"sensor.buy": types.SimpleNamespace(state="0.27", attributes={"forecast": buy_fc}),
+              "sensor.sell": types.SimpleNamespace(state="0.16", attributes={"unit_of_measurement": "EUR/kWh"})}
+    eng = types.SimpleNamespace(_track={}, _st=lambda e: states.get(e))
+    for name in ("_sell_now", "_sell_series", "_sell_slope"):
+        setattr(eng, name, types.MethodType(getattr(EngineCore, name), eng))
+    eng._has_price_forecast = EngineCore._has_price_forecast
+    cfg = {"feed_in_entity": "sensor.sell", "price": "sensor.buy"}
+    ss = eng._sell_series(cfg, grid)
+    assert np.allclose(ss, [0.16, 0.17, 0.29, 0.37, 0.19, 0.14]), ss
+    assert eng._sell_info["derived"] and eng._sell_info["slope"] == 1.0
+    # a feed-in entity with its own forecast is used as is
+    states["sensor.sell"].attributes = {"forecast": [{"start": t0 + 3600 * k, "value": 0.1 * k} for k in range(6)]}
+    assert np.allclose(eng._sell_series(cfg, grid), [0.0, 0.1, 0.2, 0.3, 0.4, 0.5])
+    # 1.10.3: the plan's own buy series (HeatMind's price model) leads, also when the price entity is flat
+    states["sensor.sell"].attributes = {}
+    states["sensor.buy"].attributes = {"forecast": [{"start": t0 + 3600 * k, "value": 0.27} for k in range(6)]}
+    plan_buy = np.array([0.27, 0.30, 0.45, 0.47, 0.33, 0.26])
+    ss = eng._sell_series(cfg, grid, buy=plan_buy)
+    assert np.allclose(ss, [0.16, 0.19, 0.34, 0.36, 0.22, 0.15]), ss
+    # no feed-in entity: the fixed price, flat
+    assert np.allclose(eng._sell_series({"feed_in_price": 0.07}, grid), 0.07)

@@ -37,3 +37,14 @@ def test_incomplete_day_skipped_then_picked_up():
     assert ens.update_cal(st, wk, date(2026, 12, 6))["n"] == {}
     wk = _week(["2026-12-05"], 10.0)                      # later refresh: complete
     assert ens.update_cal(st, wk, date(2026, 12, 6))["n"] == {"1": 1}
+
+
+def test_week_not_loaded_keeps_the_calibration():
+    """Right after a restart the measured week is not loaded: the band factors and history stay."""
+    st = {"outlook_log": {"2026-12-05": {"1": [9.0, 10.0, 11.0, 2]}}}
+    wk = _week(["2026-12-05"], 10.0)
+    cal = ens.update_cal(st, wk, date(2026, 12, 6))
+    assert cal["n"] == {"1": 1}
+    assert ens.update_cal(st, None, date(2026, 12, 6)) == cal
+    assert st["outlook_cal"]["n"] == {"1": 1} and not st["outlook_cal"]["waiting"]
+    assert ens.update_cal(st, {"grid": wk["grid"]}, date(2026, 12, 6)) == cal
