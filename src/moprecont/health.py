@@ -778,6 +778,29 @@ def electric_checks(out, cfg, get_state, bat, outlook):
     if (bat or {}).get("control") and bcfg.get("power") and not bcfg.get("actual"):
         _chk(out, "battery_follow", "info", "Batterij wordt gestuurd zonder controle van het gemeten vermogen",
              "", "Kies het gemeten batterijvermogen in de batterij-instellingen: dan zet HeatMind de sturing uit als de batterij niet volgt.")
+    # EV configured but no charge plan reaches the outlook (issue B): without a 'current' entity
+    # HeatMind does not plan itself, and the plan/entity sensor must carry a HAEO 'forecast'
+    # attribute. Without one the outlook falls back to last week's measured pattern — or stays blind
+    # when no measured power sensor is configured either.
+    ev = ex.get("ev") or {}
+    if ev and not ev.get("current"):
+        pe = ev.get("plan") or ev.get("entity")
+        fc = None
+        if pe and get_state is not None:
+            try:
+                fc = get_state(pe, attribute="forecast")
+            except Exception:  # noqa: BLE001
+                fc = None
+        if not fc:
+            # a measured W source for the week-profile fallback: 'power' or 'entity' (the HAEO
+            # 'plan' sensor reports its state in kW, so it does not count as one)
+            measured = ev.get("power") or ev.get("entity")
+            _chk(out, "ev_plan", "info" if measured else "warn", "EV zonder laadplan in de vooruitblik",
+                 (f"{pe} heeft geen forecast-attribuut; " if pe else "geen plan-sensor ingesteld; ")
+                 + ("de vooruitblik gebruikt het gemeten EV-patroon van afgelopen week."
+                    if measured else "de vooruitblik ziet het EV-verbruik niet (ev_h = 0)."),
+                 "Zet onder Opties → Apparaten → EV een HAEO-sensor met forecast-attribuut bij 'plan', "
+                 "of vul de laadstroom-entiteit in ('current') zodat HeatMind zelf plant.")
     # sell above buy: arbitrage without limit
     pn, sn = (bat or {}).get("price_now"), (bat or {}).get("sell_now")
     if pn is not None and sn is not None and sn > pn + 0.02:

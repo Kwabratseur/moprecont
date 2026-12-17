@@ -111,6 +111,28 @@ def _num(state):
     return None if state is None else _numv(state.state)
 
 
+def ev_outlook_series(evx, week, grid):
+    """EV power (W) per grid step for the 7-day outlook.
+
+    The charge plan (``extras.ev.plan`` points {t, w}) is authoritative where it covers. Without plan
+    points the outlook used to fall back to zeros and was blind to the car (issue B: ev_h = 0 for all
+    168 h while the charger did charge) — then last week's measured EV power at the same time of the
+    week (the week dataset's "ev" series, recorded from the configured power/entity/plan sensor) is
+    used instead. Beyond the plan's last point (+1 h) the existing 0 remains: extending the historical
+    pattern past a controlled plan could double-count the EV load in the battery plan. Without plan
+    and without the week series the result is 0, exactly as before.
+    """
+    grid = np.asarray(grid, float)
+    evx = evx or {}
+    pts = [(float(q["t"]), float(q["w"])) for q in (evx.get("plan") or []) if q.get("w") is not None]
+    ev = week_mod.week_profile(week, "ev", grid, 0.0)
+    if pts:
+        ts = np.array([t for t, _ in pts])
+        k = np.clip(np.searchsorted(ts, grid, side="right") - 1, 0, len(pts) - 1)
+        ev = np.where(grid < ts[-1] + 3600, np.array([pts[i][1] for i in k]), 0.0)
+    return ev
+
+
 class EngineCore:
     """One MPC cycle per call of run_cycle(); fit, outlook and bookkeeping. No I/O: see the hooks."""
 
@@ -209,8 +231,9 @@ class EngineCore:
         if cfg.get("buffer_temp") or ex.get("buffer_temp"):
             src["buffer"] = (cfg.get("buffer_temp") or ex.get("buffer_temp"), None)
         ev = ex.get("ev") or {}
-        if ev.get("entity") or ev.get("plan"):
-            src["ev"] = (ev.get("entity") or ev.get("plan"), None)
+        ev_pow = ev.get("power") or ev.get("entity") or ev.get("plan")   # measured car power (W)
+        if ev_pow:
+            src["ev"] = (ev_pow, None)
         if ev.get("soc"):
             src["ev_soc"] = (ev["soc"], None)
         if cfg.get("master"):
@@ -1716,8 +1739,9 @@ class EngineCore:
     def _house_parts(self, cfg):
         """Heat pump and car power now (W, 0 when not configured)."""
         hp = self._kw_aware(cfg.get("hp_power")) or 0.0
-        evp = ((cfg.get("extras") or {}).get("ev") or {}).get("power")
-        ev = self._kw_aware(evp) or 0.0
+        evc = (cfg.get("extras") or {}).get("ev") or {}
+        # measured car power: the device form's "power" first, then the legacy "entity" / "plan"
+        ev = self._kw_aware(evc.get("power") or evc.get("entity") or evc.get("plan")) or 0.0
         return hp, ev
 
     def _house_load(self, cfg):
@@ -2737,12 +2761,7 @@ class EngineCore:
         Qv = week_mod.week_profile(week, "Qv", grid, float(np.asarray(inp7["Qv"])[0]))
         dhw_P = week_mod.week_profile(week, "dhw_P", grid, 0.0) if week and "dhw_P" in week else np.zeros(N)
         evx = (self._extras_cache or {}).get("ev") or {}
-        pts = [(float(q["t"]), float(q["w"])) for q in evx.get("plan") or [] if q.get("w") is not None]
-        ev = np.zeros(N)
-        if pts:
-            ts = np.array([t for t, _ in pts])
-            k = np.clip(np.searchsorted(ts, grid, side="right") - 1, 0, len(pts) - 1)
-            ev = np.where(grid < ts[-1] + 3600, np.array([pts[i][1] for i in k]), 0.0)
+        ev = ev_outlook_series(evx, week, grid)   # plan where it covers, else last week's measured EV power
         band = getattr(self, "_price_band", None)
         Pd = np.diag(self._est.P)[mc.NX:] if getattr(self._est, "P", None) is not None else np.full(mc.NZ, 100.0 ** 2)
         ring = self._act.get("past_ring") or {}

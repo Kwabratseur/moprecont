@@ -94,8 +94,9 @@ def build_live(cfg, zones, get_state, marker_on, next_cycle_in_s=None, track=Non
     if boiler.get("entity"):
         live["tank_sp"] = _num(get_state(boiler["entity"]))
     evc = ex.get("ev") or {}
-    if evc.get("entity") or evc.get("plan"):
-        live["ev_w"] = _num(get_state(evc.get("entity") or evc.get("plan")))
+    ev_pow = evc.get("power") or evc.get("entity") or evc.get("plan")   # measured car power (W)
+    if ev_pow:
+        live["ev_w"] = _num(get_state(ev_pow))
     if evc.get("soc"):
         live["ev_soc"] = _num(get_state(evc["soc"]))
     if cfg.get("hp_capacity_kw") and live.get("hp_power_w"):

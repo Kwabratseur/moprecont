@@ -76,7 +76,7 @@ def week_spec(cfg, house):
             ("blind", bl.get("entity"), attr("current_position")),
             ("tank", boiler.get("tank") or cfg.get("dhw_tank"), st), ("tank_sp", boiler.get("entity"), st),
             ("rh_shower", next((r.get("humidity") for r in cfg.get("rooms") or [] if r.get("shower")), None), st),
-            ("ev", ev.get("entity") or ev.get("plan"), st), ("ev_soc", ev.get("soc"), st),
+            ("ev", ev.get("power") or ev.get("entity") or ev.get("plan"), st), ("ev_soc", ev.get("soc"), st),
             # fit dataset (fitdata.py): compressor, PV now, master thermostat state
             ("comp", cfg.get("hp_compressor"), st), ("T_o_fb", cfg.get("t_out_fallback"), st),
             ("T_att", next(iter(_as_list(cfg.get("t_attic") or (cfg.get("house") or {}).get("attic"))), None), st), ("solcast", cfg.get("solcast_now"), st),
