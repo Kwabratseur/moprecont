@@ -27,6 +27,13 @@ jobs:
         testcase: [bestest_hydronic_heat_pump, twozone_apartment_hydronic, bestest_hydronic,
                    multizone_residential_hydronic, bestest_air]
         day: [350, 340]
+        include:
+          # official scenario tags (bench/data/days.json) side by side with the custom windows,
+          # on the same weather window; price profile comes from the scenario
+          - {testcase: twozone_apartment_hydronic, day: 350, scenario: official_constant}
+          - {testcase: twozone_apartment_hydronic, day: 350, scenario: official_winter_typical}
+          - {testcase: twozone_apartment_hydronic, day: 350, scenario: official_winter_peak}
+          - {testcase: twozone_apartment_hydronic, day: 350, scenario: official_autumn_typical}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -47,20 +54,22 @@ jobs:
           fi
           dpkg-deb -x /tmp/gf.deb /tmp/gf
           cp -a /tmp/gf/usr/lib/x86_64-linux-gnu/libgfortran.so.4* /tmp/gflib/
-      - name: BOPTEST ${{ matrix.testcase }} day ${{ matrix.day }}
+      - name: BOPTEST ${{ matrix.testcase }} day ${{ matrix.day }}${{ matrix.scenario && format(' scenario {0}', matrix.scenario) }}
         env:
           MOPRECONT_BOPTEST_LIBDIR: /tmp/gflib
         run: |
-          extra=""
+          extra=""; scen=""
           if [ "${{ matrix.testcase }}" = "multizone_residential_hydronic" ]; then extra="--lumped-fit"; fi
+          if [ -n "${{ matrix.scenario }}" ]; then scen="--scenario ${{ matrix.scenario }}"; fi
+          tag="d${{ matrix.day }}"; [ -n "${{ matrix.scenario }}" ] && tag="${{ matrix.scenario }}"
           python -m bench.run_boptest --testcase "${{ matrix.testcase }}" --start-day ${{ matrix.day }} \
-              --ident-days 3 --eval-days 7 --out "/tmp/bop_${{ matrix.testcase }}_${{ matrix.day }}.json" $extra
+              --ident-days 3 --eval-days 7 $scen --out "/tmp/bop_${{ matrix.testcase }}_${tag}.json" $extra
           # the logs are large; the card needs only the summary
           python -c "import json,sys;p=sys.argv[1];d=json.load(open(p));d.pop('logs',None);json.dump(d,open(p,'w'))" \
-              "/tmp/bop_${{ matrix.testcase }}_${{ matrix.day }}.json"
+              "/tmp/bop_${{ matrix.testcase }}_${tag}.json"
       - uses: actions/upload-artifact@v4
         with:
-          name: bop-${{ matrix.testcase }}-${{ matrix.day }}
+          name: bop-${{ matrix.testcase }}-${{ matrix.day }}${{ matrix.scenario }}
           path: /tmp/bop_*.json
 
   battery:
