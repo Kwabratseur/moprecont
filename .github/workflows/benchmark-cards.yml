@@ -27,6 +27,10 @@ jobs:
         testcase: [bestest_hydronic_heat_pump, twozone_apartment_hydronic, bestest_hydronic,
                    multizone_residential_hydronic, bestest_air]
         day: [350, 340]
+        # empty scenario = the original custom weather window; the include entries below set a
+        # real scenario, which would overwrite this value, so they become separate matrix jobs
+        # instead of merging into the (twozone, 350) combination
+        scenario: [""]
         include:
           # official scenario tags (bench/data/days.json) side by side with the custom windows,
           # on the same weather window; price profile comes from the scenario
@@ -110,9 +114,10 @@ jobs:
           v=$(python -c "import moprecont;print(moprecont.__version__)")
           python -m bench.cards battery --out docs/battery_benchmark.png /tmp/res/battery-bench/battery_bench.json
           n=$(ls /tmp/res/bop-*/*.json 2>/dev/null | wc -l)
-          echo "BOPTEST results: $n of 10"
+          echo "BOPTEST results: $n of 14"
           # only replace the BOPTEST card with a complete set of runs
-          if [ "$n" = "10" ]; then
+          # (5 cases x 2 custom windows + 4 official scenario runs)
+          if [ "$n" = "14" ]; then
             python -m bench.cards boptest --version "$v" --out docs/boptest_benchmark.png /tmp/res/bop-*/*.json
           fi
           echo "VERSION=$v" >> "$GITHUB_ENV"
