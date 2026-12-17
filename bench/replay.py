@@ -134,7 +134,7 @@ def load_goals():
         return {k: (dict(v) if isinstance(v, dict) else v) for k, v in DEFAULT_GOALS.items()}
 
 
-def synthetic_year(days, step_s, seed=20261213):
+def synthetic_year(days, step_s, seed=20261213, price_profile=None):
     """Seeded synthetic series for a full year: seasonal weather (cold winters, warm summers),
     dynamic tariffs with a daily peak, 3.9 kWp solar by season, base load with peaks, and
     logical device profiles — heat pump (4.3 kW th, weather curve, morning DHW), EV (75 kWh,
@@ -152,6 +152,9 @@ def synthetic_year(days, step_s, seed=20261213):
     price = np.where((hod >= 17) & (hod < 21), 0.60, np.where((hod >= 7) & (hod < 23), 0.30, 0.15))
     price = np.where((hod >= 11) & (hod < 16) & (doy > 120) & (doy < 250), 0.02, price)  # cheap solar spring/summer
     price += rng.normal(0, 0.01, n)
+    if price_profile is not None:   # scenario price (bench/data/days.json): tile the 24 h profile, no noise
+        prof = np.asarray(price_profile, float)
+        price = prof[(np.arange(n) * int(step_s) // 3600) % len(prof)]
     sun_elev = np.clip(np.sin((hod - 6) / 12 * np.pi), 0, None) * (hod >= 6) * (hod < 18)
     solar = 3900.0 * sun_elev * np.clip(np.sin((doy - 80) / 365.0 * np.pi), 0.15, 1.0) * (1 + rng.normal(0, 0.05, n))
     base = 400 + 500 * ((hod >= 7) & (hod < 9)) + 900 * ((hod >= 18) & (hod < 22)) + rng.normal(0, 40, n)
@@ -406,7 +409,7 @@ def run_parallel(args, n):
     for p in procs:
         p.wait()
 
-    rep = {"days": args.days, "step_s": args.step_s, "seed": args.seed, "cycles": n,
+    rep = {"days": args.days, "step_s": args.step_s, "seed": args.seed, "cycles": n, "scenario": sc_name,
            "workers": nw, "seconds": round(time.time() - t_start, 1), "parts": []}
     ok = True
     for w in range(nw):
@@ -455,9 +458,22 @@ def main():
     ap.add_argument("--workers", type=int, default=1,
                     help="split the year over N parallel worker processes (~75%% of CPU), merge live+report")
     ap.add_argument("--outlook", action="store_true", help="also run the hourly 7-day outlook (slow)")
+    ap.add_argument("--scenario", default=None,
+                    help="named scenario from bench/data/days.json: its 24 h price profile replaces the "
+                         "synthetic tariff (weather/solar/load stay synthetic). Default: synthetic tariff")
     args = ap.parse_args()
 
-    Y = synthetic_year(args.days, args.step_s, args.seed)
+    prof = None
+    sc_name = None
+    if args.scenario:
+        from bench.scenarios import get_scenario, price_profile
+        sc = get_scenario(args.scenario)
+        prof = price_profile(sc)
+        sc_name = {"name": args.scenario, "tags": sc.get("tags", [])}
+        print(f"scenario {args.scenario} tags={sc.get('tags', [])} price: "
+              f"min={prof.min():.3f} max={prof.max():.3f} mean={prof.mean():.3f} EUR/kWh")
+
+    Y = synthetic_year(args.days, args.step_s, args.seed, price_profile=prof)
     n = Y["n"]
     if args.workers > 1 and args.slice is None:
         raise SystemExit(run_parallel(args, n))
@@ -603,6 +619,7 @@ def main():
     violations["backup"] = [x for x in inc if x.get("kind") in ("power_cut", "doubt")]
     report = {
         "days": args.days, "step_s": args.step_s, "seed": args.seed, "cycles": count,
+        "scenario": sc_name,
         "slice": [start, start + count],
         "seconds": round(time.perf_counter() - t_start, 1),
         "cost_plan": round(cost_plan, 2), "cost_base": round(cost_base, 2),

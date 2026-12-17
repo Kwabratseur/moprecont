@@ -28,6 +28,11 @@ ORDER = list(SYSTEMS)
 WINDOW = {350.0: "cold week d350", 340.0: "cold snap d340"}
 
 
+def _window_label(r):
+    sc = r.get("scenario") or {}
+    return sc.get("name") or WINDOW.get(float(r["start_day"]), f"d{int(float(r['start_day']))}")
+
+
 def _canvas(title, sub, version=None):
     fig = plt.figure(figsize=(19.2, 10.8), dpi=100)
     fig.patch.set_facecolor(BG)
@@ -66,7 +71,7 @@ def boptest(results, out, version=None):
         b, m, d = r["baseline"], r["mpc"], r["delta_cost_pct"]
         rm = (r.get("fit") or {}).get("rmse_all")
         ax.text(70, y, r["testcase"], color=FG, fontsize=14, family=MONO, va="center")
-        ax.text(480, y, WINDOW.get(float(r["start_day"]), f"day {r['start_day']:.0f}"), color=DIM, fontsize=13,
+        ax.text(480, y, _window_label(r), color=DIM, fontsize=13,
                 family=SANS, va="center")
         ax.text(660, y, SYSTEMS.get(r["testcase"], ""), color=DIM, fontsize=13, family=SANS, va="center")
         ax.text(1050, y, f"RMSE {rm:.2f} K" if rm is not None else "prior", color=DIM, fontsize=13, family=SANS,

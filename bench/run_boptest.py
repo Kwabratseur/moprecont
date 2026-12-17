@@ -289,11 +289,18 @@ def run_mpc(env, weather, schedule, p, plant, start, days, step_s, weather_start
 
 
 def main():
+    from bench.scenarios import DEFAULT_SCENARIO, get_scenario, list_scenarios, price_profile
     ap = argparse.ArgumentParser()
     ap.add_argument("--testcase", default="twozone_apartment_hydronic")
-    ap.add_argument("--start-day", type=float, default=350.0)
-    ap.add_argument("--ident-days", type=float, default=3.0)
-    ap.add_argument("--eval-days", type=float, default=7.0)
+    ap.add_argument("--scenario", default=DEFAULT_SCENARIO,
+                    help="named scenario from bench/data/days.json (custom windows + official day-ahead "
+                         "days); provides start-day/ident/eval defaults and the 24 h price profile. "
+                         "Use --list-scenarios to see them")
+    ap.add_argument("--list-scenarios", action="store_true", help="list scenarios (optionally with --tag) and exit")
+    ap.add_argument("--tag", default=None, help="filter --list-scenarios by tag")
+    ap.add_argument("--start-day", type=float, default=None)
+    ap.add_argument("--ident-days", type=float, default=None)
+    ap.add_argument("--eval-days", type=float, default=None)
     ap.add_argument("--step", type=float, default=3600.0)
     ap.add_argument("--no-fit", action="store_true",
                     help="skip identification, run MPC with the prior model (test cases without per-zone heat output)")
@@ -305,6 +312,23 @@ def main():
                     help="fast CI gate: short identification/eval and a pass/fail check of delta_cost "
                          "against GATE_MAX_DELTA_COST_PCT (exit 1 on failure)")
     args = ap.parse_args()
+    if args.list_scenarios:
+        for n in list_scenarios(tag=args.tag):
+            sc = get_scenario(n)
+            print(f"{n:28s} tags={','.join(sc.get('tags', [])):30s} start_day={sc.get('start_day')} "
+                  f"ident={sc.get('ident_days')} eval={sc.get('eval_days')} price={sc.get('price')}")
+        return
+    sc = get_scenario(args.scenario)
+    # scenario provides defaults; explicit CLI flags still win
+    if args.start_day is None:
+        args.start_day = float(sc.get("start_day", 350.0))
+    if args.ident_days is None:
+        args.ident_days = float(sc.get("ident_days", 3.0))
+    if args.eval_days is None:
+        args.eval_days = float(sc.get("eval_days", 7.0))
+    prof = price_profile(sc)          # 24 h EUR/kWh
+    print(f"scenario {args.scenario} tags={sc.get('tags', [])} price: "
+          f"min={prof.min():.3f} max={prof.max():.3f} mean={prof.mean():.3f} EUR/kWh")
     if args.gate:
         # fast settings for CI: enough to see the controller's behaviour, not the full week
         args.ident_days = min(args.ident_days, 2.5)   # >= 3 fit segments of 24 h
@@ -333,7 +357,7 @@ def main():
         print("no-fit mode: MPC runs on the prior model")
     else:
         print("identification (excitation + fit_building) ...")
-        env = BoptestEnv(args.testcase, step_s=900)
+        env = BoptestEnv(args.testcase, step_s=900, price_profile=prof)
         d = run_identification(env, weather, start_ident, args.ident_days, 900.0, n_model, (20.0, 18.0),
                                lumped=lumped)
         tau_est = mc.estimate_tau(d["Tz"], d["T_o"], d.get("Qsrc"))
@@ -356,7 +380,7 @@ def main():
     except Exception as e:  # noqa: BLE001
         print("  mass tau: n/a", e)
     print("baseline schedule scan ...")
-    env = BoptestEnv(args.testcase, step_s=900)
+    env = BoptestEnv(args.testcase, step_s=900, price_profile=prof)
     env.reset(start_time=start_eval, period_s=args.eval_days * DAY)
     schedule = []
     while True:
@@ -368,20 +392,21 @@ def main():
     schedule = np.array(schedule)[: int(args.eval_days * DAY / 900.0)]
 
     print(f"baseline controller, {args.eval_days:.0f} days ...")
-    env = BoptestEnv(args.testcase, step_s=args.step)
+    env = BoptestEnv(args.testcase, step_s=args.step, price_profile=prof)
     kpi_base, log_base = run_baseline(env, start_eval, args.eval_days, args.step, schedule)
     print(f"  energy={kpi_base['energy_kwh']:.1f} kWh cost={kpi_base['cost_eur']:.2f} EUR "
           f"kh_under={kpi_base['kh_under']:.2f} kh_over={kpi_base['kh_over']:.2f}")
 
     print(f"moprecont MPC (receding horizon, step {args.step:.0f}s) ...")
-    env = BoptestEnv(args.testcase, step_s=args.step)
+    env = BoptestEnv(args.testcase, step_s=args.step, price_profile=prof)
     kpi_mpc, log_mpc, _ = run_mpc(env, weather, schedule, p_fit, plant,
                                   start_eval, args.eval_days, args.step, weather_start=start_ident,
                                   apply_all=lumped)
     print(f"  energy={kpi_mpc['energy_kwh']:.1f} kWh cost={kpi_mpc['cost_eur']:.2f} EUR "
           f"kh_under={kpi_mpc['kh_under']:.2f} kh_over={kpi_mpc['kh_over']:.2f}")
 
-    out = {"testcase": args.testcase, "start_day": args.start_day,
+    out = {"testcase": args.testcase, "scenario": {"name": args.scenario, "tags": sc.get("tags", [])},
+           "start_day": args.start_day,
            "ident_days": args.ident_days, "eval_days": args.eval_days, "step_s": args.step,
            "fit": {"rmse_all": sc["rmse_all"], "unc": sc.get("unc"),
                    "k_env": float(p_fit["k_env"][0])},

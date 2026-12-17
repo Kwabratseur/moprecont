@@ -1,0 +1,35 @@
+{
+ "_about": "Named bench scenarios. 'custom' entries are the historical bench windows (rule-based price, BOPTEST weather start day); 'official' entries use real NL day-ahead days from nl_dayahead_weeks.json (v0.6.0 public market data) or a constant price. Tags: custom|official, constant|rule|dynamic, peak|typical. price profiles are 24 h (hourly EUR/kWh); run_boptest maps them onto the weather year via hour-of-day, replay tiles them over the synthetic year.",
+ "scenarios": {
+  "custom_cold_week": {
+   "tags": ["custom", "rule", "typical"],
+   "start_day": 350.0, "ident_days": 3.0, "eval_days": 7.0,
+   "price": {"kind": "rule", "day": 0.30, "night": 0.15, "peak": 0.60, "peak_hours": [17, 20]}
+  },
+  "custom_cold_snap": {
+   "tags": ["custom", "rule", "peak"],
+   "start_day": 340.0, "ident_days": 3.0, "eval_days": 7.0,
+   "price": {"kind": "rule", "day": 0.30, "night": 0.15, "peak": 0.60, "peak_hours": [17, 20]}
+  },
+  "official_constant": {
+   "tags": ["official", "constant", "typical"],
+   "start_day": 350.0, "ident_days": 3.0, "eval_days": 7.0,
+   "price": {"kind": "const", "value": 0.30}
+  },
+  "official_winter_peak": {
+   "tags": ["official", "dynamic", "peak"],
+   "start_day": 350.0, "ident_days": 3.0, "eval_days": 7.0,
+   "price": {"kind": "dayahead", "week": "winter", "day": 2}
+  },
+  "official_winter_typical": {
+   "tags": ["official", "dynamic", "typical"],
+   "start_day": 350.0, "ident_days": 3.0, "eval_days": 7.0,
+   "price": {"kind": "dayahead", "week": "winter", "day": 0}
+  },
+  "official_autumn_typical": {
+   "tags": ["official", "dynamic", "typical"],
+   "start_day": 350.0, "ident_days": 3.0, "eval_days": 7.0,
+   "price": {"kind": "dayahead", "week": "autumn", "day": 1}
+  }
+ }
+}

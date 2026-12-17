@@ -167,7 +167,8 @@ class BoptestEnv:
 
     def __init__(self, testcase="twozone_apartment_hydronic", step_s=900, comfort=(20.0, 24.0),
                  price_day=0.30, price_night=0.15, price_peak=0.60, peak_hours=(17, 20),
-                 thermal_price=None, thermal_factor=0.5, cache_dir=None, lib_dir=None):
+                 thermal_price=None, thermal_factor=0.5, cache_dir=None, lib_dir=None,
+                 price_profile=None):
         fmpy = __import__("fmpy")  # optional dependency (extra "bench")
         self.spec = TESTCASES[testcase]
         self.testcase = testcase
@@ -175,6 +176,8 @@ class BoptestEnv:
         self.comfort = comfort
         self.price_day, self.price_night, self.price_peak = price_day, price_night, price_peak
         self.peak_hours = peak_hours
+        # optional 24 h price profile (EUR/kWh) from bench/scenarios.py; overrides the rule above
+        self.price_profile = None if price_profile is None else np.asarray(price_profile, float)
         # thermal energy (gas/boiler, q_energy) follows the same time-varying price signal as
         # electricity, scaled by thermal_factor (gas is cheaper per kWh than electricity)
         self.thermal_price = thermal_price   # None -> price_at(t) * thermal_factor
@@ -265,6 +268,8 @@ class BoptestEnv:
 
     def price_at(self, t):
         hour = (t / 3600.0) % 24.0
+        if self.price_profile is not None and len(self.price_profile):
+            return float(self.price_profile[int(hour) % len(self.price_profile)])
         if self.peak_hours[0] <= hour < self.peak_hours[1]:
             return self.price_peak
         return self.price_day if 7.0 <= hour < 23.0 else self.price_night
