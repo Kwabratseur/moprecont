@@ -268,8 +268,9 @@ class BoptestEnv:
 
     def price_at(self, t):
         hour = (t / 3600.0) % 24.0
-        if self.price_profile is not None and len(self.price_profile):
-            return float(self.price_profile[int(hour) % len(self.price_profile)])
+        prof = getattr(self, "price_profile", None)   # tests bouwen de env via object.__new__
+        if prof is not None and len(prof):
+            return float(prof[int(hour) % len(prof)])
         if self.peak_hours[0] <= hour < self.peak_hours[1]:
             return self.price_peak
         return self.price_day if 7.0 <= hour < 23.0 else self.price_night

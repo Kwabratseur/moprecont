@@ -1672,6 +1672,24 @@ class EngineCore:
             return None
         return 0.95 * fw - (gw - float(own_w or 0.0))
 
+    def fuse_guard_now(self, cfg=None, margin_w=300.0):
+        """Live-tick fuse guard (1.12.3): headroom from the *current* grid reading (the 15-min cycle's
+        clamp is too slow for a fast-rising load). Returns {"fuse_w", "headroom_w", "clamp_w"} where
+        clamp_w is the battery charge cap to write now — only set when headroom < margin_w, else None.
+        None entirely without a fuse or grid meter."""
+        from . import battery as bat_mod
+        cfg = cfg if cfg is not None else self._effective_cfg()
+        fw = bat_mod.fuse_w(cfg)
+        if not fw:
+            return None
+        head = self._fuse_headroom(cfg, max(self._battery_actual_w(cfg), 0.0))
+        if head is None:
+            return None
+        out = {"fuse_w": round(float(fw), 1), "headroom_w": round(float(head), 1), "clamp_w": None}
+        if head < margin_w:
+            out["clamp_w"] = round(max(0.0, float(head)), 1)
+        return out
+
     def _base_series(self, cfg, grid):
         from . import houseload as hl
         return hl.series(self._track.get("house_load"), grid, float(cfg.get("base_load_w", 400.0)))
