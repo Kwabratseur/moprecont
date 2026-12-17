@@ -24,7 +24,9 @@ def _action(p, grid):
     if p > CHARGE_W:
         return "charge_grid" if (grid is None or grid > CHARGE_W) else "charge"
     if p < -CHARGE_W:
-        return "discharge"
+        # discharge that exports to the grid (planned grid power negative) is a sell, not just
+        # covering the house: it needs an export-allowing work mode on the inverter (1.12.4)
+        return "sell" if (grid is not None and grid < -CHARGE_W) else "discharge"
     return "hold"
 
 
@@ -60,9 +62,12 @@ def _segments(st, soc_now):
             g["soc"] = s["soc"]
             g["floor"] = s["floor"]          # the floor where the segment ends (the plan stays above it)
             g["power"] = max(g["power"], abs(s["p"]))
+            if s["grid"] is not None:       # most negative planned grid power = peak export of the segment
+                g["grid"] = min(g.get("grid", 0.0), s["grid"])
         else:
             segs.append({"start": s["t"], "end": s["t"] + s["dt"], "action": a, "soc": s["soc"],
                          "floor": s["floor"], "power": abs(s["p"]),
+                         "grid": s["grid"] if s["grid"] is not None else 0.0,
                          "soc_start": segs[-1]["soc"] if segs else soc_now})
     return segs
 
@@ -73,22 +78,27 @@ def _merge(segs, i, j):
     money to miss), else a discharge wins over a hold (a hold is a discharge down to its own
     charge)."""
     a, b = (segs[i], segs[j]) if i < j else (segs[j], segs[i])
-    rank = {"charge_grid": 3, "charge": 2, "discharge": 1, "hold": 0}
+    # a charge wins over everything (it costs money to miss); a sell ranks with discharge — selling
+    # is revenue, so it must not be merged away in favour of a hold (1.12.4)
+    rank = {"charge_grid": 4, "charge": 3, "sell": 2, "discharge": 1, "hold": 0}
     act = a["action"] if rank[a["action"]] >= rank[b["action"]] else b["action"]
+    dis_like = act in ("discharge", "sell")
     m = {"start": a["start"], "end": b["end"], "action": act,
-         "soc": b["soc"] if act != "discharge" else min(a["soc"], b["soc"]),
+         "soc": b["soc"] if not dis_like else min(a["soc"], b["soc"]),
          "floor": b["floor"], "power": max(a["power"], b["power"]),
+         "grid": min(a.get("grid", 0.0), b.get("grid", 0.0)),
          "soc_start": a["soc_start"]}
     lo = min(i, j)
     segs[lo:lo + 2] = [m]
 
 
-def _fit(segs, n):
-    """At most n segments: merge the shortest one (never the one running now) into the neighbour
-    with the same action, else into the shorter neighbour."""
+def _fit(segs, n, protect=1):
+    """At most n segments: merge the shortest one into the neighbour with the same action, else into
+    the shorter neighbour. The first ``protect`` segments are never merged away: segment 0 runs
+    now, and with high forecast uncertainty the next ones are the short near-term blocks (1.12.4)."""
     segs = list(segs)
     while len(segs) > n:
-        cand = range(1, len(segs))
+        cand = range(protect, len(segs))
         k = min(cand, key=lambda q: segs[q]["end"] - segs[q]["start"])
         nb = [q for q in (k - 1, k + 1) if 0 <= q < len(segs)]
         same = [q for q in nb if segs[q]["action"] == segs[k]["action"]]
@@ -110,26 +120,60 @@ def slot_values(seg, soc_now, max_charge_w, max_discharge_w):
     if a in ("charge_grid", "charge"):
         tgt = max(seg["soc"], (seg.get("soc_start") or 0.0) + 1.0)
         return {"grid": a == "charge_grid", "soc": int(min(100, math.ceil(tgt))),
-                "power": float(max_discharge_w), "charge_w": min(float(max_charge_w), seg["power"])}
-    if a == "discharge":
+                "power": float(max_discharge_w), "charge_w": min(float(max_charge_w), seg["power"]),
+                "sell_w": 0.0}
+    if a in ("discharge", "sell"):
         # the target charge bounds how much the battery gives; the power is not capped at the predicted
         # house load (1.10.4): the battery covers what the house really uses until it reaches the
-        # target, and the next re-plan spreads what is left (a capped slot left the grid covering the rest)
+        # target, and the next re-plan spreads what is left (a capped slot left the grid covering the rest).
+        # a sell segment additionally exports: sell_w is the planned feed-in (W), the inverter needs an
+        # export-allowing work mode for it (1.12.4)
         tgt = max(seg["floor"], seg["soc"])
+        sell_w = max(0.0, -float(seg.get("grid") or 0.0)) if a == "sell" else 0.0
         return {"grid": False, "soc": int(max(math.ceil(seg["floor"]), math.floor(tgt))),
-                "power": float(max_discharge_w), "charge_w": 0.0}
+                "power": float(max_discharge_w), "charge_w": 0.0, "sell_w": round(sell_w)}
     hold = seg.get("soc_start") if seg.get("soc_start") is not None else seg["soc"]
-    return {"grid": False, "soc": int(min(100, math.ceil(hold))), "power": 0.0, "charge_w": 0.0}
+    return {"grid": False, "soc": int(min(100, math.ceil(hold))), "power": 0.0, "charge_w": 0.0,
+            "sell_w": 0.0}
+
+
+def _split_near(segs, now, step_min, max_near=3):
+    """Cut segments at the boundaries now + 15 / 30 min (rounded to ``step_min``), so with high
+    forecast uncertainty the near term gets its own short slots — every slot is then a fresh
+    15-45 min window to do something smarter about (1.12.4). Returns (segments, protect): the
+    number of near-term segments _fit must never merge away."""
+    if not segs:
+        return segs, 1
+    base = int(now // (step_min * 60)) * step_min * 60
+    bounds = []
+    for k in range(1, max_near):
+        b = int((base + k * 15 * 60) // (step_min * 60)) * step_min * 60
+        if b > now and b not in bounds:
+            bounds.append(b)
+    out = []
+    for g in segs:
+        cuts = [b for b in bounds if g["start"] < b < g["end"]]
+        if not cuts:
+            out.append(g)
+            continue
+        start = g["start"]
+        for b in cuts:
+            out.append({**g, "start": start, "end": b})
+            start = b
+        out.append({**g, "start": start, "end": g["end"]})
+    protect = max(1, min(max_near, sum(1 for g in out if g["start"] < now + 45 * 60)))
+    return out, protect
 
 
 def slot_plan(sched, n_slots, soc_now, now=None, max_charge_w=5000.0, max_discharge_w=5000.0,
-              step_min=5, keep=None):
+              step_min=5, keep=None, uncertainty=0.0):
     """The next 24 h of the plan as ``n_slots`` time slots, sorted by start time of day.
 
-    Returns ``{"slots": [{"start": "HH:MM", "grid", "soc", "power", "charge_w", "action"}],
+    Returns ``{"slots": [{"start": "HH:MM", "grid", "soc", "power", "charge_w", "sell_w", "action"}],
     "now": index of the slot running now, "current": its start epoch}``. ``keep`` = the previous
     result's ``current`` (epoch): while the action running now continues, its slot keeps that start,
-    so a plan that did not change writes nothing new."""
+    so a plan that did not change writes nothing new. ``uncertainty`` 0..1: above 0.5 the next 15-45
+    min are written as short slots of their own instead of being merged into one long block (1.12.4)."""
     now = time.time() if now is None else float(now)
     st = steps(sched, now)
     if not st or n_slots < 1:
@@ -141,7 +185,10 @@ def slot_plan(sched, n_slots, soc_now, now=None, max_charge_w=5000.0, max_discha
     end = segs[0]["start"] + 24 * 3600.0
     segs = [g for g in segs if g["start"] < end]
     segs[-1]["end"] = min(segs[-1]["end"], end)
-    segs = _fit(segs, n_slots)
+    protect = 1
+    if uncertainty >= 0.5:
+        segs, protect = _split_near(segs, now, step_min)
+    segs = _fit(segs, n_slots, protect=protect)
     # two segments in the same slot-time step: the later one wins
     rows = []
     for g in segs:
@@ -182,6 +229,6 @@ def reserve_target(sched, soc_now, now=None):
     a = _action(s["p"], s["grid"])
     if a in ("charge_grid", "charge"):
         return {"reserve": int(min(100, math.ceil(max(s["soc"], soc_now + 1.0)))), "grid": a == "charge_grid", "action": a}
-    if a == "discharge":
+    if a in ("discharge", "sell"):
         return {"reserve": int(max(0, math.ceil(s["floor"]))), "grid": False, "action": a}
     return {"reserve": int(min(100, math.ceil(soc_now))), "grid": False, "action": a}

@@ -107,6 +107,22 @@ def test_block_gives_the_current_hour_command_and_reason():
     assert h._battery_block(CFG)["cmd"]["grid_charge"] is False
 
 
+def test_block_keeps_last_three_schedules_for_the_dashboard():
+    # 1.12.4: sched_hist — the current + 2 previous schedules, so the dashboard can overlay the plans
+    now = time.time()
+    t0 = int(now // 3600 * 3600) - 2 * 3600
+    h = Host({"sensor.soc": "50", "sensor.price": "0.25"}, {"outlook": _outlook(t0)})
+    blk = None
+    for k in range(4):
+        h._act["outlook"] = _outlook(t0 + k * 3600)
+        blk = h._battery_block(CFG)
+    hist = blk.get("sched_hist")
+    assert hist is not None and len(hist) == 3                      # ring of 3, oldest dropped
+    assert all(set(x) >= {"t0", "t", "p", "soc", "floor", "grid"} for x in hist)
+    assert hist[-1]["t0"] > hist[0]["t0"]                          # newest last
+    assert len(hist[-1]["p"]) == len(hist[-1]["t"]) > 0
+
+
 def test_block_beyond_the_plan_holds():
     h = Host({"sensor.soc": "50", "sensor.price": "0.25"}, {"outlook": _outlook(time.time() - 100 * 3600)})
     blk = h._battery_block(CFG)

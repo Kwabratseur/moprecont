@@ -84,6 +84,76 @@ def test_empty():
     assert dr.slot_plan(None, 6, 50.0) is None and dr.reserve_target({}, 50.0) is None
 
 
+# --- 1.12.4: sell (discharge that exports to the grid) -------------------------------
+
+def test_action_sell_vs_discharge():
+    assert dr._action(-2000, -1500) == "sell"       # battery gives more than the house uses -> export
+    assert dr._action(-2000, 500) == "discharge"     # covers the house, no export
+    assert dr._action(-2000, None) == "discharge"      # unknown grid -> assume load cover
+    assert dr._action(-2000, -30) == "discharge"      # below the charge threshold, not a sell
+    assert dr._action(3000, 3500) == "charge_grid"
+    assert dr._action(1500, -800) == "charge"         # solar charge
+
+
+def test_sell_slot_carries_sell_w():
+    # 14:00 sell 2000 W to grid (grid -1500), 15:00 cover load only, rest hold
+    rows = [(-2000, 55, -1500), (-1000, 50, 500)] + [(0, 50, 300)] * 22
+    sp = dr.slot_plan(_sched(rows), 6, 60.0, now=_t0() + 60)
+    cur = sp["slots"][sp["now"]]
+    assert cur["action"] == "sell"
+    assert cur["sell_w"] == 1500                      # the planned feed-in (W)
+    assert cur["power"] > 0 and not cur["grid"]       # discharge limit set, no grid charge
+    # the cover-load step is its own segment (different action); the sell slot ends at 55 %
+    assert cur["soc"] == 55
+
+
+def test_sell_not_merged_away_in_favour_of_hold():
+    # alternating sell / hold -> sell must survive merging (it is revenue)
+    rows = []
+    for k in range(24):
+        rows.append([(-2000, 50, -1500), (0, 50, 300)][k % 2])
+    sp = dr.slot_plan(_sched(rows), 4, 55.0, now=_t0() + 60)
+    acts = {x["action"] for x in sp["slots"]}
+    assert "sell" in acts
+    assert sp["slots"][sp["now"]]["action"] == "sell"
+
+
+def test_reserve_target_sell_uses_the_floor():
+    rows = [(-2000, 40, -1500)] * 4 + [(0, 40, 300)] * 20
+    rt = dr.reserve_target(_sched(rows), 60.0, now=_t0() + 60)
+    assert rt["action"] == "sell" and rt["grid"] is False and rt["reserve"] == 20   # floor of the segment
+
+
+# --- 1.12.4: adaptive near-term slots on high uncertainty ----------------------------
+
+def test_uncertainty_splits_near_term_into_short_slots():
+    # one long discharge from 14:00 on; with high uncertainty the near term gets own slots
+    rows = [(-2000, 60 - k, 500) for k in range(24)]
+    sp = dr.slot_plan(_sched(rows), 6, 60.0, now=_t0() + 60, uncertainty=0.9)
+    starts = [x["start"] for x in sp["slots"]]
+    assert starts == sorted(starts)
+    # boundaries at now+15 and now+30 (14:00 -> 14:15, 14:30 local) are present as slot starts
+    assert "14:15" in starts and "14:30" in starts
+    assert sp["slots"][sp["now"]]["start"] == "14:00"
+
+
+def test_low_uncertainty_spreads_slots_over_the_day():
+    rows = [(-2000, 60 - k, 500) for k in range(24)]
+    sp = dr.slot_plan(_sched(rows), 6, 60.0, now=_t0() + 60, uncertainty=0.1)
+    starts = [x["start"] for x in sp["slots"]]
+    assert "14:15" not in starts and "14:30" not in starts     # no forced near-term cuts
+    assert len(starts) == 6
+
+
+def test_fit_protects_near_segments():
+    # 10 tiny segments near now + long ones later; n=4, protect=3 -> the 3 near ones survive
+    segs = [{"start": _t0() + k * 300, "end": _t0() + (k + 1) * 300, "action": "hold",
+             "soc": 50, "floor": 20, "power": 0, "grid": 0, "soc_start": 50} for k in range(10)]
+    out = dr._fit(segs, 4, protect=3)
+    assert len(out) == 4
+    assert [g["start"] for g in out[:3]] == [segs[0]["start"], segs[1]["start"], segs[2]["start"]]
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):
