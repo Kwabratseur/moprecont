@@ -1673,21 +1673,49 @@ class EngineCore:
         return 0.95 * fw - (gw - float(own_w or 0.0))
 
     def fuse_guard_now(self, cfg=None, margin_w=300.0):
-        """Live-tick fuse guard (1.12.3): headroom from the *current* grid reading (the 15-min cycle's
-        clamp is too slow for a fast-rising load). Returns {"fuse_w", "headroom_w", "clamp_w"} where
-        clamp_w is the battery charge cap to write now — only set when headroom < margin_w, else None.
-        None entirely without a fuse or grid meter."""
+        """Live-tick fuse guard (1.12.3; trigger and EV cap since 1.12.5): headroom from the
+        *current* grid reading (the 15-min cycle's clamp is too slow for a fast-rising load).
+        Returns {"fuse_w", "headroom_w", "clamp_w"} where clamp_w is the battery charge cap to
+        write now. The clamp fires when the battery's own charge power exceeds the remaining
+        headroom + margin — algebraically the same as total import above 95 % of the fuse +
+        margin. The old trigger (headroom < margin) only fired when the *other* loads alone
+        nearly filled the fuse, so a charging battery on top of a fast load (EV) was never
+        caught. Without a battery_actual sensor the own share is estimated from the last
+        written setpoint (act["bat_last"]). During discharge nothing is clamped: a charge cap
+        would countermand the plan. With extras.battery.ev_cap_w > 0 the battery's grid charging
+        is additionally capped at that value while the EV charges above ev_coincide_w (default
+        1000 W). None entirely without a fuse or grid meter."""
         from . import battery as bat_mod
         cfg = cfg if cfg is not None else self._effective_cfg()
         fw = bat_mod.fuse_w(cfg)
         if not fw:
             return None
-        head = self._fuse_headroom(cfg, max(self._battery_actual_w(cfg), 0.0))
+        if cfg.get("battery_actual"):
+            own_w = max(self._battery_actual_w(cfg), 0.0)
+        else:                                   # no meter: estimate from the last setpoint
+            last = (getattr(self, "_act", None) or {}).get("bat_last") or {}
+            own_w = max(float(last.get("p") or 0.0), 0.0)
+        head = self._fuse_headroom(cfg, own_w)
         if head is None:
             return None
         out = {"fuse_w": round(float(fw), 1), "headroom_w": round(float(head), 1), "clamp_w": None}
-        if head < margin_w:
+        if own_w > max(0.0, float(head)) + margin_w:
             out["clamp_w"] = round(max(0.0, float(head)), 1)
+        bcfg = (cfg.get("extras") or {}).get("battery") or {}
+        ev_cap = float(bcfg.get("ev_cap_w") or 0.0)
+        if ev_cap > 0 and own_w > 0:            # only while (estimated) charging
+            evcfg = (cfg.get("extras") or {}).get("ev") or {}
+            ev_w = _numv(self._snum(evcfg.get("power"))) if evcfg.get("power") else None
+            if ev_w is not None:
+                st = self._st(evcfg["power"])
+                unit = str((getattr(st, "attributes", {}) or {}).get("unit_of_measurement") or "").lower()
+                if unit == "kw":
+                    ev_w *= 1000.0
+            thr = float(bcfg.get("ev_coincide_w") or 1000.0)
+            if ev_w is not None and ev_w > thr and ev_cap < own_w:   # only when the cap binds
+                out["ev_w"] = round(float(ev_w), 1)
+                cur = float(out["clamp_w"]) if out["clamp_w"] is not None else float(own_w)
+                out["clamp_w"] = round(min(cur, ev_cap), 1)
         return out
 
     def _base_series(self, cfg, grid):
