@@ -4,6 +4,7 @@ fit_with_gate must behave like production fitpipe.run: a candidate fit is kept o
 prior model on the held-out stretch (open-loop RMSE, or closed-loop RMSE with open loop not much
 worse); otherwise the prior model is returned. The excitation must include daytime heat-off blocks.
 """
+import json
 import os
 import sys
 
@@ -20,6 +21,7 @@ mc = _ilu.module_from_spec(_spec)
 _spec.loader.exec_module(mc)
 
 from bench.run_boptest import excitation_setpoint, fit_with_gate  # noqa: E402
+from bench import run_boptest as rb  # noqa: E402  (module alias: new helpers fail as attribute access on old code)
 import moprecont.core.mpc_core as shared_mc  # noqa: E402
 
 # fit_with_gate uses the shared module: configure it with the same 1-zone house
@@ -139,3 +141,123 @@ def test_gate_picks_best_closed_loop_candidate(monkeypatch):
     p, _pl, info = fit_with_gate(d, p0, PLANT, tau_s=5.0e6 / mc.model_h(P))
     assert info["accepted"] == "cm_target", info
     assert p["_name"] == "cm_target"
+
+
+# --------------------------------------------------------------------------- issue C: cm-anchor diagnostics
+def _anchor_dataset():
+    """Synthetic 2.5 d identification set (CI gate window) from a known heavier model, with a tau_s
+    anchor target — the recipe of test_gate_short_window_uses_12h_train_segments."""
+    p_true = dict(P, k_env=np.asarray(P["k_env"], float) * 1.3,
+                  Cm=np.asarray(P["Cm"], float) * 1.8)
+    return _dataset(p_true, days=2.5), 5.0e6 / mc.model_h(P)
+
+
+def test_per_candidate_mass_diagnostics():
+    """fit_with_gate reports per candidate the fitted total mass (cm_jk), its mass tau and the anchor
+    target used — the quantities the cm-anchor question is about (previously stdout-only/nowhere)."""
+    d, tau_s = _anchor_dataset()
+    _p, _pl, info = rb.fit_with_gate(d, P, PLANT, tau_s=tau_s)
+    for name in ("no_anchor", "cm_target"):
+        cand = info.get(name, {})
+        assert "error" not in cand, (name, cand)
+        for key in ("cm_jk", "tau_mass_h", "cm_target_used"):
+            assert key in cand, (name, key, cand)
+        assert cand["cm_jk"] > 0 and cand["tau_mass_h"] > 0
+    assert info["no_anchor"]["cm_target_used"] is None        # unanchored fit has no target
+    assert info["cm_target"]["cm_target_used"] > 0             # anchored fit used tau*H
+    assert info["cm_target_used"] == info["cm_target"]["cm_target_used"]   # top-level mirrors it
+
+
+def test_forced_candidate_selection():
+    """force= overrules the gate's selection while the gate still scores every candidate."""
+    d, tau_s = _anchor_dataset()
+    _p, _pl, info_auto = rb.fit_with_gate(d, P, PLANT, tau_s=tau_s)
+    _pf, _plf, info_f = rb.fit_with_gate(d, P, PLANT, tau_s=tau_s, force="no_anchor")
+    assert info_f["accepted"] == "no_anchor" and info_f["forced"] == "no_anchor"
+    assert "cm_target" in info_f and "rmse_val" in info_f["cm_target"]   # gate still scored it
+    # forcing the prior returns the prior model itself
+    p_prior, _plp, info_p = rb.fit_with_gate(d, P, PLANT, tau_s=tau_s, force="prior")
+    assert info_p["accepted"] == "prior" and info_p["forced"] == "prior" and p_prior is P
+    # forcing an unavailable candidate (no tau_s -> no cm_target candidate) keeps the auto selection
+    _pn, _pln, info_nt = rb.fit_with_gate(d, P, PLANT, tau_s=None)
+    _pu, _plu, info_u = rb.fit_with_gate(d, P, PLANT, tau_s=None, force="cm_target")
+    assert "unavailable" in info_u["forced"]
+    assert info_u["accepted"] == info_nt["accepted"]
+
+
+def test_forced_selection_returns_named_model(monkeypatch):
+    """With distinguishable fake candidates, force returns the named candidate's model even when the
+    gate would pick another (auto picks cm_target here on closed-loop score)."""
+    d = _dataset(P, days=3.0)
+
+    def fake_fit(train, p_init=None, iters=25, cm_target=None, L=96, **kw):
+        p = dict(P)
+        p["_name"] = "cm_target" if cm_target is not None else "no_anchor"
+        return p, {"rmse_all": 1.0, "unc": {}}
+
+    def fake_score(p, val, starts, L=48):
+        return {"rmse_all": {"prior": 3.122, "no_anchor": 3.375, "cm_target": 3.517}[p.get("_name", "prior")]}
+
+    def fake_cl(p, plant, val, starts, L=48):
+        return {"prior": 5.891, "no_anchor": 1.418, "cm_target": 1.389}[p.get("_name", "prior")]
+
+    monkeypatch.setattr(shared_mc, "fit_building", fake_fit)
+    monkeypatch.setattr(shared_mc, "calibrate_emitters", lambda p, plant, train: (plant, {}))
+    monkeypatch.setattr(shared_mc, "score", fake_score)
+    monkeypatch.setattr(shared_mc, "closed_loop_score", fake_cl)
+    p0 = dict(P)
+    tau_s = 5.0e6 / mc.model_h(P)
+    _pa, _pla, info_auto = rb.fit_with_gate(d, p0, PLANT, tau_s=tau_s)
+    assert info_auto["accepted"] == "cm_target"          # gate favourite (closed-loop)
+    p_f, _plf, info_f = rb.fit_with_gate(d, p0, PLANT, tau_s=tau_s, force="no_anchor")
+    assert info_f["accepted"] == "no_anchor" and p_f["_name"] == "no_anchor"
+    assert info_f["cm_target"]["cl_val"] == info_auto["cm_target"]["cl_val"]   # still scored
+
+
+def test_force_auto_matches_default():
+    """force="auto" (the CLI default) must behave exactly like the old call without force."""
+    d, tau_s = _anchor_dataset()
+    _p1, _pl1, i1 = rb.fit_with_gate(d, P, PLANT, tau_s=tau_s)
+    _p2, _pl2, i2 = rb.fit_with_gate(d, P, PLANT, tau_s=tau_s, force="auto")
+    assert i1["accepted"] == i2["accepted"]
+    assert "forced" not in i2
+
+
+def test_fit_block_persists_gate_and_tau():
+    """The results.json fit block carries the gate info and tau diagnostics (previously stdout-only),
+    sanitised to strict JSON (non-finite -> null)."""
+    sc = {"rmse_all": 1.234, "unc": {"Cm": 0.5}}
+    p_fit = dict(P)
+    gate = {"accepted": "cm_target", "prior": {"rmse_all": float("inf"), "cl": 5.891},
+            "cm_target_used": 2.9e6,
+            "no_anchor": {"rmse_val": 3.375, "cl_val": float("nan"), "cm_jk": 6.0e6,
+                          "tau_mass_h": 55.0, "cm_target_used": None},
+            "cm_target": {"rmse_val": 3.517, "cl_val": 1.389, "cm_jk": 2.7e6,
+                          "tau_mass_h": 25.0, "cm_target_used": 2.9e6}}
+    tau_est = {"tau_s": 90000.0, "tau_h": 25.0, "n": 42}
+    blk = rb.fit_block(sc, p_fit, gate, tau_est, 25.0, "auto")
+    assert blk["gate"]["accepted"] == "cm_target"
+    assert blk["gate"]["prior"]["rmse_all"] is None        # inf sanitised to null
+    assert blk["gate"]["no_anchor"]["cl_val"] is None      # nan sanitised to null
+    assert blk["gate"]["cm_target"]["cm_jk"] == 2.7e6      # per-candidate diagnostics persisted
+    assert blk["tau_est"] == tau_est
+    assert blk["cm_target_used"] == 2.9e6
+    assert blk["tau_mass_h"] == 25.0
+    assert blk["fit_candidate"] == "auto"
+    assert blk["k_env"] == float(p_fit["k_env"][0])
+    json.dumps(blk, allow_nan=False)                       # strict JSON round-trip
+    # no-fit mode: no gate/tau yet, the block is still complete
+    blk0 = rb.fit_block({"rmse_all": None, "unc": {}}, p_fit, None, None, 133.0, "auto")
+    assert blk0["gate"] is None and blk0["tau_est"] is None and blk0["tau_mass_h"] == 133.0
+    json.dumps(blk0, allow_nan=False)
+
+
+def test_horizon_stored_j_matches_terminal_term():
+    """horizon_stored_j is the mass heat the terminal value prices: Cap @ (T_end - base_T_end)."""
+    p = dict(P)
+    opt = {"res": {"T": np.zeros((5, mc.NX))}, "base_res": {"T": np.zeros((5, mc.NX))}}
+    opt["res"]["T"][-1] = np.arange(mc.NX, dtype=float)
+    cap = np.concatenate([p["Cz"], p["Cm"]])
+    want = float(cap @ (opt["res"]["T"][-1] - opt["base_res"]["T"][-1]))
+    assert want != 0.0
+    assert rb.horizon_stored_j(p, opt) == want

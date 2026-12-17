@@ -136,11 +136,46 @@ def run_identification(env, weather, start_ident, days, step_s, n_zones, base, l
     return d
 
 
-def fit_with_gate(d, p0, plant, tau_s=None, val_days=0.75, iters=20):
+def _json_safe(o):
+    """Recursively make a structure strict-JSON safe: non-finite floats become None and numpy
+    scalars become plain python numbers (gate info can hold inf/nan on degenerate windows)."""
+    if isinstance(o, dict):
+        return {k: _json_safe(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [_json_safe(v) for v in o]
+    if isinstance(o, (np.floating, np.integer)):
+        o = o.item()
+    if isinstance(o, float) and not math.isfinite(o):
+        return None
+    return o
+
+
+def horizon_stored_j(p, opt):
+    """Heat (J) left in the building mass (Cz+Cm) at the horizon end, relative to the baseline
+    plan — the quantity the terminal value in optimise() prices. opt: an optimise() result."""
+    cap = np.concatenate([p["Cz"], p["Cm"]])
+    return float(cap @ (opt["res"]["T"][-1] - opt["base_res"]["T"][-1]))
+
+
+def fit_block(sc, p_fit, gate_info, tau_est, tau_mass_h_fit, fit_candidate):
+    """The results.json "fit" block: the accepted candidate's scores plus the persisted gate and
+    tau diagnostics (previously stdout-only). Non-finite values are sanitised to null."""
+    return _json_safe({"rmse_all": sc["rmse_all"], "unc": sc.get("unc"),
+                       "k_env": float(p_fit["k_env"][0]),
+                       "fit_candidate": fit_candidate,
+                       "gate": gate_info,
+                       "tau_est": tau_est,
+                       "cm_target_used": (gate_info or {}).get("cm_target_used"),
+                       "tau_mass_h": tau_mass_h_fit})
+
+
+def fit_with_gate(d, p0, plant, tau_s=None, val_days=0.75, iters=20, force=None):
     """Production-style fit acceptance (fitpipe.run): fit on all but the last val_days, then compare
     each candidate with the prior model on the held-out stretch — open-loop RMSE AND closed-loop RMSE
     (12 h segments on the short validation stretch) — and keep a fit only when clearly better.
-    Returns (p, info)."""
+    Returns (p, info). force: None/"auto" keeps the gate selection (default, unchanged behaviour);
+    a candidate name ("no_anchor"/"cm_target") or "prior" overrides which model is returned, while
+    the gate still scores every candidate (info stays complete)."""
     n_val = int(val_days * 96)
     train = {k: (v[:-n_val] if isinstance(v, np.ndarray) else v) for k, v in d.items()}
     val = {k: (v[-n_val - 1:] if isinstance(v, np.ndarray) else v) for k, v in d.items()}
@@ -161,12 +196,26 @@ def fit_with_gate(d, p0, plant, tau_s=None, val_days=0.75, iters=20):
         prior = {"rmse_all": mc.score(p0, val, vstarts, L=L_VAL)["rmse_all"],
                  "cl": mc.closed_loop_score(p0, plant, val, vstarts, L=L_VAL)}
     best, best_plant, info = p0, plant, {"accepted": "prior", "prior": prior}
+    made = {}                                   # name -> (p, plant) of every candidate that fitted
+
+    def _diag(p_c, ct):
+        """Per-candidate mass diagnostics: fitted total Cm (J/K), its mass tau (h) and the anchor
+        target the fit actually used (None for the unanchored candidate)."""
+        try:
+            tau_h = round(mc.mass_tau_h(p_c), 2)
+        except Exception:
+            tau_h = None
+        return {"cm_jk": float(np.sum(p_c["Cm"])),
+                "tau_mass_h": tau_h,
+                "cm_target_used": (float(ct) if ct else None)}
+
     for name, ct, tau in candidates:
         try:
             if ct == "tau":
                 if p_stage1 is None:
                     p_stage1, _sc1 = mc.fit_building(train, iters=iters, cm_target=None, L=L_TRAIN)
                 ct = tau * mc.model_h(p_stage1)
+                info["cm_target_used"] = float(ct)      # the anchor target the fit actually uses
                 p_c, sc = mc.fit_building(train, p_init=p_stage1, iters=iters, cm_target=ct, L=L_TRAIN)
             else:
                 p_c, sc = mc.fit_building(train, iters=iters, cm_target=None, L=L_TRAIN)
@@ -183,15 +232,19 @@ def fit_with_gate(d, p0, plant, tau_s=None, val_days=0.75, iters=20):
         except Exception as err:
             info[name] = {"error": str(err)}
             continue
+        made[name] = (p_c, plant_c)
         if not len(vstarts):
-            info[name] = {"rmse_train": sc["rmse_all"], "no_val": True}
+            info.setdefault(name, {}).update({"rmse_train": sc["rmse_all"], "no_val": True,
+                                              **_diag(p_c, ct)})
             if best is p0:
                 best, best_plant, info["accepted"] = p_c, plant_c, name
             continue
         s_new = mc.score(p_c, val, vstarts, L=L_VAL)["rmse_all"]
         cl_new = mc.closed_loop_score(p_c, plant_c, val, vstarts, L=L_VAL)
-        info[name] = {"rmse_train": sc["rmse_all"], "rmse_val": round(s_new, 3), "cl_val": round(cl_new, 3),
-                      "unc": sc.get("unc")}
+        # update (not overwrite) so the emitter-calibration "ua" recorded above survives
+        info.setdefault(name, {}).update({"rmse_train": sc["rmse_all"], "rmse_val": round(s_new, 3),
+                                          "cl_val": round(cl_new, 3), "unc": sc.get("unc"),
+                                          **_diag(p_c, ct)})
         # accept like fitpipe (open-loop clearly better, or closed-loop clearly better with open loop
         # not much worse); among accepted candidates pick the best CLOSED-LOOP score: on the eval window
         # the model that controls best wins, not the one with the lowest open-loop RMSE
@@ -199,6 +252,17 @@ def fit_with_gate(d, p0, plant, tau_s=None, val_days=0.75, iters=20):
         if better and (best is p0 or (cl_new if math.isfinite(cl_new) else s_new) < info.get("_best_val", float("inf"))):
             best, best_plant, info["accepted"] = p_c, plant_c, name
             info["_best_val"] = cl_new if math.isfinite(cl_new) else s_new
+    if force and force != "auto":
+        # --fit-candidate: overrule the gate's selection (the gate still scored every candidate)
+        if force == "prior":
+            best, best_plant, info["accepted"] = p0, plant, "prior"
+            info["forced"] = "prior"
+        elif force in made:
+            best, best_plant = made[force]
+            info["accepted"] = force
+            info["forced"] = force
+        else:
+            info["forced"] = f"{force} unavailable; auto selection kept"
     info.pop("_best_val", None)
     info["prior"] = {k: round(v, 3) for k, v in prior.items()}
     return best, best_plant, info
@@ -266,6 +330,8 @@ def run_mpc(env, weather, schedule, p, plant, start, days, step_s, weather_start
         opt = mc.optimise(mc.build_system(p), p, plant, x0, np.zeros(mc.NZ), inp,
                           sp_base, sup_base, ctx, sup_limits=(25.0, 50.0), init=init)
         init = opt["decisions"]
+        stored_j = horizon_stored_j(p, opt)      # heat (J) left in the mass at the horizon end
+        term_eur = float(opt["terminal"])         # what the plan's terminal value prices it at
         b = min(int((t - start) // (2 * 3600.0)), len(opt["shift_blocks"]) - 1)
         shift = float(opt["shift_blocks"][b])
         zoff = np.array([opt["decisions"]["zoff"][z] for z in range(mc.NC)])
@@ -279,7 +345,8 @@ def run_mpc(env, weather, schedule, p, plant, start, days, step_s, weather_start
         obs, _, terminated, _, _ = env.step({"setpoints": list(sp_now), "supply": sup_now})
         log.append({"t": obs["time"], "T": list(obs["temp"]), "P": obs["p_hp"] + obs["p_pump"],
                     "sp": list(sp_now), "sup": sup_now, "q": obs["q_energy"],
-                    "t_set": list(obs["t_set"]), "price": env.price_at(obs["time"])})
+                    "t_set": list(obs["t_set"]), "price": env.price_at(obs["time"]),
+                    "stored_j": round(stored_j, 0), "term_eur": round(term_eur, 4)})
         t += step_s
         if terminated:
             break
@@ -307,6 +374,10 @@ def main():
     ap.add_argument("--lumped-fit", action="store_true",
                     help="fit a single lumped zone on mean temperature + total thermal power, and apply "
                          "one shift to all zones (for test cases without per-zone heat output)")
+    ap.add_argument("--fit-candidate", default="auto",
+                    choices=["auto", "no_anchor", "cm_target", "prior"],
+                    help="which fitted model the MPC eval runs on: auto = the gate's selection "
+                         "(default; CI behaviour unchanged), or force one candidate / the prior model")
     ap.add_argument("--out", default="/tmp/boptest_results.json")
     ap.add_argument("--gate", action="store_true",
                     help="fast CI gate: short identification/eval and a pass/fail check of delta_cost "
@@ -352,6 +423,7 @@ def main():
     n_model = 1 if lumped else n_zones
     p0, plant = build_house(n_model, spec.get("floor", False), spec.get("emitter"),
                             spec.get("area", 25.0) * n_zones, spec.get("year", 1995))
+    tau_est, gate_info = None, None
     if args.no_fit:
         p_fit, sc = p0, {"rmse_all": None, "unc": {}, "note": "prior model (no fit)"}
         print("no-fit mode: MPC runs on the prior model")
@@ -361,11 +433,19 @@ def main():
         d = run_identification(env, weather, start_ident, args.ident_days, 900.0, n_model, (20.0, 18.0),
                                lumped=lumped)
         tau_est = mc.estimate_tau(d["Tz"], d["T_o"], d.get("Qsrc"))
-        cm_target = tau_est["tau_s"] * mc.model_h(p0) if tau_est else None
+        p_fit, plant, gate_info = fit_with_gate(d, p0, plant, tau_s=(tau_est or {}).get("tau_s"),
+                                                iters=20, force=args.fit_candidate)
+        if args.fit_candidate != "auto":
+            print(f"  fit-candidate forced: {args.fit_candidate}")
         if tau_est:
+            # report the anchor target the fit actually used (tau * H of the fitted stage-1 model,
+            # the two-stage anchor in fit_with_gate); the prior-H variant is only a reference
+            cm_used = (gate_info or {}).get("cm_target_used")
+            cm_ref = tau_est["tau_s"] * mc.model_h(p0)
+            used = (f"cm_target used {cm_used / 1e6:.1f}e6 J/K" if cm_used
+                    else "cm_target n/a (anchor candidate did not run)")
             print(f"  cooldown tau: {tau_est['tau_h']:.1f} h over {tau_est['n']} steps "
-                  f"-> cm_target {cm_target / 1e6:.1f}e6 J/K")
-        p_fit, plant, gate_info = fit_with_gate(d, p0, plant, tau_s=(tau_est or {}).get("tau_s"), iters=20)
+                  f"-> {used} (prior-H reference {cm_ref / 1e6:.1f}e6)")
         acc = gate_info.get(gate_info["accepted"], {})
         sc = {"rmse_all": acc.get("rmse_val", acc.get("rmse_train")), "unc": acc.get("unc") or {},
               "gate": gate_info}
@@ -375,8 +455,10 @@ def main():
               f"k_env={float(p_fit['k_env'][0]):.2f} (prior {float(p0['k_env'][0]):.2f}) "
               f"Cm={float(np.sum(p_fit['Cm'])) / 1e6:.1f}e6")
 
+    tau_mass_h_fit = None
     try:
-        print(f"  mass tau (fitted) {mc.mass_tau_h(p_fit):.1f} h")
+        tau_mass_h_fit = round(mc.mass_tau_h(p_fit), 1)
+        print(f"  mass tau (fitted) {tau_mass_h_fit:.1f} h")
     except Exception as e:  # noqa: BLE001
         print("  mass tau: n/a", e)
     print("baseline schedule scan ...")
@@ -408,8 +490,7 @@ def main():
     out = {"testcase": args.testcase, "scenario": {"name": args.scenario, "tags": sc.get("tags", [])},
            "start_day": args.start_day,
            "ident_days": args.ident_days, "eval_days": args.eval_days, "step_s": args.step,
-           "fit": {"rmse_all": sc["rmse_all"], "unc": sc.get("unc"),
-                   "k_env": float(p_fit["k_env"][0])},
+           "fit": fit_block(sc, p_fit, gate_info, tau_est, tau_mass_h_fit, args.fit_candidate),
            "baseline": kpi_base, "mpc": kpi_mpc,
            "delta_energy_pct": 100 * (kpi_mpc["energy_kwh"] - kpi_base["energy_kwh"]) / kpi_base["energy_kwh"],
            "delta_cost_pct": 100 * (kpi_mpc["cost_eur"] - kpi_base["cost_eur"]) / kpi_base["cost_eur"],
