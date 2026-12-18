@@ -204,7 +204,7 @@ def test_ensemble_battery_plan_with_reasons_and_tradeoff():
     assert min(bat["soc_kwh"]) >= 2.0 - 1e-6                       # never below the safety target
     assert bat["week_saving_eur"] >= 0 and bat["trading"] == 0.5
     pts = bat["tradeoff"]["points"]
-    assert len(pts) == 15 and {p["safety_pct"] for p in pts} == {10.0, 30.0, 60.0}
+    assert len(pts) == 20 and {p["safety_pct"] for p in pts} == {10.0, 30.0, 60.0, 80.0}
     assert bat["tradeoff"]["current"] == {"trading": 0.5, "safety_pct": 20.0}
     # more safety keeps more energy at the same trading
     by = {(p["trading"], p["safety_pct"]): p for p in pts}

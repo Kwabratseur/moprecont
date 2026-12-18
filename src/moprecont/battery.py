@@ -37,6 +37,8 @@ DEFAULTS = {"battery_max_w": 5000.0, "battery_eta": 0.95, "battery_wear_eur_kwh"
             "battery_derate": 1.0, "battery_trading": None, "battery_margin": 0.5, "main_fuse_a": 0.0,
             "main_phases": 3, "main_volt": 230.0}
 STEP_KWH = 0.1
+ETA_LEARN_MAX = 0.97   # max realistic one-way efficiency for a home LFP system (round-trip ~0.94);
+                       # higher learned values are SOC-rounding/sensor artifacts, not real gains
 
 
 def _f(v, d=None):
@@ -360,10 +362,12 @@ def flex_windows(price_eff_h, hours=(2, 3), horizon=24):
 
 
 def tradeoff(buy, sell, load, pv, s, soc_kwh=None, trading=(0.0, 0.25, 0.5, 0.75, 1.0),
-             safety_pct=(10, 30, 60), **kw):
+             safety_pct=(10, 30, 60, 80), **kw):
     """The trade-off behind the sliders: the week's saving and the energy always kept for a power cut,
     for a grid of trading x safety settings (each one a full 7-day plan). Returns points
-    [{trading, safety_pct, saving_eur, kept_kwh, backup_h, cycles}] and the current setting."""
+    [{trading, safety_pct, saving_eur, kept_kwh, backup_h, cycles}] and the current setting.
+    safety_pct goes to 80 so the cost of a high reserve is visible (Cende 2026-12-18: at 80% only
+    ~20% of capacity is tradable, which made the week negative)."""
     pts = []
     load_kw = float(np.mean(np.maximum(np.asarray(load, float) - np.asarray(pv, float), 0.0))) / 1000.0 or 0.3
     for t in trading:
@@ -418,13 +422,18 @@ def learn(store, now, soc_pct, actual_w, cap_kwh):
 
 
 def learned(store):
-    """{eta, cap_kwh, n} when both directions were seen at least 3 times, else None."""
+    """{eta, cap_kwh, n} when both directions were seen at least 5 times, else None.
+
+    The one-way eta is capped at ETA_LEARN_MAX: SOC% rounding and sensor offsets make the measured
+    ratio optimistically biased (Cende 2026-12-18: learned 0.994 on a real ~0.93 system, which made
+    the planner take unprofitable arbitrage trades). A real LFP system never exceeds ~0.97 one-way,
+    so a higher measurement is capped rather than trusted."""
     ci, co = store.get("kwh_per_pct_in"), store.get("kwh_per_pct_out")
     n = min(int(store.get("n_charge") or 0), int(store.get("n_discharge") or 0))
-    if not ci or not co or n < 3:
+    if not ci or not co or n < 5:
         return None
-    eta = float(np.sqrt(co / ci))
-    if not 0.7 <= eta <= 1.0:
+    eta = min(float(np.sqrt(co / ci)), ETA_LEARN_MAX)
+    if not 0.7 <= eta <= ETA_LEARN_MAX:
         return None
     return {"eta": round(eta, 3), "cap_kwh": round(100.0 * float(np.sqrt(ci * co)), 1), "n": n}
 
