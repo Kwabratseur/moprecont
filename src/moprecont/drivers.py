@@ -97,7 +97,13 @@ def _fit(segs, n, protect=1):
     the shorter neighbour. The first ``protect`` segments are never merged away: segment 0 runs
     now, and with high forecast uncertainty the next ones are the short near-term blocks (1.12.4)."""
     segs = list(segs)
+    if n < 1:
+        return []
     while len(segs) > n:
+        if n == 1:
+            _merge(segs, 0, 1)
+            continue
+        protect = min(max(0, protect), n - 1, len(segs) - 1)
         cand = range(protect, len(segs))
         k = min(cand, key=lambda q: segs[q]["end"] - segs[q]["start"])
         nb = [q for q in (k - 1, k + 1) if 0 <= q < len(segs)]
@@ -107,10 +113,12 @@ def _fit(segs, n, protect=1):
     return segs
 
 
-def _hhmm(t, step_min):
+def _hhmm(t, step_min, round_up=False):
     lt = time.localtime(t)
-    m = (lt.tm_hour * 60 + lt.tm_min) // step_min * step_min
-    return m
+    m = lt.tm_hour * 60 + lt.tm_min
+    if round_up and (lt.tm_sec or t % 1 or m % step_min):
+        m += step_min - (m % step_min)
+    return (m // step_min * step_min) % 1440
 
 
 def slot_values(seg, soc_now, max_charge_w, max_discharge_w):
@@ -166,56 +174,79 @@ def _split_near(segs, now, step_min, max_near=3):
 
 
 def slot_plan(sched, n_slots, soc_now, now=None, max_charge_w=5000.0, max_discharge_w=5000.0,
-              step_min=5, keep=None, uncertainty=0.0):
-    """The next 24 h of the plan as ``n_slots`` time slots, sorted by start time of day.
+              step_min=5, keep=None, uncertainty=0.0, keep_action=None):
+    """Compile the current segment's 24 h device day into at most ``n_slots`` daily time slots.
 
-    Returns ``{"slots": [{"start": "HH:MM", "grid", "soc", "power", "charge_w", "sell_w", "action"}],
-    "now": index of the slot running now, "current": its start epoch}``. ``keep`` = the previous
-    result's ``current`` (epoch): while the action running now continues, its slot keeps that start,
-    so a plan that did not change writes nothing new. ``uncertainty`` 0..1: above 0.5 the next 15-45
-    min are written as short slots of their own instead of being merged into one long block (1.12.4)."""
+    ``keep`` is the previous current start epoch and ``keep_action`` its action. A retained start is
+    used only when the action is unchanged and the resulting daily table selects that same segment at
+    ``now``; otherwise the unmodified plan is compiled. The horizon is always based on the unmodified
+    current segment, never on ``keep``. Future starts round up to the next slot boundary so they cannot
+    become active early. The returned ``now`` is the slot selected by the device's local time,
+    including the midnight wrap.
+    """
     now = time.time() if now is None else float(now)
     st = steps(sched, now)
     if not st or n_slots < 1:
         return None
-    segs = _segments(st, soc_now)
-    if keep is not None and segs and keep <= segs[0]["start"] and now - keep < 24 * 3600:
-        segs[0]["start"] = float(keep)
-    # 24 h from the current segment's start: the device repeats the day
-    end = segs[0]["start"] + 24 * 3600.0
-    segs = [g for g in segs if g["start"] < end]
-    segs[-1]["end"] = min(segs[-1]["end"], end)
-    protect = 1
-    if uncertainty >= 0.5:
-        segs, protect = _split_near(segs, now, step_min)
-    segs = _fit(segs, n_slots, protect=protect)
-    # two segments in the same slot-time step: the later one wins
-    rows = []
-    for g in segs:
-        m = _hhmm(g["start"], step_min)
-        if rows and rows[-1][0] == m:
-            rows[-1] = (m, g)
-        else:
-            rows.append((m, g))
-    # fewer segments than slots: split the longest so every slot has its own start
-    while len(rows) < n_slots:
-        k = max(range(len(rows)), key=lambda q: (rows[(q + 1) % len(rows)][0] - rows[q][0]) % 1440 or 1440)
-        nxt = rows[(k + 1) % len(rows)][0]
-        span = (nxt - rows[k][0]) % 1440 or 1440
-        if span < 2 * step_min:
-            break
-        mid = (rows[k][0] + (span // 2) // step_min * step_min) % 1440
-        rows.insert(k + 1, (mid, rows[k][1]))
-    cur = rows[0][0]
-    order = sorted(range(len(rows)), key=lambda q: rows[q][0])
-    slots = []
-    for q in order:
-        m, g = rows[q]
-        v = slot_values(g, soc_now, max_charge_w, max_discharge_w)
-        v.update({"start": f"{m // 60:02d}:{m % 60:02d}", "action": g["action"]})
-        slots.append(v)
-    return {"slots": slots, "now": order.index(0), "current": segs[0]["start"],
-            "start_min": cur}
+    base = _segments(st, soc_now)
+    horizon_end = base[0]["start"] + 24 * 3600.0
+
+    def compile_slots(segments):
+        segs = [dict(g) for g in segments]
+        end = horizon_end
+        segs = [g for g in segs if g["start"] < end]
+        if not segs:
+            return None
+        segs[-1]["end"] = min(segs[-1]["end"], end)
+        protect = 1
+        if uncertainty >= 0.5:
+            segs, protect = _split_near(segs, now, step_min)
+        segs = _fit(segs, n_slots, protect=protect)
+        rows_by_min = {}
+        for i, g in enumerate(segs):
+            m = _hhmm(g["start"], step_min, round_up=i > 0)
+            old = rows_by_min.get(m)
+            if old is None:
+                rows_by_min[m] = (m, g)
+            elif old[1] is not segs[0] and (g is segs[0] or g["start"] >= old[1]["start"]):
+                rows_by_min[m] = (m, g)
+        rows = list(rows_by_min.values())
+        current_m = _hhmm(segs[0]["start"], step_min)
+        while len(rows) < n_slots:
+            k = max(range(len(rows)), key=lambda q: (rows[(q + 1) % len(rows)][0] - rows[q][0]) % 1440 or 1440)
+            nxt = rows[(k + 1) % len(rows)][0]
+            span = (nxt - rows[k][0]) % 1440 or 1440
+            if span < 2 * step_min:
+                break
+            mid = (rows[k][0] + (span // 2) // step_min * step_min) % 1440
+            rows.insert(k + 1, (mid, rows[k][1]))
+        order = sorted(range(len(rows)), key=lambda q: rows[q][0])
+        slots = []
+        for q in order:
+            m, g = rows[q]
+            v = slot_values(g, soc_now, max_charge_w, max_discharge_w)
+            v.update({"start": f"{m // 60:02d}:{m % 60:02d}", "action": g["action"]})
+            slots.append(v)
+        now_min = _hhmm(now, step_min)
+        earlier = [i for i, q in enumerate(order) if rows[q][0] <= now_min]
+        active = earlier[-1] if earlier else len(order) - 1
+        current = next(i for i, q in enumerate(order)
+                       if rows[q][0] == current_m and rows[q][1] is segs[0])
+        result = {"slots": slots, "now": active, "current": segs[0]["start"],
+                  "start_min": rows[0][0]}
+        return result, current, active
+
+    kept = [dict(g) for g in base]
+    keep_t = float(keep) if keep is not None else None
+    if (keep_t is not None and kept and keep_t <= kept[0]["start"]
+            and 0 <= now - keep_t < 24 * 3600
+            and (keep_action is None or keep_action == kept[0]["action"])):
+        kept[0]["start"] = keep_t
+        candidate = compile_slots(kept)
+        if candidate is not None and candidate[1] == candidate[2]:
+            return candidate[0]
+    compiled = compile_slots(base)
+    return compiled[0] if compiled is not None else None
 
 
 def reserve_target(sched, soc_now, now=None):
