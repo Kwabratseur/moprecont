@@ -154,6 +154,82 @@ def test_fit_protects_near_segments():
     assert [g["start"] for g in out[:3]] == [segs[0]["start"], segs[1]["start"], segs[2]["start"]]
 
 
+def _late_schedule(t0):
+    rows = []
+    for k in range(96):
+        if k == 0:
+            rows.append((-2328, 21.2, 9100))
+        elif 26 <= k < 30:
+            rows.append((7000, 36.6 + (k - 26) * 5, 8000))
+        else:
+            rows.append((0, 21.2 if k < 26 else 60.0, 500))
+    return _sched(rows, t0=t0, dt=900)
+
+
+def test_keep_cannot_shorten_horizon_or_change_active_slot():
+    t0 = time.mktime((2026, 12, 18, 23, 15, 0, 0, 0, -1))
+    now = t0 + 13 * 60
+    keep = time.mktime((2026, 12, 18, 1, 0, 0, 0, 0, -1))
+    sch = _late_schedule(t0)
+    for with_action in (False, True):
+        kw = {"keep_action": "discharge"} if with_action else {}
+        sp = dr.slot_plan(sch, 6, 23.0, now=now, keep=keep, uncertainty=0.9, **kw)
+        starts = [s["start"] for s in sp["slots"]]
+        assert starts == sorted(starts) and len(starts) == len(set(starts))
+        assert any(s["grid"] for s in sp["slots"])
+        assert sp["slots"][sp["now"]]["action"] == "discharge"
+        assert sp["slots"][sp["now"]]["start"] == "23:15"
+        assert sp["current"] == t0
+
+
+def test_keep_rejects_a_changed_action():
+    t0 = time.mktime((2026, 12, 18, 23, 15, 0, 0, 0, -1))
+    sp = dr.slot_plan(_late_schedule(t0), 6, 23.0, now=t0 + 13 * 60,
+                      keep=t0 - 22 * 3600, keep_action="hold", uncertainty=0.9)
+    assert sp["current"] == t0
+    assert sp["slots"][sp["now"]]["action"] == "discharge"
+
+
+def test_active_slot_wraps_at_midnight():
+    t0 = time.mktime((2026, 12, 18, 23, 30, 0, 0, 0, -1))
+    rows = [(-1000, 40, 500)] * 2 + [(0, 40, 500)] * 2 + [(3000, 60, 3500)] * 2 + [(0, 60, 500)] * 90
+    sp = dr.slot_plan(_sched(rows, t0=t0, dt=900), 6, 40.0, now=t0 + 2 * 900 + 60,
+                      keep=t0, keep_action="discharge")
+    assert sp["slots"][sp["now"]]["start"] == "00:00"
+    assert sp["slots"][sp["now"]]["action"] == "hold"
+    assert any(s["grid"] for s in sp["slots"])
+
+
+def test_future_start_is_not_rounded_into_current_slot():
+    t0 = time.mktime((2026, 12, 18, 22, 59, 0, 0, 0, -1))
+    rows = [(-1000, 40, 500), (3000, 60, 3500)] + [(0, 60, 500)] * 100
+    sp = dr.slot_plan(_sched(rows, t0=t0, dt=300), 3, 40.0, now=t0 + 223, step_min=5)
+    assert sp["slots"][sp["now"]]["start"] == "22:55"
+    assert sp["slots"][sp["now"]]["action"] == "discharge"
+    assert any(s["start"] == "23:05" for s in sp["slots"])
+
+
+def test_duplicate_daily_start_keeps_current_action():
+    t0 = time.mktime((2026, 12, 18, 23, 15, 30, 0, 0, -1))
+    end = t0 + 24 * 3600 - 30
+    sch = {"t": [t0, end], "dt": [end - t0, 900], "p": [-1000, 3000],
+           "soc": [40, 60], "floor": [20, 20], "grid": [500, 3500]}
+    sp = dr.slot_plan(sch, 6, 40.0, now=t0 + 60, step_min=5)
+    starts = [s["start"] for s in sp["slots"]]
+    assert len(starts) == len(set(starts)) and starts == sorted(starts)
+    assert sp["slots"][sp["now"]]["action"] == "discharge"
+    assert sp["current"] == t0
+
+
+def test_fit_handles_one_slot_and_excess_protection():
+    segs = [{"start": _t0() + k * 300, "end": _t0() + (k + 1) * 300, "action": "hold",
+             "soc": 50, "floor": 20, "power": 0, "grid": 0, "soc_start": 50} for k in range(4)]
+    assert len(dr._fit(segs, 1, protect=3)) == 1
+    assert len(dr._fit(segs, 2, protect=3)) == 2
+    sp = dr.slot_plan(_sched(DAY), 1, 60.0, now=_t0() + 60, uncertainty=0.9)
+    assert len(sp["slots"]) == 1 and sp["now"] == 0
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):

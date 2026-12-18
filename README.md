@@ -139,11 +139,13 @@ st = drivers.steps(cmd["schedule"], now=None, hours=24.0)
 
 plan = drivers.slot_plan(cmd["schedule"], n_slots=6, soc_now=91.0,
                          now=None, max_charge_w=5000.0, max_discharge_w=5000.0,
-                         step_min=5, keep=prev["current"])
+                         step_min=5, keep=prev["current"],
+                         keep_action=prev["slots"][prev["now"]]["action"])
 # {"slots": [{"start": "HH:MM", "grid": bool, "soc": %, "power": W, "charge_w": W, "action": ...}],
 #  "now": index of the slot running now, "current": its start epoch, "start_min": ...}
-# keep= the previous call's "current": while the running action continues, its slot keeps that
-# start, so an unchanged plan writes nothing new.
+# keep= the previous call's "current" and keep_action= its action: while the running action
+# continues, its slot keeps that start, so an unchanged plan writes nothing new. A changed action
+# or an invalid active-slot selection discards keep and recompiles the plan.
 
 vals = drivers.slot_values(segment, soc_now, max_charge_w, max_discharge_w)  # one slot's values
 res  = drivers.reserve_target(cmd["schedule"], soc_now, now=None)
@@ -154,7 +156,9 @@ res  = drivers.reserve_target(cmd["schedule"], soc_now, now=None)
 shortest when there are too many, splitting the longest when there are too few), sorts by start time
 of day and fills every slot with `slot_values`: charge → target SoC + grid flag + discharge limit,
 discharge → floor + power limit, hold → current charge. The result covers the next 24 h from the
-current segment's start, so the device can repeat the day on its own.
+current segment's start, so the device can repeat the day on its own. The horizon is computed before
+applying `keep`; future segment starts round up to the next slot boundary, and a duplicate daily start
+never displaces the segment running now.
 
 Since 1.9.3 the battery command also carries `soc_next_pct` (where the plan wants the charge at
 the end of the current step), `floor_pct` and `grid_w`, for inverters driven by a target charge
