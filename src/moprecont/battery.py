@@ -148,10 +148,20 @@ def floors(s, H, ev_h=None, flex_h=None, snap_strength=0.0, backup=None):
     return np.minimum(fl, cap)
 
 
+def economic_cost(grid_cost, soc0, socs, buy, eta, wear):
+    """Grid cost plus wear and the opportunity cost/value of start and end inventory."""
+    socs = np.asarray(socs, float)
+    if not len(socs):
+        return float(grid_cost)
+    d = np.diff(np.concatenate(([float(soc0)], socs)))
+    v_end = max(float(np.median(buy)) * float(eta) - float(wear), 0.0)
+    return float(grid_cost + np.maximum(-d, 0.0).sum() * float(wear) + (float(soc0) - socs[-1]) * v_end)
+
+
 def optimise(buy, sell, load, pv, s, soc_kwh=None, ev_h=None, flex_h=None, snap_strength=0.0, load_p90=None,
              reasons=True, end_soc_kwh=None, dt_h=1.0, margin_w=None):
     """Hourly schedule for len(buy) hours. Returns plan_w (+ charge), soc_kwh (end of each hour),
-    grid_w, reasons, costs with and without the battery, floor_kwh."""
+    grid_w, reasons, floor_kwh and economic costs including wear and start/end inventory."""
     buy = np.asarray(buy, float)
     H = len(buy)
     sell = np.full(H, 0.0) if sell is None else np.resize(np.asarray(sell, float), H)
@@ -282,7 +292,8 @@ def optimise(buy, sell, load, pv, s, soc_kwh=None, ev_h=None, flex_h=None, snap_
         i = j
     reasons = reasons_out
     base_cost = float(np.sum(np.where(net > 0, net * buy, net * sell)) / 1000.0 * dt_h)
-    with_cost = float(np.sum(np.where(grid > 0, grid * buy, grid * sell)) / 1000.0 * dt_h)
+    grid_cost = float(np.sum(np.where(grid > 0, grid * buy, grid * sell)) / 1000.0 * dt_h)
+    with_cost = economic_cost(grid_cost, soc0, socs, buy, eta, wear)
     return {"plan_w": [round(float(x)) for x in plan], "soc_kwh": [round(float(x), 2) for x in socs],
             "grid_w": [round(float(x)) for x in grid], "floor_kwh": [round(float(x), 2) for x in fl],
             "reasons": reasons, "cost_without_eur": round(base_cost, 2), "cost_with_eur": round(with_cost, 2),

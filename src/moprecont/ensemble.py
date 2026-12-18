@@ -22,6 +22,8 @@ from datetime import datetime, timedelta
 
 import numpy as np
 
+from . import battery as bat_mod
+
 DT = 900
 DAYS = 7
 SPH = 4
@@ -175,9 +177,11 @@ def battery_plan(price_h, load_h, pv_h, cfg, soc_pct=None):
     cap = float(cfg.get("battery_capacity_kwh") or 0)
     if cap <= 0:
         return None
+    bs = bat_mod.settings(cfg)
     max_w = float(cfg.get("battery_max_w", 5000.0))
     usable = cap * (1 - float(cfg.get("battery_reserve", 0.10)))
     soc = (soc_pct / 100.0 * cap) if soc_pct is not None else 0.5 * cap
+    soc0, socs = soc, []
     price_h = np.asarray(price_h, float)
     q_lo, q_hi = np.quantile(price_h, [0.25, 0.75])
     plan = np.zeros(len(price_h))
@@ -196,9 +200,11 @@ def battery_plan(price_h, load_h, pv_h, cfg, soc_pct=None):
             ch = min(surplus, (usable - soc) * 1000.0)
             plan[h] = ch
             soc = min(usable, soc + ch / 1000.0)
+        socs.append(soc)
     load_h = np.asarray(load_h, float)
     cost_wo = float(np.sum(load_h * price_h) / 1000.0)
-    cost_w = float(np.sum((load_h + plan) * price_h) / 1000.0)
+    grid_cost = float(np.sum((load_h + plan) * price_h) / 1000.0)
+    cost_w = bat_mod.economic_cost(grid_cost, soc0, socs, price_h, bs["eta"], bs["wear"])
     return {"plan_w": _r1(plan, 0), "week_saving_eur": round(cost_wo - cost_w, 2), "cost_without_eur": round(cost_wo, 2),
             "cost_with_eur": round(cost_w, 2), "end_soc_kwh": round(soc, 1), "cap_kwh": cap, "max_w": max_w}
 

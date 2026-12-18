@@ -115,6 +115,34 @@ def test_market_points_parses_lists_and_dicts():
     assert pts == [(t0, 0.2), (t0 + 3600, 0.25)]
 
 
+def test_market_series_is_stepwise_and_stops_after_the_last_hour():
+    t0 = datetime(2026, 12, 2, 0, tzinfo=timezone.utc).timestamp()
+    grid = t0 + np.arange(-1, 10) * 900.0
+    values, known, pts = pr.market_series([[t0, 0.20], [t0 + 3600, 0.25]], grid)
+    assert pts == [(t0, 0.20), (t0 + 3600, 0.25)]
+    assert np.isnan(values[0]) and not known[0]
+    assert np.allclose(values[1:5], 0.20) and known[1:5].all()
+    assert np.allclose(values[5:9], 0.25) and known[5:9].all()
+    assert np.isnan(values[9:]).all() and not known[9:].any()
+
+
+def test_price_fill_honours_the_explicit_market_coverage_mask():
+    g, y, wind, sun, temp = _synth()
+    model = pr.fit_price_model(g, y, wind, sun, temp)
+    t0 = g[-1] + 3600
+    grid = t0 + np.arange(8) * 3600.0
+    market_pts = [(t0 + h * 3600, 0.20 + h * 0.01) for h in range(4)]
+    known_mask = np.arange(8) < 4
+    actual = np.where(known_mask, 0.32 + np.arange(8) * 0.01, 0.32)
+    out, p10, p90, known, ku = pr.price_fill(
+        grid, actual, model, market_pts, market_pts[-1][0] + 3600,
+        wind=np.full(8, np.nan), sun_kw=np.zeros(8), temp=np.full(8, np.nan), known_mask=known_mask)
+    assert known.tolist() == known_mask.tolist() and ku == market_pts[-1][0] + 3600
+    assert np.allclose(out[:4], actual[:4])
+    assert np.allclose(p10[:4], actual[:4]) and np.allclose(p90[:4], actual[:4])
+    assert not np.allclose(out[4:], actual[4:])
+
+
 if __name__ == "__main__":
     for name, fn in sorted({k: v for k, v in globals().items() if k.startswith("test_")}.items()):
         fn()
