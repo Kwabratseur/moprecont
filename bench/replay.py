@@ -338,9 +338,12 @@ def states_at(eng, now, Y, i, step_s, goals):
     eng.set_states(eng.table)
 
 
-def run_parallel(args, n):
+def run_parallel(args, n, sc_name=None):
     """Split the year over --workers independent worker processes (each its own engine instance),
-    merge their live JSONL fragments into args.live and sum the per-slice reports into args.out."""
+    merge their live JSONL fragments into args.live and sum the per-slice reports into args.out.
+    ``sc_name`` is the scenario label resolved in main() (workers are subprocesses, so it must be
+    passed in explicitly; without it the report build raised NameError after all workers finished).
+    """
     import os
     import subprocess
     import sys
@@ -356,7 +359,8 @@ def run_parallel(args, n):
     for w in range(nw):
         cmd = [sys.executable, "-m", "bench.replay", "--days", str(args.days), "--step-s", str(args.step_s),
                "--seed", str(args.seed), "--slice", f"{edges[w]}:{edges[w + 1] - edges[w]}",
-               "--live", parts[w], "--out", reps[w]] + (["--outlook"] if args.outlook else [])
+               "--live", parts[w], "--out", reps[w]] + (["--outlook"] if args.outlook else []) \
+              + (["--scenario", args.scenario] if getattr(args, "scenario", None) else [])
         log = open(os.path.join(base, f".worker{w}.log"), "w")
         procs.append(subprocess.Popen(cmd, cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT))
         print(f"[parallel] worker {w}: cycles {edges[w]}..{edges[w + 1] - 1}")
@@ -476,7 +480,7 @@ def main():
     Y = synthetic_year(args.days, args.step_s, args.seed, price_profile=prof)
     n = Y["n"]
     if args.workers > 1 and args.slice is None:
-        raise SystemExit(run_parallel(args, n))
+        raise SystemExit(run_parallel(args, n, sc_name))
     start, count = (tuple(map(int, args.slice.split(":"))) if args.slice else (0, n))
 
     eng = ReplayEngine(outlook=args.outlook)
