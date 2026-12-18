@@ -139,6 +139,54 @@ def test_learned_eta_is_used_unless_set_by_hand():
     assert h._battery_settings(dict(CFG))["eta"] == 0.95                # too few runs
 
 
+def test_learned_eta_capped_at_realistic_max():
+    """SOC% rounding and sensor offsets bias the measured eta upward (Cende 2026-12-18: 0.994
+    measured on a real ~0.93 system). The learned value is capped at ETA_LEARN_MAX so the planner
+    does not take unprofitable arbitrage trades on an over-optimistic efficiency."""
+    # raw ratio implies eta = sqrt(0.104/0.100) = 1.02 -> capped at 0.97
+    st = {"kwh_per_pct_in": 0.100, "kwh_per_pct_out": 0.104, "n_charge": 10, "n_discharge": 10}
+    lr = b.learned(st)
+    assert lr is not None
+    assert lr["eta"] == b.ETA_LEARN_MAX, lr
+    # a realistic measurement passes through unchanged
+    st2 = {"kwh_per_pct_in": 0.11, "kwh_per_pct_out": 0.09, "n_charge": 10, "n_discharge": 10}
+    lr2 = b.learned(st2)
+    assert lr2 is not None and abs(lr2["eta"] - (0.09 / 0.11) ** 0.5) < 0.001
+    # physically impossible (eta < 0.7) is still rejected
+    st3 = {"kwh_per_pct_in": 0.20, "kwh_per_pct_out": 0.05, "n_charge": 10, "n_discharge": 10}
+    assert b.learned(st3) is None
+
+
+def test_learned_requires_five_samples_per_direction():
+    """Fewer than 5 runs in either direction is too little to trust (was 3)."""
+    for n in (3, 4):
+        st = {"kwh_per_pct_in": 0.11, "kwh_per_pct_out": 0.09, "n_charge": n, "n_discharge": n}
+        assert b.learned(st) is None, f"n={n} should be rejected"
+    st = {"kwh_per_pct_in": 0.11, "kwh_per_pct_out": 0.09, "n_charge": 5, "n_discharge": 5}
+    assert b.learned(st) is not None
+
+
+def test_tradeoff_shows_the_cost_of_a_high_safety_reserve():
+    """The default tradeoff grid includes 80% safety so the user sees what a high reserve costs
+    (Cende 2026-12-18: at 80% only ~20% of capacity is tradable)."""
+    import numpy as np
+    h = np.arange(24 * 7) % 24
+    buy = np.where((h >= 1) & (h <= 5), 0.10, np.where((h >= 17) & (h <= 20), 0.40, 0.25))
+    sell = buy - 0.05
+    load = np.full(len(h), 500.0)
+    pv = np.zeros(len(h))
+    s = b.settings({"battery_capacity_kwh": 32.0, "battery_mode": "arbitrage", "battery_safety_pct": 80})
+    r = b.tradeoff(buy, sell, load, pv, s, soc_kwh=32.0)
+    spcts = sorted({p["safety_pct"] for p in r["points"]})
+    assert 80.0 in spcts, spcts
+    # the saving at 80% reserve is much lower than at 10%
+    by_sp = {}
+    for p in r["points"]:
+        if p["trading"] == 1.0:
+            by_sp[p["safety_pct"]] = p["saving_eur"]
+    assert by_sp.get(80.0, 0) < by_sp.get(10.0, 0), by_sp
+
+
 # ------------------------------------------------------------------------------ export cap
 def test_export_cap_at_negative_prices_and_normal_value_back():
     cfg = dict(CFG, export_limit="number.inverter_export_limit", export_limit_on=0, export_limit_off=5000,
