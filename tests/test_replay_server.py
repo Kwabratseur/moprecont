@@ -1,0 +1,173 @@
+import json
+import os
+import socket
+import subprocess
+import sys
+import time
+from contextlib import contextmanager
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
+
+from bench import replay  # noqa: E402
+
+
+def _env():
+    env = dict(os.environ)
+    entries = [ROOT, os.path.join(ROOT, "src")]
+    if env.get("PYTHONPATH"):
+        entries.append(env["PYTHONPATH"])
+    env["PYTHONPATH"] = os.pathsep.join(entries)
+    return env
+
+
+def _call(url, method="GET", payload=None, origin=None):
+    data = json.dumps(payload).encode() if payload is not None else None
+    headers = {"Content-Type": "application/json"} if data is not None else {}
+    if origin:
+        headers["Origin"] = origin
+    request = Request(url, data=data, headers=headers, method=method)
+    try:
+        with urlopen(request, timeout=3) as response:
+            return response.status, response.read(), response.headers
+    except HTTPError as exc:
+        return exc.code, exc.read(), exc.headers
+
+
+def _json_call(url, method="GET", payload=None, origin=None):
+    code, body, _headers = _call(url, method, payload, origin)
+    return code, json.loads(body)
+
+
+@contextmanager
+def _server(runtime, *extra):
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    log_path = runtime / "server.log"
+    with open(log_path, "w") as log:
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "bench.serve", "--port", str(port),
+             "--data", str(runtime), *extra],
+            cwd=runtime, env=_env(), stdout=log, stderr=subprocess.STDOUT,
+        )
+        base = f"http://127.0.0.1:{port}"
+        try:
+            deadline = time.monotonic() + 15
+            while True:
+                if proc.poll() is not None:
+                    raise AssertionError(log_path.read_text())
+                try:
+                    code, _ = _json_call(base + "/api/status")
+                    if code == 200:
+                        break
+                except (URLError, ConnectionError, json.JSONDecodeError):
+                    pass
+                if time.monotonic() > deadline:
+                    raise AssertionError("server did not start\n" + log_path.read_text())
+                time.sleep(0.1)
+            yield base, proc
+        finally:
+            try:
+                _call(base + "/api/stop", "POST")
+            except (URLError, ConnectionError):
+                pass
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=10)
+
+
+def test_goals_environment_override(tmp_path, monkeypatch):
+    path = tmp_path / "goals.json"
+    path.write_text(json.dumps({"setpoints": {"Living room": 22.5}, "battery_mode": "own_use"}))
+    monkeypatch.setenv("MOPRECONT_REPLAY_GOALS", str(path))
+    goals = replay.load_goals()
+    assert goals["setpoints"]["Living room"] == 22.5
+    assert goals["setpoints"]["kitchen"] == replay.DEFAULT_GOALS["setpoints"]["kitchen"]
+    assert goals["battery_mode"] == "own_use"
+
+
+def test_server_routes_and_short_parallel_replay(tmp_path):
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    (runtime / "goals.json").write_text(json.dumps({
+        "setpoints": {"Living room": 22.5}, "battery_mode": "own_use",
+    }))
+    with _server(runtime, "--days", "0.125", "--step-s", "3600", "--workers", "2") as (base, proc):
+        deadline = time.monotonic() + 180
+        while True:
+            code, state = _json_call(base + "/api/status")
+            assert code == 200
+            if state["done"]:
+                break
+            if proc.poll() is not None:
+                raise AssertionError((runtime / "server.log").read_text())
+            if time.monotonic() > deadline:
+                raise AssertionError("replay did not finish\n" + (runtime / "server.log").read_text())
+            time.sleep(0.25)
+
+        assert state["report"]["cycles"] == 3
+        assert state["report"]["workers"] == 2
+        assert state["report"]["ok"] is True
+        records = [json.loads(line) for line in (runtime / "live.jsonl").read_text().splitlines()]
+        cycles = [rec for rec in records if not rec.get("done")]
+        assert len(cycles) == 3
+        assert all(rec["goals"]["battery_mode"] == "own_use" for rec in cycles)
+        assert all(rec["goals"]["setpoints"]["Living room"] == 22.5 for rec in cycles)
+
+        code, body, _ = _call(base + "/")
+        assert code == 200
+        assert b"not full HA UI parity" in body
+        assert _call(base + "/pyproject.toml")[0] == 404
+        assert _call(base + "/bench/serve.py")[0] == 404
+        assert _call(base + "/api/pause")[0] == 405
+
+        code, result = _json_call(base + "/api/goals", "POST",
+                                  {"setpoints": {"Living room": 23.0}, "battery_mode": "bill"}, base)
+        assert code == 200 and result["ok"] is True
+        code, _ = _json_call(base + "/api/goals", "POST", {"battery_mode": "arbitrage"},
+                             "http://evil.example")
+        assert code == 403
+        _code, goals = _json_call(base + "/api/goals")
+        assert goals["battery_mode"] == "bill"
+        assert goals["setpoints"]["Living room"] == 23.0
+        assert json.loads((runtime / "goals.json").read_text()) == goals
+
+
+def test_port_conflict_does_not_start_replay(tmp_path):
+    runtime = tmp_path / "runtime"
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        sock.listen()
+        port = sock.getsockname()[1]
+        result = subprocess.run(
+            [sys.executable, "-m", "bench.serve", "--port", str(port),
+             "--data", str(runtime), "--days", "0.125"],
+            cwd=tmp_path, env=_env(), capture_output=True, text=True, timeout=15,
+        )
+    assert result.returncode != 0
+    assert not (runtime / "replay_year.log").exists()
+    assert not (runtime / "live.jsonl").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX host-header smoke test")
+def test_server_rejects_foreign_host_header(tmp_path):
+    import http.client
+
+    with _server(tmp_path, "--no-start") as (base, _proc):
+        port = int(base.rsplit(":", 1)[1])
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+        connection.putrequest("GET", "/api/status", skip_host=True)
+        connection.putheader("Host", "evil.example")
+        connection.endheaders()
+        response = connection.getresponse()
+        assert response.status == 403
+        response.read()
+        connection.close()

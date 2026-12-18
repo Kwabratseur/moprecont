@@ -28,7 +28,8 @@ The engine runs on a simulated clock (``sim_clock``) starting 1 January: every c
 replay time, so a replay is deterministic and the forecasts line up with the engine's "now". The
 hourly 7-day outlook is off unless --outlook. Room temperatures are fed back as fixed readings (no
 thermal simulation): this is an invariant and robustness harness, not a performance benchmark
-(bench/run_boptest.py is that). Run from the repo root with PYTHONPATH=src.
+(bench/run_boptest.py is that). Run from the repo root with PYTHONPATH=src, or install
+moprecont[replay] and use the moprecont-replay command.
 """
 import argparse
 import json
@@ -109,8 +110,8 @@ def sim_clock():
     finally:
         time.time, time.localtime = real_time, real_local
 
-# House goals, switchable live: the control server (bench/serve.py) writes bench/goals.json and
-# the replay loop picks it up every cycle — setpoints, EV target/min/ready-by, battery mode/safety.
+# House goals, switchable live: the server sets MOPRECONT_REPLAY_GOALS to its runtime goals file;
+# direct module runs keep bench/goals.json as default. The replay loop reads the file every cycle.
 GOALS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "goals.json")
 DEFAULT_GOALS = {
     "setpoints": {"Living room": 21.0, "kitchen": 21.0, "bedroom": 21.0, "study": 20.8},
@@ -124,7 +125,7 @@ DEFAULT_GOALS = {
 
 def load_goals():
     try:
-        with open(GOALS_PATH) as f:
+        with open(os.environ.get("MOPRECONT_REPLAY_GOALS", GOALS_PATH)) as f:
             g = json.load(f)
         out = {k: v for k, v in DEFAULT_GOALS.items() if k != "setpoints"}
         out.update({k: v for k, v in g.items() if k != "setpoints"})
@@ -267,7 +268,7 @@ def check(out):
 
 def replay(days, step_s, seed=20261213, outlook=False, progress=None, goals=None):
     """Replay ``days`` of synthetic history on a simulated clock with fixed goals (default
-    DEFAULT_GOALS, not bench/goals.json); returns (engine, outputs, series)."""
+    DEFAULT_GOALS, not the configured goals file); returns (engine, outputs, series)."""
     Y = synthetic_year(days, step_s, seed)
     g = goals or {k: (dict(v) if isinstance(v, dict) else v) for k, v in DEFAULT_GOALS.items()}
     eng = ReplayEngine(outlook=outlook)
@@ -350,19 +351,23 @@ def run_parallel(args, n, sc_name=None):
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     nw = max(1, min(args.workers, int((os.cpu_count() or 4) * 0.75), n))
     edges = np.linspace(0, n, nw + 1).astype(int)
-    live_path = args.live or "/tmp/replay_live.jsonl"
+    live_path = args.live or os.path.join(os.getcwd(), "replay_live.jsonl")
     base = os.path.dirname(os.path.abspath(live_path)) or "."
     parts = [os.path.join(base, f".live.part{w}.jsonl") for w in range(nw)]
     reps = [os.path.join(base, f".report.part{w}.json") for w in range(nw)]
-    env = dict(os.environ, PYTHONPATH=os.path.join(root, "src"))
+    env = dict(os.environ)
+    pythonpath = [root, os.path.join(root, "src")]
+    if env.get("PYTHONPATH"):
+        pythonpath.append(env["PYTHONPATH"])
+    env["PYTHONPATH"] = os.pathsep.join(pythonpath)
     procs = []
     for w in range(nw):
         cmd = [sys.executable, "-m", "bench.replay", "--days", str(args.days), "--step-s", str(args.step_s),
                "--seed", str(args.seed), "--slice", f"{edges[w]}:{edges[w + 1] - edges[w]}",
                "--live", parts[w], "--out", reps[w]] + (["--outlook"] if args.outlook else []) \
               + (["--scenario", args.scenario] if getattr(args, "scenario", None) else [])
-        log = open(os.path.join(base, f".worker{w}.log"), "w")
-        procs.append(subprocess.Popen(cmd, cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT))
+        with open(os.path.join(base, f".worker{w}.log"), "w") as log:
+            procs.append(subprocess.Popen(cmd, cwd=base, env=env, stdout=log, stderr=subprocess.STDOUT))
         print(f"[parallel] worker {w}: cycles {edges[w]}..{edges[w + 1] - 1}")
     merged, plan_best = {}, None
     t_start = time.time()
@@ -454,7 +459,7 @@ def main():
     ap.add_argument("--days", type=float, default=14.0)
     ap.add_argument("--step-s", type=float, default=3600.0)
     ap.add_argument("--seed", type=int, default=20261213)
-    ap.add_argument("--out", default="/tmp/replay_report.json")
+    ap.add_argument("--out", default="replay_report.json")
     ap.add_argument("--live", default=None,
                     help="append one JSON line per cycle to this file (live dashboard feed, see bench/replay_live.html)")
     ap.add_argument("--slice", default=None,
@@ -502,7 +507,7 @@ def main():
         k = start + j
         now = t0 + k * args.step_s
         clk["t"] = now
-        goals = load_goals()          # live-switchable house goals (bench/goals.json)
+        goals = load_goals()          # live-switchable house goals from the configured runtime file
         states_at(eng, now, Y, k, args.step_s, goals)
         out = eng.run_cycle()
         if "error" in out:

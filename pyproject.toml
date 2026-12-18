@@ -29,15 +29,19 @@ Homepage = "https://github.com/Kwabratseur/moprecont"
 Issues = "https://github.com/Kwabratseur/moprecont/issues"
 "Home Assistant integration" = "https://github.com/Kwabratseur/HeatMind"
 
+[project.scripts]
+moprecont-replay = "bench.serve:main"
+
 [project.optional-dependencies]
 test = ["pytest>=8"]
+replay = []   # replay uses the core numpy dependency and the Python standard library
 bench = ["fmpy>=0.3.20", "scipy>=1.11", "matplotlib>=3.8"]   # BOPTEST + battery benchmarks and their cards (bench/)
 
 [tool.hatch.version]
 path = "src/moprecont/__init__.py"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/moprecont"]
+packages = ["src/moprecont", "bench"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
