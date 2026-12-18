@@ -3,3 +3,13 @@ __pycache__/
 dist/
 build/
 .pytest_cache/
+# gegenereerde demo/live-data (regenereer met de adapters, zie bench/contract.md)
+bench/out/live.jsonl*
+bench/out/.live.part*
+bench/out/.report.part*
+bench/out/.worker*.log
+bench/out/replay_control.log
+bench/out/replay_week.jsonl
+bench/out/c0_*.jsonl
+bench/out/c2_*.jsonl
+bench/out/c_*.jsonl
