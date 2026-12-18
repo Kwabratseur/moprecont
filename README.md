@@ -74,6 +74,42 @@ summary = MyHost(cfg, states).run_cycle()   # plan, setpoints per room, health, 
 Hooks a host may override: `_effective_cfg()` (live configuration), `_live_states()` (states when no
 snapshot was set), `event()` (event log). Storage, history fetching and service calls stay in the host.
 
+## Local replay UI
+
+Install the replay extra and start the local UI:
+
+```bash
+pip install 'moprecont[replay]'
+moprecont-replay --days 7 --step-s 3600 --workers 2 --data ./replay-runtime
+```
+
+Open the loopback URL printed by the command. The server only binds to `127.0.0.1`/`localhost`,
+serves an allowlist of UI/API routes and requires same-origin POST requests for control actions.
+Pause/resume uses POSIX process signals and is therefore not available on Windows.
+
+Runtime files are written outside the installed package, by default to `~/.moprecont/replay`.
+Use `--data /writable/path` or `MOPRECONT_REPLAY_DIR` to change that location. The directory holds
+`goals.json`, `live.jsonl`, `live.jsonl.plan`, `replay_year.json` and the control/replay logs.
+The existing module entry points remain available:
+
+```bash
+python -m bench.replay --days 1 --step-s 3600 --out replay_report.json
+python -m bench.replay_to_contract replay-runtime/live.jsonl replay-runtime/replay.jsonl
+```
+
+The JSONL exchange format is **contract v1.1** (`bench/contract.md`). Its metadata distinguishes
+realized BOPTEST electricity cost from replay plan-horizon KPIs, and independent BOPTEST thermal
+trajectories from the replay's shared fixed temperature readings. Aggregators must preserve these
+distinctions instead of presenting the two backends as directly comparable savings or comfort runs.
+
+**Current scope:** this is a synthetic invariant/robustness harness, not a full Home Assistant UI
+emulator. It currently exposes room setpoints, presence/preheat/precool, EV targets, battery mode
+and safety, heat-pump supply, and replay worker controls. Full HA control parity—including cooling,
+ventilation, blinds, DHW, learning/fit controls, device-specific slots and entity mapping—plus case
+management, result aggregation, authenticated MCP access and native executables remain roadmap items
+in [issue #97](https://github.com/Kwabratseur/moprecont/issues/97). BOPTEST/FMU dependencies are
+separate: install `moprecont[bench]` for those benchmarks.
+
 ## Releasing
 
 A release is a change of `__version__` in `src/moprecont/__init__.py` on `main`: the publish
@@ -340,40 +376,40 @@ deterministic. It is an invariant/robustness harness, not a performance benchmar
 Run from the repo root with the package importable:
 
 ```bash
-pip install -e ".[bench]"        # or: PYTHONPATH=src
+pip install -e ".[replay]"       # or: PYTHONPATH=src
 
 # quick check: 14 days at 15-minute steps (a few minutes)
-PYTHONPATH=src python -m bench.replay --days 14 --step-s 900 --out /tmp/replay_14d.json
+PYTHONPATH=src python -m bench.replay --days 14 --step-s 900 --out replay_14d.json
 
 # a full year at hourly steps (8760 cycles, overnight on a laptop)
-PYTHONPATH=src python -m bench.replay --days 365 --step-s 3600 --out /tmp/replay_year.json
+PYTHONPATH=src python -m bench.replay --days 365 --step-s 3600 --out replay_year.json
 
 # parallel + live feed: the year is split into slices, each replayed by its own worker process
 # (engine learning state resets at slice boundaries); fragments are merged into --live
 PYTHONPATH=src python -m bench.replay --days 365 --step-s 3600 --workers 24 \
-    --live bench/live.jsonl --out /tmp/replay_year.json
+    --live replay_live.jsonl --out replay_year.json
 ```
 
 Options: `--days`, `--step-s`, `--out` (summed report: per-cycle invariants + window KPIs — cost plan
 vs baseline, comfort Kh, fuse headroom, backup incidents), `--workers N`, `--live FILE.jsonl`
-(per-cycle fragments for the dashboard), `--outlook` (also run the hourly 7-day outlook), `--seed`.
+(per-cycle fragments for the dashboard), `--outlook` (also run the hourly 7-day outlook), `--seed`,
+`--scenario` (named price profile from `bench/data/days.json`).
 Room temperatures are fed back as fixed readings (no thermal simulation).
 
 ### Live replay dashboard
 
-While a parallel replay runs (or start it from the dashboard), serve the live view:
+Start the installed server and open the loopback URL it prints:
 
 ```bash
-PYTHONPATH=src python3 bench/serve.py --port 8765 --workers 24
-# open http://127.0.0.1:8765/bench/replay_live.html
+moprecont-replay --days 365 --step-s 3600 --workers 24 --data ./replay-runtime
 ```
 
-`bench/serve.py` serves the static files plus a small control API the dashboard uses:
-`GET /api/status` (running/paused, k of n cycles, report), `GET /api/pause` + `/api/resume`
-(SIGSTOP/SIGCONT the replay — the simulated clock freezes), `GET /api/restart?workers=N`,
-`GET /api/goals` / `POST /api/goals` (read/write `bench/goals.json`, picked up next cycle — change the
-house goals live without restarting the replay). Process-control events are appended to
-`bench/control.log`.
+The server exposes the UI, the replay feed/report and a small control API:
+`GET /api/status` (running/paused, k of n cycles, report), `POST /api/pause` + `/api/resume`
+(SIGSTOP/SIGCONT the replay — the simulated clock freezes), `POST /api/restart?workers=N`,
+`POST /api/stop`, and `GET`/`POST /api/goals` (read/write the runtime `goals.json`, picked up next
+cycle). Control actions require same-origin POST requests. Process-control events are appended to
+`control.log` in the runtime directory; the server does not expose the source tree or package files.
 
 ### Regenerating the benchmark cards
 

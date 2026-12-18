@@ -71,7 +71,7 @@
 </head>
 <body>
 <header>
-  <h1>moprecont replay <span class="sub">synthetic year · HP + EV + battery · parallel workers</span></h1>
+  <h1>moprecont replay <span class="sub">synthetic invariant harness · HP + EV + battery · not full HA UI parity</span></h1>
   <div class="kpi"><div class="l">cycle</div><div class="v" id="k-cycle">–</div></div>
   <div class="kpi"><div class="l">sim date</div><div class="v" id="k-date" style="font-size:13px">–</div></div>
   <div class="kpi"><div class="l">cost plan vs base</div><div class="v" id="k-cost">–</div></div>
@@ -161,7 +161,7 @@
     <div class="legend"><span><i style="background:var(--plan)"></i>predicted T</span><span><i style="background:var(--price)"></i>planned setpoint</span><span><i style="background:var(--bad)"></i>comfort band</span></div></section>
   <section class="wide"><h2>Invariants & incidents</h2><div id="viol">waiting for data…</div></section>
 </main>
-<div class="foot">polls <code>bench/live.jsonl</code> + <code>bench/live.jsonl.plan</code> · control API: <code>/api/status /api/pause /api/resume /api/restart?workers=N /api/goals</code> · <a href="http://127.0.0.1:8765/bench/replay_live.html">http://127.0.0.1:8765/bench/replay_live.html</a> · report: <code>bench/replay_year.json</code></div>
+<div class="foot">polls <code>live.jsonl</code> + <code>live.jsonl.plan</code> · control API: <code>GET /api/status · POST /api/pause /api/resume /api/restart?workers=N /api/goals</code> · report: <code>replay_year.json</code> in the runtime data directory</div>
 <script>
 "use strict";
 const _css = getComputedStyle(document.documentElement);
@@ -207,11 +207,11 @@ async function pollStatus() {
   } catch (e) {}
   setTimeout(pollStatus, 2000);
 }
-$("btn-pause").onclick = async () => { try { await fetch(simPaused ? "/api/resume" : "/api/pause"); } catch (e) {} pollStatus(); };
+$("btn-pause").onclick = async () => { try { await fetch(simPaused ? "/api/resume" : "/api/pause", { method: "POST" }); } catch (e) {} pollStatus(); };
 $("btn-restart").onclick = async () => {
   const w = Math.max(1, Math.min(32, parseInt($("in-workers").value || "24", 10)));
   $("simstat").textContent = "restarting with " + w + " workers…";
-  try { await fetch("/api/restart?workers=" + w); } catch (e) { $("simstat").textContent = "restart failed: " + e; }
+  try { await fetch("/api/restart?workers=" + w, { method: "POST" }); } catch (e) { $("simstat").textContent = "restart failed: " + e; }
   lastLen = -1; data = []; plan = null; planK = -1;
   pollStatus();
 };
