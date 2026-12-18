@@ -37,6 +37,19 @@ def test_bill_mode_charges_cheap_never_exports():
     assert all(isinstance(x, str) for x in r["reasons"])
 
 
+def test_flat_prices_do_not_report_inventory_depletion_as_savings():
+    buy = np.full(24, 0.30)
+    sell = np.full(24, 0.20)
+    load = np.full(24, 500.0)
+    s = b.settings({"battery_capacity_kwh": 10, "battery_safety_pct": 0, "battery_margin": 0},
+                   {"battery_trading": 1.0})
+    r = b.optimise(buy, sell, load, np.zeros(24), s, soc_kwh=5.0, reasons=False)
+    assert r["end_soc_kwh"] == 0.0
+    assert r["cost_without_eur"] == 3.60
+    assert r["cost_with_eur"] == 3.60
+    assert r["week_saving_eur"] == 0.0
+
+
 def test_own_use_only_stores_solar():
     buy, sell, load, pv = _day()
     s = b.settings({"battery_capacity_kwh": 10, "battery_mode": "own_use", "battery_safety_pct": 0})

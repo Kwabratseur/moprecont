@@ -864,6 +864,22 @@ class EngineCore:
         t_out_series = fc.weather_to_t_out(wf_attrs, grid, measured=t_meas)
         pst = self._st(cfg.get("price")) if cfg.get("price") else None
         price_series = fc.price_to_series(pst.attributes if pst else {}, grid, default=0.30)
+        market_entity = (cfg.get("price_model") or {}).get("market")
+        mst = self._st(market_entity) if market_entity else None
+        market_values, market_known, market_pts = price_mod.market_series(
+            (getattr(mst, "attributes", {}) or {}).get("prices") or [], grid
+        ) if mst is not None else (None, None, [])
+        market_active = False
+        if mst is not None and np.any(market_known):
+            market_now = _numv(self._snum(market_entity))
+            buy_now = _numv(self._snum(cfg.get("price")))
+            if market_now is None:
+                market_now = float(market_values[np.flatnonzero(market_known)[0]])
+            if buy_now is not None and market_now is not None:
+                offset = float(buy_now - market_now)
+                if np.isfinite(offset):
+                    price_series = np.where(market_known, market_values + offset, price_series)
+                    market_active = True
         model = (self._track.get("price_model") or {})
         if model.get("coef"):
             hourly = np.arange(now, now + 8 * 86400, 3600.0)
@@ -878,6 +894,9 @@ class EngineCore:
                 np.arange(now, now + len(price_series) * plan_mod.mc.DT, plan_mod.mc.DT), price_series)]
             market = price_mod.market_points((pst.attributes.get("prices") if pst else None) or [])
             market_until = (max(t for t, _ in market) + 3600.0) if market else None
+            if market_active:
+                base_pts = market_pts
+                market_until = market_pts[-1][0] + 3600.0
             price_series, _p10, _p90, _known, _ku = self._price_band = price_mod.price_fill(
                 grid, price_series, model, base_pts, market_until,
                 flat_tail_h=price_mod.PRICE_DEFAULTS["flat_tail_h"],
@@ -886,7 +905,7 @@ class EngineCore:
                 sun_kw=np.interp(grid, np.arange(now, now + 8 * 86400, 3600.0),
                                  fc.solcast_to_solar(wf_attrs, np.arange(now, now + 8 * 86400, 3600.0), default=0.0) / 1000.0,
                                  left=0.0, right=0.0),
-                temp=t_out_series)
+                temp=t_out_series, known_mask=market_known if market_active else None)
         sst = self._st(cfg.get("solcast_now")) if cfg.get("solcast_now") else None
         solar_series = fc.solcast_to_solar(sst.attributes if sst else {}, grid, default=0.0)
         # BJReplay Solcast: the 'now' sensor has no forecast attribute; take the day sensors
@@ -1421,17 +1440,31 @@ class EngineCore:
         return 1.0, len(tr)
 
     def _sell_series(self, cfg, grid, buy=None):
-        """Sell price per step: the feed-in entity's forecast attributes (same shapes as the buy price).
-        A feed-in entity with only a current price (EnergyZero "current hour price", a market-price
-        sensor) follows the plan's own buy forecast ``buy`` (the series this plan uses, so also HeatMind's
-        price model when the price entity has no forecast) from its current value (1.10.3); without
-        ``buy`` the price entity's forecast; else the fixed price."""
+        """Sell price per step, using published market prices where a market entity provides them.
+        A feed-in entity with only a current price follows the plan's own buy forecast ``buy`` from its
+        current value; without ``buy`` the price entity's forecast; else the fixed price."""
         now = self._sell_now(cfg)
+        market_entity = (cfg.get("price_model") or {}).get("market")
+        mst = self._st(market_entity) if market_entity else None
+        market_values, market_known, _pts = price_mod.market_series(
+            (getattr(mst, "attributes", {}) or {}).get("prices") or [], grid
+        ) if mst is not None else (None, None, [])
+
+        def with_market(out):
+            if market_known is None:
+                return out
+            fallback = np.full(len(grid), float(now or 0.0)) if out is None else np.asarray(out, float)
+            info = dict(getattr(self, "_sell_info", None) or {})
+            step_h = float(np.median(np.diff(grid))) / 3600.0 if len(grid) > 1 else 1.0
+            info.update({"market": market_entity, "market_hours": round(float(np.sum(market_known)) * step_h, 2)})
+            self._sell_info = info
+            return np.where(market_known, market_values, fallback)
+
         e = cfg.get("feed_in_entity")
         st = self._st(e) if e else None
         if st is not None and self._has_price_forecast(getattr(st, "attributes", None)):
             try:
-                return fc.price_to_series(st.attributes, grid, default=0.0 if now is None else now)
+                return with_market(fc.price_to_series(st.attributes, grid, default=0.0 if now is None else now))
             except Exception:   # noqa: BLE001
                 pass
         if st is not None and now is not None:
@@ -1449,10 +1482,10 @@ class EngineCore:
                     out = float(now) + a * (b - ref)
                     flat = float(np.nanmax(b) - np.nanmin(b)) < 1e-6
                     self._sell_info = {"derived": True, "slope": round(a, 3), "pairs": n, "flat_buy": flat}
-                    return np.where(np.isfinite(out), out, float(now))
+                    return with_market(np.where(np.isfinite(out), out, float(now)))
             except Exception:   # noqa: BLE001
                 pass
-        return None if now is None else np.full(len(grid), float(now))
+        return with_market(None if now is None else np.full(len(grid), float(now)))
 
     def _battery_block(self, cfg):
         """Electric goals: settings, the current hour of the 7-day plan (what to do now and why), the
@@ -1471,6 +1504,7 @@ class EngineCore:
         # produces more than the house uses, else from the grid
         led = self._track.get("battery_ledger")
         last = self._track.get("battery_last_kwh")
+        last_t = self._track.get("battery_last_t")
         grid_w = self._grid_w(cfg)
         if led and led.get("kwh") and not led.get("eur") and price_now:
             led = dict(led, eur=led["kwh"] * price_now)    # started without a price (1.4.0)
@@ -1487,8 +1521,8 @@ class EngineCore:
                 d_kwh = soc_kwh - last
                 avg_before = (led["eur"] / led["kwh"]) if led and led.get("kwh") else None
                 led = bat_mod.ledger_step(led, d_kwh, src, price_now, sell_now)
-                # today's money: energy out of the battery is worth the price it replaces (buy, or
-                # the sell price when the house exports at the same time) minus what it cost
+                # today's money: split outgoing energy between own use (buy) and export (sell)
+                # from the grid meter and interval energy, minus the average stored cost
                 day = time.strftime("%Y-%m-%d", time.localtime(now))
                 td = self._track.get("battery_today") or {}
                 if td.get("date") != day:
@@ -1498,10 +1532,20 @@ class EngineCore:
                 elif d_kwh < 0:
                     out_kwh = -d_kwh * s["eta"]
                     td["discharged_kwh"] += -d_kwh
-                    exporting = grid_w is not None and grid_w < -50
-                    worth = (sell_now if exporting else price_now) or 0.0
-                    gain = out_kwh * worth - (-d_kwh) * (avg_before or 0.0)
-                    td["sold_eur" if exporting else "saved_eur"] += gain
+                    cost = (-d_kwh) * (avg_before or 0.0)
+                    own_kwh, export_kwh = out_kwh, 0.0
+                    dt_h = (now - float(last_t)) / 3600.0 if last_t is not None else None
+                    if grid_w is not None and dt_h is not None and 60.0 / 3600.0 <= dt_h <= 2.0:
+                        out_w = out_kwh / dt_h * 1000.0
+                        net_load_w = grid_w + out_w
+                        own_kwh = min(out_kwh, max(0.0, net_load_w * dt_h / 1000.0))
+                        export_kwh = out_kwh - own_kwh
+                    elif grid_w is not None and grid_w < -50:
+                        own_kwh, export_kwh = 0.0, out_kwh
+                    own_cost = cost * own_kwh / out_kwh if out_kwh > 0 else 0.0
+                    export_cost = cost - own_cost
+                    td["saved_eur"] += own_kwh * (price_now or 0.0) - own_cost
+                    td["sold_eur"] += export_kwh * (sell_now or 0.0) - export_cost
                 self._track["battery_today"] = td
             elif led is None and price_now is not None:
                 # first reading: the energy already in it at today's buy price, source unknown
@@ -1509,6 +1553,7 @@ class EngineCore:
             if led is not None:
                 self._track["battery_ledger"] = led
                 self._track["battery_last_kwh"] = soc_kwh
+                self._track["battery_last_t"] = now
         if cfg.get("battery_actual") and soc_pct is not None:
             aw = _numv(self._snum(cfg["battery_actual"]))
             if aw is not None:

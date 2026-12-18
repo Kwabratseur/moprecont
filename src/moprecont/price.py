@@ -154,7 +154,7 @@ def predict_price(model, ts, wind, sun_kw, temp):
 
 
 def price_fill(grid, price, model=None, base_pts=None, market_until=None, flat_tail_h=6,
-               wind=None, sun_kw=None, temp=None):
+               wind=None, sun_kw=None, temp=None, known_mask=None):
     """Replace the price beyond the published day-ahead prices by the ridge prediction.
 
     Args:
@@ -164,6 +164,7 @@ def price_fill(grid, price, model=None, base_pts=None, market_until=None, flat_t
         base_pts: the planner's raw forecast points [(t, value)], to find where the published prices end.
         market_until: end of the published market prices, when a separate market entity exists.
         wind/sun_kw/temp: per-step exogenous inputs for the prediction (NaN -> training mean).
+        known_mask: optional per-step mask restricting the published-price intervals.
 
     Returns:
         (price, p10, p90, known mask, known_until).
@@ -172,6 +173,8 @@ def price_fill(grid, price, model=None, base_pts=None, market_until=None, flat_t
     price = np.asarray(price, float).copy()
     ku = known_until(base_pts or [], market_until, flat_tail_h)
     known = grid < ku if ku else np.ones(len(grid), bool)
+    if known_mask is not None:
+        known &= np.asarray(known_mask, bool)
     p50, sigma = predict_price(model, grid, wind, sun_kw, temp)
     if p50 is None:
         return price, price.copy(), price.copy(), known, ku
@@ -205,6 +208,21 @@ def market_points(rows):
         if t is not None and math.isfinite(v):
             out.append((t, v))
     return sorted(out)
+
+
+def market_series(rows, grid):
+    """Step-wise day-ahead market prices, their coverage mask and parsed points."""
+    pts = market_points(rows)
+    grid = np.asarray(grid, float)
+    if not pts:
+        return np.full(len(grid), np.nan), np.zeros(len(grid), bool), pts
+    ts = np.asarray([p[0] for p in pts], float)
+    vs = np.asarray([p[1] for p in pts], float)
+    idx = np.searchsorted(ts, grid, side="right") - 1
+    known = (idx >= 0) & (grid < ts[-1] + H)
+    values = np.full(len(grid), np.nan)
+    values[known] = vs[idx[known]]
+    return values, known, pts
 
 
 def _ts(s):

@@ -326,6 +326,23 @@ def test_today_money_and_grid_meter_source():
     assert abs(td["saved_eur"] - round(0.95 * 0.40 - avg, 2)) < 0.011 and td["discharged_kwh"] == 1.0
 
 
+def test_discharge_is_split_between_own_use_and_export():
+    t0 = int(time.time() // 3600 * 3600)
+    cfg = dict(CFG, grid_power="sensor.grid", feed_in_price=0.10)
+    h = Host({"sensor.soc": "50", "sensor.price": "0.30", "sensor.grid": "300"}, {"outlook": _outlook(t0)})
+    h._battery_block(cfg)
+    h.states_.update({"sensor.soc": "40", "sensor.price": "0.40", "sensor.grid": "-800"})
+    h._track["battery_last_t"] = time.time() - 900.0
+    td = h._battery_block(cfg)["today"]
+    own_kwh, export_kwh, out_kwh, cost = 0.75, 0.20, 0.95, 0.30
+    expected_saved = own_kwh * 0.40 - cost * own_kwh / out_kwh
+    expected_sold = export_kwh * 0.10 - cost * export_kwh / out_kwh
+    assert abs(td["saved_eur"] - expected_saved) < 0.011
+    assert abs(td["sold_eur"] - expected_sold) < 0.011
+    assert abs(td["saved_eur"] + td["sold_eur"] - 0.02) < 0.011
+    assert td["discharged_kwh"] == 1.0
+
+
 def test_grid_power_sums_tariff_meters_and_subtracts_export():
     h = Host({"sensor.p_t1": _St("0.4", {"unit_of_measurement": "kW"}), "sensor.p_t2": _St("300", {"unit_of_measurement": "W"}),
               "sensor.e_t1": _St("0", {"unit_of_measurement": "W"}), "sensor.e_t2": _St("1.2", {"unit_of_measurement": "kW"})})

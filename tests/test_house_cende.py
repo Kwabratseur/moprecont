@@ -147,6 +147,27 @@ def test_health_has_no_critical_problems():
     assert not [c for c in checks if c.get("status") == "fail" and c.get("id") in ("stale_rooms", "entities")], checks
 
 
+def test_day_ahead_market_replaces_flat_buy_fill_and_drives_sell_prices(monkeypatch):
+    now = 1_800_000_000.0
+    monkeypatch.setattr(time, "time", lambda: now)
+    data = dict(DATA, price_model={"market": "sensor.market"}, feed_in_entity="sensor.sell")
+    eng = CendeEngine(now, data)
+    eng.table["sensor.price_with_forecast"] = S(
+        "sensor.price_with_forecast", "0.322",
+        forecast=[{"start": now + h * 3600, "value": 0.322} for h in range(48)])
+    eng.table["sensor.market"] = S(
+        "sensor.market", "0.20", prices=[[now + h * 3600, 0.20 + h * 0.01] for h in range(4)])
+    eng.table["sensor.sell"] = S("sensor.sell", "0.20")
+    eng.set_states(eng.table)
+    inp, grid = eng._forecast_inputs(24)
+    assert np.allclose(inp["price"][:16], np.repeat([0.322, 0.332, 0.342, 0.352], 4))
+    assert np.allclose(inp["price"][16:], 0.322)
+    sell = eng._sell_series(eng.cfg, grid, buy=inp["price"])
+    assert np.allclose(sell[:16], np.repeat([0.20, 0.21, 0.22, 0.23], 4))
+    assert np.allclose(sell[16:], 0.20)
+    assert eng._sell_info["market_hours"] == 4.0
+
+
 def test_two_cycles_and_outlook_stay_consistent():
     now = time.time()
     eng = CendeEngine(now)
