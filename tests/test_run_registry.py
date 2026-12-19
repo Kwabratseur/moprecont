@@ -127,6 +127,28 @@ def test_registry_list_get_and_replay_compare(tmp_path):
     assert run["comfort"]["mpc_under_kh"] == 1.5
 
 
+def test_independent_thermal_replay_uses_realized_cost_and_comfort(tmp_path):
+    run_dir = _write_run(tmp_path, "0123456789abcdef", thermal="independent")
+    contract_path = run_dir / "contract.jsonl"
+    rows = [json.loads(line) for line in contract_path.read_text().splitlines()]
+    rows[0]["meta"]["cost_basis"] = "realized_electric"
+    contract_path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    (run_dir / "report.json").write_text(json.dumps({
+        "ok": True,
+        "baseline": {"cost_eur": 3.0, "kwh": 12.0, "hp_kwh": 5.0, "kh_under": 4.0, "kh_over": 2.0},
+        "mpc": {"cost_eur": 2.0, "kwh": 10.0, "hp_kwh": 4.0, "kh_under": 3.0, "kh_over": 1.0},
+    }))
+    run = RunRegistry(tmp_path).compare(["0123456789abcdef"])["runs"][0]
+    assert run["report_cost"]["basis"] == "realized_electric"
+    assert run["report_cost"]["delta"] == -1.0
+    assert run["electric_energy"]["delta"] == -2.0
+    assert run["energy"]["basis"] == "realized_hp_electric"
+    assert run["energy"]["delta"] == -1.0
+    assert run["comfort"]["comparable"] is True
+    assert run["comfort"]["under"]["delta"] == -1.0
+    assert run["comfort"]["over"]["delta"] == -1.0
+
+
 def test_boptest_cost_and_comfort_keep_their_own_semantics(tmp_path):
     _write_run(tmp_path, "0123456789abcdef", source="boptest", case_key="b" * 64)
     run = RunRegistry(tmp_path).compare(["0123456789abcdef"])["runs"][0]

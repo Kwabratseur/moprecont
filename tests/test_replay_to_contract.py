@@ -211,6 +211,17 @@ def test_cli(tmp_path):
     assert "3 stappen" in r.stdout
 
 
+def test_thermal_mode_cannot_be_mixed_or_lack_realized_series(tmp_path):
+    src = tmp_path / "mixed.jsonl"
+    _write_feed(src, [_rec(0), _rec(1, thermal_mode="independent")], with_error=False, with_done=False)
+    with pytest.raises(ValueError, match="gemengde|ontbrekende"):
+        ad.convert(str(src), str(tmp_path / "mixed-out.jsonl"))
+    src = tmp_path / "missing.jsonl"
+    _write_feed(src, [_rec(0, thermal_mode="independent")], with_error=False, with_done=False)
+    with pytest.raises(ValueError, match="complete realized"):
+        ad.convert(str(src), str(tmp_path / "missing-out.jsonl"))
+
+
 # ---------- echte korte replay ----------
 
 @pytest.fixture(scope="module")

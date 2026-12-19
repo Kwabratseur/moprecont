@@ -9,6 +9,9 @@ contract-v1.1 JSONL zoals vastgepind in bench/contract.md:
                         "thermal_trajectories": "shared_measured"}}
     regel n:  {"t": <seconden sinds start>, "base": <series>, "mpc": <series>}
 
+Default replay gebruikt bovenstaande meta. `--thermal` zet `realized_electric`/`independent` en leest
+de afzonderlijke realized.base/realized.mpc-series; zie bench/contract.md.
+
 De --out van replay.py is alleen een samenvattend rapport (geen per-stap series); de
 live-feed is de series-bron. Error-regels (``{"error": ...}``) en de afsluitende
 ``{"done": true, "report": ...}``-regel worden overgeslagen (en geteld in de samenvatting).
@@ -64,7 +67,8 @@ import sys
 # adapter-keuze, gedocumenteerd in bench/contract.md). Kernvelden volgen de BOPTEST-adapter.
 ROUND = {"t": 3, "T": 3, "sp": 3, "sup": 3, "P": 3, "q": 3, "price": 6, "cost_cum": 6,
          "t_out": 2, "solar_w": 1, "ev_w": 1, "hp_el_w": 1, "hp_meas_w": 1, "cop": 3,
-         "soc_pct": 2, "bat_w": 1, "sp_plan": 3}
+         "soc_pct": 2, "bat_w": 1, "sp_plan": 3, "energy_kwh_cum": 6, "hp_kwh_cum": 6,
+         "under_kh_cum": 6, "over_kh_cum": 6}
 
 
 def _round(v, field):
@@ -147,8 +151,51 @@ def _zones_of(recs):
     return zones
 
 
-def _build_series(rec, zones, kind):
+def _build_realized_series(rec, zones, kind):
+    r = rec["realized"][kind]
+    s = {
+        "T": _zone_dict(r.get("T"), zones, "T"),
+        "P": _round(r["P"], "P"),
+        "q": _round(r["q"], "q"),
+        "sp": _zone_dict(r.get("sp"), zones, "sp"),
+        "sup": _round(r["sup"], "sup"),
+        "price": _round(rec["price"], "price"),
+        "cost_cum": _round(r["cost_cum"], "cost_cum"),
+        "hp_el_w": _round(r["hp_el_w"], "hp_el_w"),
+        "energy_kwh_cum": _round(r["energy_kwh_cum"], "energy_kwh_cum"),
+        "hp_kwh_cum": _round(r["hp_kwh_cum"], "hp_kwh_cum"),
+        "under_kh_cum": _round(r["under_kh_cum"], "under_kh_cum"),
+        "over_kh_cum": _round(r["over_kh_cum"], "over_kh_cum"),
+    }
+    s = {key: value for key, value in s.items() if value is not None}
+    for source, field, rounding in (("t_out", "t_out", "t_out"), ("solar", "solar_w", "solar_w"),
+                                    ("ev_w", "ev_w", "ev_w")):
+        if rec.get(source) is not None:
+            s[field] = _round(rec[source], rounding)
+    if kind == "mpc":
+        if rec.get("hp_meas_w") is not None:
+            s["hp_meas_w"] = _round(rec["hp_meas_w"], "hp_meas_w")
+        if r.get("cop") is not None:
+            s["cop"] = _round(r["cop"], "cop")
+        if rec.get("soc_pct") is not None:
+            s["soc_pct"] = _round(rec["soc_pct"], "soc_pct")
+        bat = rec.get("bat_p") if rec.get("bat_p") is not None else rec.get("battery_w")
+        if bat is not None:
+            s["bat_w"] = _round(bat, "bat_w")
+        sp_plan = rec.get("sp_plan")
+        if isinstance(sp_plan, list) and len(sp_plan) == len(zones):
+            planned = {z: _round(v, "sp_plan") for z, v in zip(zones, sp_plan) if v is not None}
+            if planned:
+                s["sp_plan"] = planned
+        if isinstance(rec.get("goals"), dict) and rec["goals"]:
+            s["goals"] = rec["goals"]
+    return s
+
+
+def _build_series(rec, zones, kind, independent=False):
     """Eén rec -> (base|mpc)-series-dict volgens de mapping in de module-docstring."""
+    if independent:
+        return _build_realized_series(rec, zones, kind)
     s = {}
     meas = _zone_dict(rec.get("measured"), zones, "T")
     if meas:
@@ -211,6 +258,20 @@ def convert(input_path, output_path, case=None, t0=None):
     if len(set(ts)) != len(ts):
         raise ValueError(f"{input_path}: dubbele timestamps in de live-feed")
 
+    modes = {r.get("thermal_mode", "shared_measured") for r in recs}
+    if not modes <= {"shared_measured", "independent"} or len(modes) != 1:
+        raise ValueError(f"{input_path}: ontbrekende, onbekende of gemengde thermal_mode-waarden")
+    independent = modes == {"independent"}
+    if independent:
+        required = {"T", "sp", "P", "q", "sup", "hp_el_w", "cost_cum", "energy_kwh_cum",
+                    "hp_kwh_cum", "under_kh_cum", "over_kh_cum"}
+        for r in recs:
+            realized = r.get("realized")
+            if not isinstance(realized, dict) or any(
+                    not isinstance(realized.get(kind), dict) or not required <= set(realized[kind])
+                    for kind in ("base", "mpc")):
+                raise ValueError(f"{input_path}: onafhankelijke thermische regel zonder complete realized base/mpc (t={r['t']})")
+
     zones = _zones_of(recs)
     for r in recs:                                   # defensief: setpoints buiten de zones
         sp = r.get("setpoints")
@@ -224,19 +285,20 @@ def convert(input_path, output_path, case=None, t0=None):
                              f"verwacht {len(zones)} (t={r['t']})")
 
     step_s = float(recs[0].get("step_s") or 3600.0)
-    t_start = float(t0) if t0 is not None else ts[0]
+    t_start = float(t0) if t0 is not None else (ts[0] - step_s if independent else ts[0])
 
     case_name = case or os.path.splitext(os.path.basename(input_path))[0]
     meta = {"meta": {"contract_version": "1.1", "case": case_name, "source": "replay",
                      "step_s": int(step_s) if float(step_s).is_integer() else step_s,
-                     "zones": zones, "cost_basis": "plan_horizon_kpi",
-                     "thermal_trajectories": "shared_measured"}}
+                     "zones": zones,
+                     "cost_basis": "realized_electric" if independent else "plan_horizon_kpi",
+                     "thermal_trajectories": "independent" if independent else "shared_measured"}}
 
     lines = [meta]
     for r in recs:
         line = {"t": _round(float(r["t"]) - t_start, "t")}
-        base = _build_series(r, zones, "base")
-        mpc = _build_series(r, zones, "mpc")
+        base = _build_series(r, zones, "base", independent=independent)
+        mpc = _build_series(r, zones, "mpc", independent=independent)
         if base:
             line["base"] = base
         if mpc:
@@ -249,6 +311,8 @@ def convert(input_path, output_path, case=None, t0=None):
             f.write(json.dumps(line) + "\n")
 
     return {"case": case_name, "zones": zones, "step_s": meta["meta"]["step_s"],
+            "cost_basis": meta["meta"]["cost_basis"],
+            "thermal_trajectories": meta["meta"]["thermal_trajectories"],
             "n_steps": len(lines) - 1, "n_error": n_error, "n_done": n_done,
             "t_first": lines[1]["t"] if len(lines) > 1 else None,
             "t_last": lines[-1]["t"] if len(lines) > 1 else None}

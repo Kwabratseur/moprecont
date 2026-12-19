@@ -26,10 +26,11 @@ backup incidents).
 
 The engine runs on a simulated clock (``sim_clock``) starting 1 January: every cycle sees its own
 replay time, so a replay is deterministic and the forecasts line up with the engine's "now". The
-hourly 7-day outlook is off unless --outlook. Room temperatures are fed back as fixed readings (no
-thermal simulation): this is an invariant and robustness harness, not a performance benchmark
-(bench/run_boptest.py is that). Run from the repo root with PYTHONPATH=src, or install
-moprecont[replay] and use the moprecont-replay command.
+hourly 7-day outlook is off unless --outlook. By default room temperatures are fixed readings: this
+is an invariant and robustness harness, not a performance benchmark. Opt-in --thermal instead runs
+independent baseline/MPC RC-plant states and reports realized electric cost and comfort; it requires
+one worker and a step size that is a multiple of 900 seconds. Run from the repo root with
+PYTHONPATH=src, or install moprecont[replay] and use the moprecont-replay command.
 """
 import argparse
 import json
@@ -40,6 +41,7 @@ from contextlib import contextmanager
 import numpy as np
 
 from bench.runtime import replay_command
+from bench.thermal_replay import ThermalReplay
 from moprecont import simcase
 from moprecont.engine import EngineCore
 from moprecont.house import StatesView, effective_config
@@ -268,7 +270,7 @@ def check(out):
     return bad
 
 
-def replay(days, step_s, seed=20261213, outlook=False, progress=None, goals=None):
+def replay(days, step_s, seed=20261213, outlook=False, progress=None, goals=None, thermal=False):
     """Replay ``days`` of synthetic history on a simulated clock with fixed goals (default
     DEFAULT_GOALS, not the configured goals file); returns (engine, outputs, series)."""
     case = simcase.normalize_case(goals)
@@ -277,13 +279,24 @@ def replay(days, step_s, seed=20261213, outlook=False, progress=None, goals=None
     g = simcase.legacy_goals(case)
     eng = ReplayEngine(outlook=outlook)
     eng.t0 = START
+    thermal_run = ThermalReplay(eng, step_s) if thermal else None
+    eng.thermal_replay = thermal_run
     outs = []
     with sim_clock() as clk:
         for k in range(Y["n"]):
             now = START + k * step_s
             clk["t"] = now
             states_at(eng, now, Y, k, step_s, g, case)
-            outs.append(eng.run_cycle())
+            if thermal_run is not None:
+                thermal_run.update_states(Y, k)
+            out = eng.run_cycle()
+            if thermal_run is not None and "error" not in out:
+                try:
+                    out["realized"] = thermal_run.step(out, Y, k, float(Y["price"][k]))
+                    out["thermal_mode"] = "independent"
+                except Exception as err:
+                    out = {"error": f"thermal replay: {err}"}
+            outs.append(out)
             if progress:
                 progress(k, Y["n"], outs[-1])
     return eng, outs, Y
@@ -487,10 +500,16 @@ def main():
     ap.add_argument("--workers", type=int, default=1,
                     help="split the year over N parallel worker processes (~75%% of CPU), merge live+report")
     ap.add_argument("--outlook", action="store_true", help="also run the hourly 7-day outlook (slow)")
+    ap.add_argument("--thermal", action="store_true",
+                    help="independent base/MPC RC-plant trajectories with realized electric KPIs; requires one worker")
     ap.add_argument("--scenario", default=None,
                     help="named scenario from bench/data/days.json: its 24 h price profile replaces the "
                          "synthetic tariff (weather/solar/load stay synthetic). Default: synthetic tariff")
     args = ap.parse_args()
+    if args.thermal and (args.workers != 1 or args.slice is not None):
+        raise SystemExit("--thermal requires --workers 1 and no --slice: plant trajectories are path-dependent")
+    if args.thermal and (args.step_s <= 0 or args.step_s % 900 != 0):
+        raise SystemExit("--thermal requires --step-s to be a positive multiple of 900")
 
     case = load_case()
     args.scenario = args.scenario or case.get("scenario")
@@ -508,9 +527,12 @@ def main():
     eng = ReplayEngine(outlook=args.outlook)
     t0 = START
     eng.t0 = t0
+    thermal = ThermalReplay(eng, args.step_s) if args.thermal else None
+    eng.thermal_replay = thermal
 
     violations = {"errors": [], "battery_power": [], "fuse": [], "backup": [], "comfort_lo": [], "comfort_hi": []}
     cost_plan = cost_base = 0.0
+    plan_cost_plan = plan_cost_base = plan_under_kh = 0.0
     under_kh = 0.0
     t_start = time.perf_counter()
     clock = sim_clock()
@@ -527,7 +549,15 @@ def main():
         case = load_case()
         goals = simcase.legacy_goals(case)
         states_at(eng, now, Y, k, args.step_s, goals, case)
+        if thermal is not None:
+            thermal.update_states(Y, k)
         out = eng.run_cycle()
+        realized = None
+        if thermal is not None and "error" not in out:
+            try:
+                realized = thermal.step(out, Y, k, float(Y["price"][k]))
+            except Exception as err:
+                out = {"error": f"thermal replay: {err}"}
         if "error" in out:
             print(f"cycle {k}: ERROR {out['error']}")
             violations["errors"].append((k, out["error"]))
@@ -550,12 +580,18 @@ def main():
                     if s.get("upper") is not None else None
             except Exception:
                 lo_now = hi_now = None
+            kpi = out.get("kpi") or {}
+            current_cost_plan = float(realized["mpc"]["cost_cum"]) if realized else \
+                cost_plan + float(kpi.get("cost_plan") or 0.0)
+            current_cost_base = float(realized["base"]["cost_cum"]) if realized else \
+                cost_base + float(kpi.get("cost_base") or 0.0)
             rec = {
-                "k": k, "n": n, "t": round(now), "step_s": args.step_s,
+                "k": k, "n": n, "t": round(now + args.step_s) if realized else round(now), "step_s": args.step_s,
                 "t_out": round(float(Y["t_out"][k]), 2), "price": round(float(Y["price"][k]), 4),
                 "solar": round(float(Y["solar"][k]), 0), "base": round(float(Y["base"][k]), 0),
                 "ev": round(float(Y["ev"][k]), 0), "hp_off": bool(Y["hp_off"][k]),
-                "measured": out.get("measured"), "setpoints": out.get("setpoints"),
+                "measured": realized["mpc"]["T"] if realized else out.get("measured"),
+                "setpoints": out.get("setpoints"),
                 "sp_plan": sp_now, "lower": lo_now, "upper": hi_now,
                 "sup_plan": out.get("sup_now"),
                 "P_plan": (s.get("P") or [None])[0] if s.get("P") else None,
@@ -568,8 +604,8 @@ def main():
                 "grid_w": round(float(Y["grid"][k]), 0),
                 "fuse_w": FUSE_W,
                 "kpi": out.get("kpi"),
-                "cost_plan": round(cost_plan + float((out.get("kpi") or {}).get("cost_plan") or 0.0), 2),
-                "cost_base": round(cost_base + float((out.get("kpi") or {}).get("cost_base") or 0.0), 2),
+                "cost_plan": round(current_cost_plan, 6 if realized else 2),
+                "cost_base": round(current_cost_base, 6 if realized else 2),
                 "viol": {kk: len(vv) for kk, vv in violations.items()},
                 "incidents": len(eng._act.get("incidents") or []),
                 "cycle_s": eng._act.get("cycle_s"),
@@ -599,6 +635,21 @@ def main():
                                                + float(Y["ev"][k]) - float(Y["solar"][k]), 0)
             except Exception:
                 pass
+            if realized is not None:
+                rec.update({
+                    "thermal_mode": "independent",
+                    "base_measured": realized["base"]["T"],
+                    "realized": realized,
+                    "sup_plan": realized["mpc"]["sup"],
+                    "hp_el_w": realized["mpc"]["hp_el_w"],
+                    "hp_meas_w": realized["mpc"]["hp_el_w"],
+                    "hp_th_w": realized["mpc"]["q"],
+                    "hp_base_w": realized["base"]["hp_el_w"],
+                    "grid_w": realized["mpc"]["P"],
+                    "grid_base_w": realized["base"]["P"],
+                    "cop_now": realized["mpc"]["cop"],
+                    "tw_now": realized["mpc"]["Tw"],
+                })
             # one-step-ahead residuals + running RMSE per zone (previous cycle's T[:,1] vs measured now)
             meas = out.get("measured") or {}
             if prev_T1 is not None:
@@ -636,9 +687,17 @@ def main():
             live_f.write(json.dumps(rec) + "\n")
             live_f.flush()
         kpi = out.get("kpi") or {}
-        cost_plan += float(kpi.get("cost_plan") or 0.0)
-        cost_base += float(kpi.get("cost_base") or 0.0)
-        under_kh += float(kpi.get("under_kh_plan") or 0.0)
+        plan_cost_plan += float(kpi.get("cost_plan") or 0.0)
+        plan_cost_base += float(kpi.get("cost_base") or 0.0)
+        plan_under_kh += float(kpi.get("under_kh_plan") or 0.0)
+        if realized is not None:
+            cost_plan = float(realized["mpc"]["cost_cum"])
+            cost_base = float(realized["base"]["cost_cum"])
+            under_kh = float(realized["mpc"]["under_kh_cum"])
+        else:
+            cost_plan = plan_cost_plan
+            cost_base = plan_cost_base
+            under_kh = plan_under_kh
         for name in check(out):
             violations[name].append(k)
         if k % 24 == 0:
@@ -659,6 +718,15 @@ def main():
         "violations": {k: (v if not isinstance(v, list) or len(v) < 20 else v[:20] + ["..."]) for k, v in violations.items()},
         "ok": not any(violations.values()),
     }
+    if thermal is not None:
+        report.update(thermal.report())
+        report["thermal"] = thermal.metadata()
+        report["plan_horizon_kpi"] = {
+            "cost_plan": round(plan_cost_plan, 2),
+            "cost_base": round(plan_cost_base, 2),
+            "under_kh": round(plan_under_kh, 1),
+            "semantics": "optimizer-horizon KPI only; not realized cost, savings or comfort",
+        }
     with open(args.out, "w") as f:
         json.dump(report, f, indent=1)
     if live_f:

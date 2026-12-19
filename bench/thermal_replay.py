@@ -1,0 +1,176 @@
+"""Opt-in independent baseline/MPC thermal trajectories for the synthetic replay."""
+import copy
+import math
+
+import numpy as np
+
+from moprecont.core import mpc_core as mc
+
+TRUE_PLANT = {
+    "Cz": 1.08,
+    "Cm": 0.96,
+    "k_env": 1.06,
+    "Hm": 1.04,
+    "eta": 0.96,
+    "UA": 0.25,
+    "q_max_w": 4300.0,
+    "solar_gain": 0.15,
+    "internal_max_w": 2000.0,
+}
+
+
+def _edge_resize(values, n, fallback):
+    arr = np.asarray(values if values is not None else [fallback], float).reshape(-1)
+    arr = arr[np.isfinite(arr)]
+    if not len(arr):
+        arr = np.asarray([fallback], float)
+    if len(arr) >= n:
+        return arr[:n]
+    return np.pad(arr, (0, n - len(arr)), mode="edge")
+
+
+class ThermalReplay:
+    def __init__(self, eng, step_s):
+        if not math.isfinite(step_s) or step_s <= 0:
+            raise ValueError("thermal step_s must be finite and positive")
+        self.n_sub = int(round(step_s / mc.DT))
+        if self.n_sub < 1 or abs(self.n_sub * mc.DT - step_s) > 1e-6:
+            raise ValueError("thermal step_s must be a positive multiple of 900 seconds")
+        self.eng = eng
+        self.step_s = float(step_s)
+        self.p = copy.deepcopy(eng._p)
+        self.plant = copy.deepcopy(eng._plant)
+        for key in ("Cz", "Cm", "k_env", "Hm"):
+            self.p[key] = np.asarray(self.p[key], float) * TRUE_PLANT[key]
+        self.plant["eta"] = float(self.plant["eta"]) * TRUE_PLANT["eta"]
+        self.plant["UA"] = np.asarray(self.plant["UA"], float) * TRUE_PLANT["UA"]
+        self.plant["q_max"] = TRUE_PLANT["q_max_w"]
+        self.sys = mc.build_system(self.p)
+        self.room_names = [room["name"] for room in eng.house["rooms"]]
+        self.zone_names = [zone["name"] for zone in eng.house["zones"]]
+        self.x = None
+        self.last = {"base": None, "mpc": None}
+        self.cumulative = {
+            kind: {"cost_eur": 0.0, "kwh": 0.0, "hp_kwh": 0.0, "kh_under": 0.0, "kh_over": 0.0}
+            for kind in ("base", "mpc")
+        }
+
+    def _initialize(self):
+        temps = []
+        for room in self.eng.house["rooms"]:
+            entity = room.get("climate") or room.get("sensor")
+            state = self.eng.table.get(entity)
+            raw = state.attributes.get("current_temperature") if state is not None and room.get("climate") else \
+                state.state if state is not None else None
+            try:
+                value = float(raw)
+            except (TypeError, ValueError):
+                value = 20.5
+            temps.append(value if math.isfinite(value) else 20.5)
+        rooms = np.asarray(temps[:mc.NZ], float)
+        mass = np.asarray([np.mean(rooms[mc.FLOOR == floor]) - 0.3 for floor in range(mc.NF)])
+        initial = np.concatenate([rooms, mass])
+        self.x = {"base": initial.copy(), "mpc": initial.copy()}
+
+    def update_states(self, Y, i):
+        if self.x is None:
+            self._initialize()
+        for room, temp in zip(self.eng.house["rooms"], self.x["mpc"][:mc.NZ]):
+            entity = room.get("climate") or room.get("sensor")
+            state = self.eng.table.get(entity)
+            if state is None:
+                continue
+            if room.get("climate"):
+                state.attributes["current_temperature"] = round(float(temp), 3)
+            else:
+                state.state = f"{float(temp):.3f}"
+        master = self.eng.table.get("climate.master")
+        if master is not None:
+            master.attributes["current_temperature"] = round(float(self.x["mpc"][0]), 3)
+        last = self.last["mpc"]
+        hp_w = float(np.mean(last["P"])) if last is not None else float(Y["hp_w"][i])
+        hp_out = float(np.mean(last["Tw"]) + 3.0) if last is not None else float(Y["hp_out"][i])
+        grid = float(np.mean(last["grid"])) if last is not None else float(Y["grid"][i])
+        if not bool(Y["hp_off"][i]):
+            self.eng.table["sensor.heat_pump_power"].state = f"{hp_w:.1f}"
+            self.eng.table["sensor.heat_pump_outlet_temperature"].state = f"{hp_out:.1f}"
+        self.eng.table["sensor.grid_import_power"].state = f"{grid:.1f}"
+
+    def _decisions(self, out):
+        n = self.n_sub
+        series = out.get("series") or {}
+        pref = np.asarray([float(out["setpoints"][name]) for name in self.zone_names], float)
+        raw_sp = np.asarray(series["sp"], float) if series.get("sp") is not None else None
+        if raw_sp is not None and raw_sp.ndim == 2 and raw_sp.shape[0] >= len(self.zone_names):
+            mpc_sp = np.column_stack([
+                _edge_resize(raw_sp[z], n, pref[z]) for z in range(len(self.zone_names))
+            ])
+        else:
+            mpc_sp = np.tile(pref, (n, 1))
+        mpc_sup = _edge_resize(series.get("sup"), n, out.get("sup_now") or 35.0)
+        base_sup = _edge_resize(series.get("sup_base"), n, out.get("sup_now") or 35.0)
+        return pref, np.tile(pref, (n, 1)), mpc_sp, base_sup, mpc_sup
+
+    def step(self, out, Y, i, price):
+        if self.x is None:
+            raise RuntimeError("thermal states must be initialized before stepping")
+        pref, base_sp, mpc_sp, base_sup, mpc_sup = self._decisions(out)
+        n = self.n_sub
+        inp = {
+            "T_o": np.full(n, float(Y["t_out"][i])),
+            "T_att": np.full(n, float(Y["t_out"][i]) + 5.0),
+            "S": np.full(n, TRUE_PLANT["solar_gain"] * float(Y["solar"][i])),
+            "I": np.full(n, min(float(Y["base"][i]), TRUE_PLANT["internal_max_w"])),
+            "Qv": np.full(n, 120.0),
+        }
+        result = {}
+        for kind, sp, sup in (("base", base_sp, base_sup), ("mpc", mpc_sp, mpc_sup)):
+            res = mc.simulate(self.sys, self.p, self.plant, self.x[kind], np.zeros(mc.NZ), inp, sp, sup)
+            if not all(np.isfinite(np.asarray(res[key], float)).all() for key in ("T", "P", "Tw")):
+                raise RuntimeError(f"non-finite thermal {kind} trajectory")
+            self.x[kind] = res["T"][-1].copy()
+            grid = res["P"] + float(Y["base"][i]) + float(Y["ev"][i]) - float(Y["solar"][i]) + float(Y["bat_p"][i])
+            res["grid"] = grid
+            self.last[kind] = res
+            cum = self.cumulative[kind]
+            cum["cost_eur"] += float(np.sum(grid * float(price)) * mc.DT / 3.6e6)
+            cum["kwh"] += float(np.sum(grid) * mc.DT / 3.6e6)
+            cum["hp_kwh"] += float(np.sum(res["P"]) * mc.DT / 3.6e6)
+            cum["kh_under"] += mc.under_kh(res, np.tile(pref, (n, 1)))
+            temps = res["T"][1:, :mc.NC]
+            cum["kh_over"] += float(np.sum(np.maximum(temps - (pref[None, :] + 0.2), 0.0)) * mc.DT / 3600.0)
+            hp_w = float(np.mean(res["P"]))
+            q_w = float(np.mean(res["Q"].sum(axis=1) + res["Qp"].sum(axis=1)))
+            result[kind] = {
+                "T": {name: round(float(value), 3) for name, value in zip(self.room_names, self.x[kind][:mc.NZ])},
+                "sp": {name: round(float(value), 3) for name, value in zip(self.zone_names, np.mean(sp, axis=0))},
+                "P": round(float(np.mean(grid)), 3),
+                "q": round(q_w, 3),
+                "hp_el_w": round(hp_w, 3),
+                "sup": round(float(np.mean(sup)), 3),
+                "Tw": round(float(np.mean(res["Tw"])), 3),
+                "cop": round(q_w / hp_w, 3) if hp_w > 1e-9 and q_w > 1e-9 else None,
+                "cost_cum": round(cum["cost_eur"], 6),
+                "energy_kwh_cum": round(cum["kwh"], 6),
+                "hp_kwh_cum": round(cum["hp_kwh"], 6),
+                "under_kh_cum": round(cum["kh_under"], 6),
+                "over_kh_cum": round(cum["kh_over"], 6),
+            }
+        return result
+
+    def report(self):
+        return {
+            "baseline": {key: round(value, 6) for key, value in self.cumulative["base"].items()},
+            "mpc": {key: round(value, 6) for key, value in self.cumulative["mpc"].items()},
+        }
+
+    def metadata(self):
+        return {
+            "mode": "independent",
+            "step_s": self.step_s,
+            "substep_s": mc.DT,
+            "true_plant_factors": dict(TRUE_PLANT),
+            "comfort": "degree-hours against preferred setpoints; under uses thermostat offset and 0.2 K tolerance, over uses 0.2 K tolerance",
+            "power": "interval-mean grid import; base load, EV, solar and battery are shared exogenous series",
+            "price": "signed grid import times synthetic buy price; export uses the same price without a separate feed-in tariff",
+        }

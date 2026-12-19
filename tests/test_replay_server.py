@@ -101,8 +101,9 @@ def test_restart_settings_preserve_unspecified_values(monkeypatch):
     monkeypatch.setattr(serve.CTL, "step_s", 1800.0)
     monkeypatch.setattr(serve.CTL, "seed", 123)
     monkeypatch.setattr(serve.CTL, "outlook", False)
+    monkeypatch.setattr(serve.CTL, "thermal", False)
     assert serve.restart_settings({"outlook": ["true"]}) == {
-        "workers": 2, "days": 7.0, "step_s": 1800.0, "seed": 123, "outlook": True,
+        "workers": 2, "days": 7.0, "step_s": 1800.0, "seed": 123, "outlook": True, "thermal": False,
     }
 
 
@@ -216,13 +217,14 @@ def test_restart_run_controls_validation_and_seeded_replay(tmp_path):
                  "--seed", "7", "--workers", "1") as (base, proc):
         code, state = _json_call(base + "/api/status")
         assert code == 200
-        assert {key: state[key] for key in ("days", "step_s", "seed", "workers", "outlook")} == {
-            "days": 0.125, "step_s": 3600.0, "seed": 7, "workers": 1, "outlook": False,
+        assert {key: state[key] for key in ("days", "step_s", "seed", "workers", "outlook", "thermal")} == {
+            "days": 0.125, "step_s": 3600.0, "seed": 7, "workers": 1, "outlook": False, "thermal": False,
         }
         assert state["seed_text"] == "7"
 
         for query in ("workers=nope", "days=", "days=0", "days=nan", "step_s=inf", "seed=-1",
-                      "seed=1.5", "outlook=perhaps", "days=0.00001&step_s=3600"):
+                      "seed=1.5", "outlook=perhaps", "thermal=perhaps", "thermal=true&workers=2",
+                      "thermal=true&step_s=1000", "days=0.00001&step_s=3600"):
             code, result = _json_call(base + "/api/restart?" + query, "POST", origin=base)
             assert code == 400 and result["ok"] is False, (query, result)
             _code, unchanged = _json_call(base + "/api/status")
@@ -235,7 +237,7 @@ def test_restart_run_controls_validation_and_seeded_replay(tmp_path):
         )
         assert code == 200 and result == {
             "ok": True, "days": 0.125, "step_s": 3600.0, "seed": 42, "seed_text": "42",
-            "workers": 1, "outlook": False,
+            "workers": 1, "outlook": False, "thermal": False,
         }
         deadline = time.monotonic() + 180
         while True:
@@ -253,13 +255,34 @@ def test_restart_run_controls_validation_and_seeded_replay(tmp_path):
         assert state["report"]["seed"] == 42
         assert state["report"]["ok"] is True
         assert state["seed_text"] == "42"
-        assert {key: state[key] for key in ("days", "step_s", "seed", "workers", "outlook")} == {
-            "days": 0.125, "step_s": 3600.0, "seed": 42, "workers": 1, "outlook": False,
+        assert {key: state[key] for key in ("days", "step_s", "seed", "workers", "outlook", "thermal")} == {
+            "days": 0.125, "step_s": 3600.0, "seed": 42, "workers": 1, "outlook": False, "thermal": False,
         }
         records = [json.loads(line) for line in (tmp_path / "live.jsonl").read_text().splitlines()]
         cycles = [rec for rec in records if not rec.get("done")]
         expected = replay.synthetic_year(0.125, 3600, 42)
         assert [rec["t_out"] for rec in cycles] == [round(float(v), 2) for v in expected["t_out"]]
+
+
+def test_thermal_restart_run_control(tmp_path):
+    with _server(tmp_path, "--no-start", "--workers", "1") as (base, proc):
+        code, result = _json_call(
+            base + "/api/restart?days=0.0416666666667&step_s=3600&seed=7&workers=1&thermal=true",
+            "POST", origin=base,
+        )
+        assert code == 200 and result["thermal"] is True and result["workers"] == 1
+        deadline = time.monotonic() + 90
+        while True:
+            code, state = _json_call(base + "/api/status")
+            if state["done"]:
+                break
+            if proc.poll() is not None or time.monotonic() > deadline:
+                raise AssertionError((tmp_path / "server.log").read_text())
+            time.sleep(0.25)
+        assert state["thermal"] is True
+        assert state["report"]["thermal"]["mode"] == "independent"
+        rec = json.loads((tmp_path / "live.jsonl").read_text().splitlines()[0])
+        assert rec["thermal_mode"] == "independent" and rec["realized"]["mpc"]["cost_cum"] == rec["cost_plan"]
 
 
 def test_boptest_routes_validate_and_report_missing_mcp(tmp_path):
