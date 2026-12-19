@@ -13,7 +13,7 @@ import pytest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 
-from bench import replay  # noqa: E402
+from bench import replay, serve  # noqa: E402
 from moprecont import simcase  # noqa: E402
 
 
@@ -93,6 +93,27 @@ def test_goals_environment_override(tmp_path, monkeypatch):
     assert goals["setpoints"]["Living room"] == 22.5
     assert goals["setpoints"]["kitchen"] == replay.DEFAULT_GOALS["setpoints"]["kitchen"]
     assert goals["battery_mode"] == "own_use"
+
+
+def test_restart_settings_preserve_unspecified_values(monkeypatch):
+    monkeypatch.setattr(serve.CTL, "workers", 2)
+    monkeypatch.setattr(serve.CTL, "days", 7.0)
+    monkeypatch.setattr(serve.CTL, "step_s", 1800.0)
+    monkeypatch.setattr(serve.CTL, "seed", 123)
+    monkeypatch.setattr(serve.CTL, "outlook", False)
+    assert serve.restart_settings({"outlook": ["true"]}) == {
+        "workers": 2, "days": 7.0, "step_s": 1800.0, "seed": 123, "outlook": True,
+    }
+
+
+def test_status_preserves_large_seed_text(tmp_path, monkeypatch):
+    monkeypatch.setattr(serve, "LIVE", str(tmp_path / "live.jsonl"))
+    monkeypatch.setattr(serve, "OUT", str(tmp_path / "report.json"))
+    monkeypatch.setattr(serve.CTL, "proc", None)
+    monkeypatch.setattr(serve.CTL, "seed", 2**63 - 1)
+    state = serve.status()
+    assert state["seed"] == 2**63 - 1
+    assert state["seed_text"] == str(2**63 - 1)
 
 
 def test_server_routes_and_short_parallel_replay(tmp_path):
@@ -188,6 +209,57 @@ def test_case_api_validation_persistence_and_legacy_adapter(tmp_path):
         assert case["case"]["case_id"] == "research.a"
         assert case["case"]["devices"]["battery"]["profile"] == "deye_sun"
         assert case["case"]["devices"]["battery"]["mode"] == "own_use"
+
+
+def test_restart_run_controls_validation_and_seeded_replay(tmp_path):
+    with _server(tmp_path, "--no-start", "--days", "0.125", "--step-s", "3600",
+                 "--seed", "7", "--workers", "1") as (base, proc):
+        code, state = _json_call(base + "/api/status")
+        assert code == 200
+        assert {key: state[key] for key in ("days", "step_s", "seed", "workers", "outlook")} == {
+            "days": 0.125, "step_s": 3600.0, "seed": 7, "workers": 1, "outlook": False,
+        }
+        assert state["seed_text"] == "7"
+
+        for query in ("workers=nope", "days=", "days=0", "days=nan", "step_s=inf", "seed=-1",
+                      "seed=1.5", "outlook=perhaps", "days=0.00001&step_s=3600"):
+            code, result = _json_call(base + "/api/restart?" + query, "POST", origin=base)
+            assert code == 400 and result["ok"] is False, (query, result)
+            _code, unchanged = _json_call(base + "/api/status")
+            assert unchanged["running"] is False
+            assert unchanged["seed"] == 7 and unchanged["days"] == 0.125
+
+        code, result = _json_call(
+            base + "/api/restart?days=0.125&step_s=3600&seed=42&workers=1&outlook=false",
+            "POST", origin=base,
+        )
+        assert code == 200 and result == {
+            "ok": True, "days": 0.125, "step_s": 3600.0, "seed": 42, "seed_text": "42",
+            "workers": 1, "outlook": False,
+        }
+        deadline = time.monotonic() + 180
+        while True:
+            code, state = _json_call(base + "/api/status")
+            assert code == 200
+            if state["done"]:
+                break
+            if proc.poll() is not None:
+                raise AssertionError((tmp_path / "server.log").read_text())
+            if time.monotonic() > deadline:
+                raise AssertionError("restarted replay did not finish\n" + (tmp_path / "server.log").read_text())
+            time.sleep(0.25)
+
+        assert state["report"]["cycles"] == 3
+        assert state["report"]["seed"] == 42
+        assert state["report"]["ok"] is True
+        assert state["seed_text"] == "42"
+        assert {key: state[key] for key in ("days", "step_s", "seed", "workers", "outlook")} == {
+            "days": 0.125, "step_s": 3600.0, "seed": 42, "workers": 1, "outlook": False,
+        }
+        records = [json.loads(line) for line in (tmp_path / "live.jsonl").read_text().splitlines()]
+        cycles = [rec for rec in records if not rec.get("done")]
+        expected = replay.synthetic_year(0.125, 3600, 42)
+        assert [rec["t_out"] for rec in cycles] == [round(float(v), 2) for v in expected["t_out"]]
 
 
 def test_port_conflict_does_not_start_replay(tmp_path):

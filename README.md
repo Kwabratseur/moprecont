@@ -85,6 +85,10 @@ moprecont-replay --days 7 --step-s 3600 --workers 2 --data ./replay-runtime
 
 Open the loopback URL printed by the command. The server only binds to `127.0.0.1`/`localhost`,
 serves an allowlist of UI/API routes and requires same-origin POST requests for control actions.
+The restart controls set simulated days, step seconds, random seed, workers and the 7-day outlook;
+`GET /api/status` reports the active values (`seed_text` preserves the full integer range in
+browsers). Restart parameters are validated before the current run is stopped, and omitted parameters
+retain their current values.
 The timeline selects the historical chart/KPI window: drag empty space to select, drag the selection
 to pan, drag either edge to resize, or use the keyboard/reset control. Historical charts/KPIs follow
 the window; live status/progress and the plan horizon stay live. Separate playback controls provide
@@ -129,8 +133,9 @@ distinctions instead of presenting the two backends as directly comparable savin
 **Current scope:** this is a synthetic invariant/robustness harness, not a full Home Assistant UI
 emulator. It currently exposes room setpoints, presence/preheat/precool, EV targets, battery mode,
 safety/reserves/backup/grid/power limits, generic battery driver profiles and a Deye slot-command
-preview, heat-pump supply, price-scenario selection and replay worker controls. A changed scenario is
-applied on the next restart; goal changes still apply on the next cycle. Full HA control parity—including
+preview, heat-pump supply, price-scenario selection and replay run controls (days, step, seed,
+workers and outlook). A changed scenario is applied on the next restart; goal changes still apply on
+the next cycle. Full HA control parity—including
 cooling, ventilation, blinds, DHW, learning/fit controls and device entity mapping—plus broader case
 management and multi-case result views/card export remain roadmap items in
 [issue #97](https://github.com/Kwabratseur/moprecont/issues/97). Native loopback executables are
@@ -478,14 +483,15 @@ vs baseline, comfort Kh, fuse headroom, backup incidents), `--workers N`, `--liv
 Start the installed server and open the loopback URL it prints:
 
 ```bash
-moprecont-replay --days 365 --step-s 3600 --workers 24 --data ./replay-runtime
+moprecont-replay --days 365 --step-s 3600 --seed 20261213 --workers 24 --data ./replay-runtime
 ```
 
 The server exposes the UI, the replay feed/report and a small control API:
-`GET /api/status` (running/paused, k of n cycles, report), `POST /api/pause` + `/api/resume`
-(SIGSTOP/SIGCONT the replay — the simulated clock freezes), `POST /api/restart?workers=N`,
-`POST /api/stop`, and `GET`/`POST /api/goals` (read/write the runtime `goals.json`, picked up next
-cycle). Control actions require same-origin POST requests. Process-control events are appended to
+`GET /api/status` (running/paused, active run settings, k of n cycles, report), `POST /api/pause` +
+`/api/resume` (SIGSTOP/SIGCONT the replay — the simulated clock freezes), and
+`POST /api/restart?days=D&step_s=S&seed=N&workers=W&outlook=B` (all parameters optional).
+It also exposes `POST /api/stop` and `GET`/`POST /api/goals` (read/write the runtime `goals.json`,
+picked up next cycle). Control actions require same-origin POST requests. Process-control events are appended to
 `control.log` in the runtime directory; the server does not expose the source tree or package files.
 
 ### Standalone replay and MCP executables

@@ -27,6 +27,8 @@
   #ctrlbar button,#ctrlbar select,#ctrlbar input{background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:4px 10px;font-size:12px}
   #ctrlbar button{cursor:pointer} #ctrlbar button:hover{border-color:var(--plan)}
   #ctrlbar input{width:64px} #ctrlbar .sep{color:var(--dim)}
+  #ctrlbar #in-days{width:76px} #ctrlbar #in-step-s{width:82px}
+  #ctrlbar #in-seed{width:110px} #ctrlbar #in-outlook{width:auto}
   #simstat{color:var(--dim);font-variant-numeric:tabular-nums}
   main{padding:12px 16px;display:grid;grid-template-columns:1fr 1fr;gap:12px}
   @media(max-width:1100px){main{grid-template-columns:1fr}}
@@ -99,8 +101,16 @@
   <button id="btn-pause">⏸ pause sim</button>
   <span class="sep">poll:</span>
   <select id="sel-speed"><option value="250">0.25s</option><option value="500">0.5s</option><option value="1000" selected>1s</option><option value="2000">2s</option></select>
+  <label class="sep" for="in-days">days:</label>
+  <input id="in-days" type="number" value="365" min="0.000001" step="any" title="Simulated days; must produce at least one cycle">
+  <label class="sep" for="in-step-s">step s:</label>
+  <input id="in-step-s" type="number" value="3600" min="0.000001" step="any" title="Simulation step in seconds">
+  <label class="sep" for="in-seed">seed:</label>
+  <input id="in-seed" type="text" inputmode="numeric" pattern="[0-9]+" value="20261213" title="Non-negative integer random seed">
   <span class="sep">workers:</span>
-  <input id="in-workers" type="number" value="24" min="1" max="32">
+  <input id="in-workers" type="number" value="24" min="1" max="32" aria-label="Parallel workers">
+  <label class="sep" for="in-outlook">outlook:</label>
+  <input id="in-outlook" type="checkbox" title="Compute the 7-day outlook for slot/reserve device commands">
   <button id="btn-restart">⟳ restart run</button>
   <span id="simstat">…</span>
 </div>
@@ -204,7 +214,7 @@
     <div class="legend"><span><i style="background:var(--plan)"></i>predicted T</span><span><i style="background:var(--price)"></i>planned setpoint</span><span><i style="background:var(--bad)"></i>comfort band</span></div></section>
   <section class="wide"><h2>Invariants & incidents</h2><div id="viol">waiting for data…</div></section>
 </main>
-<div class="foot">polls <code>live.jsonl</code> + <code>live.jsonl.plan</code> · control API: <code>GET /api/status · POST /api/pause /api/resume /api/restart?workers=N /api/case</code> · report: <code>replay_year.json</code> in the runtime data directory</div>
+<div class="foot">polls <code>live.jsonl</code> + <code>live.jsonl.plan</code> · control API: <code>GET /api/status · POST /api/pause /api/resume /api/restart?days=D&amp;step_s=S&amp;seed=N&amp;workers=W&amp;outlook=B /api/case</code> · report: <code>replay_year.json</code> in the runtime data directory</div>
 <script>
 "use strict";
 const _css = getComputedStyle(document.documentElement);
@@ -213,6 +223,7 @@ const $ = id => document.getElementById(id);
 window.addEventListener("error", e => { const b = $("errbar"); b.style.display = "block"; b.textContent = "JS error: " + e.message + " @ " + (e.filename || "") + ":" + e.lineno; });
 window.addEventListener("unhandledrejection", e => { const b = $("errbar"); b.style.display = "block"; b.textContent = "unhandled rejection: " + (e.reason && (e.reason.stack || e.reason.message) || e.reason); });
 let data = [], doneRow = null, plan = null, rooms = [], roomSel = 0, lastLen = -1, planK = -1, POLL_MS = 1000, simPaused = false;
+let runControlsDirty = false;
 let timeWindow = null, windowDrag = null;
 let playbackIndex = null, playbackPlaying = false, playbackSpeed = 24, playbackLastTick = 0;
 const COLORS = ["#6ea8fe", "#8CCB9B", "#f2994a", "#56ccf2", "#f2c94c", "#eb5757", "#b28dff"];
@@ -235,10 +246,19 @@ async function poll() {
   } catch (e) { /* not there yet */ }
   setTimeout(poll, POLL_MS);
 }
+function syncRunControls(s) {
+  $("in-days").value = s.days;
+  $("in-step-s").value = s.step_s;
+  $("in-seed").value = s.seed_text ?? s.seed;
+  $("in-workers").value = s.workers;
+  $("in-outlook").checked = !!s.outlook;
+  runControlsDirty = false;
+}
 async function pollStatus() {
   try {
     const s = await (await fetch("/api/status?x=" + Date.now())).json();
-    $("simstat").textContent = `sim: ${s.done ? "done ✓" : s.paused ? " paused ⏸" : s.running ? "running" : "stopped"} · workers ${s.workers} · outlook ${s.outlook ? "on" : "off"} · k ${s.k ?? "–"}/${s.n ?? "–"}`;
+    if (s.days != null && !runControlsDirty) syncRunControls(s);
+    $("simstat").textContent = `sim: ${s.done ? "done ✓" : s.paused ? " paused ⏸" : s.running ? "running" : "stopped"} · ${s.days ?? "–"}d / ${s.step_s ?? "–"}s · seed ${s.seed_text ?? s.seed ?? "–"} · workers ${s.workers} · outlook ${s.outlook ? "on" : "off"} · k ${s.k ?? "–"}/${s.n ?? "–"}`;
     simPaused = !!s.paused;
     $("btn-pause").textContent = simPaused ? "▶ resume sim" : "⏸ pause sim";
   } catch (e) {}
@@ -253,11 +273,22 @@ async function pollStatus() {
   setTimeout(pollStatus, 2000);
 }
 $("btn-pause").onclick = async () => { try { await fetch(simPaused ? "/api/resume" : "/api/pause", { method: "POST" }); } catch (e) {} pollStatus(); };
+["in-days", "in-step-s", "in-seed", "in-workers", "in-outlook"].forEach(id => {
+  $(id).addEventListener("input", () => { runControlsDirty = true; });
+});
 $("btn-restart").onclick = async () => {
-  const w = Math.max(1, Math.min(32, parseInt($("in-workers").value || "24", 10)));
-  $("simstat").textContent = "restarting with " + w + " workers…";
-  try { await fetch("/api/restart?workers=" + w, { method: "POST" }); } catch (e) { $("simstat").textContent = "restart failed: " + e; }
-  lastLen = -1; data = []; plan = null; planK = -1; timeWindow = null; windowDrag = null;
+  const params = new URLSearchParams({
+    days: $("in-days").value, step_s: $("in-step-s").value, seed: $("in-seed").value,
+    workers: $("in-workers").value, outlook: $("in-outlook").checked ? "true" : "false",
+  });
+  $("simstat").textContent = "restarting run…";
+  try {
+    const response = await fetch("/api/restart?" + params, { method: "POST" });
+    const result = await response.json();
+    if (!response.ok || !result.ok) throw new Error(result.error || `HTTP ${response.status}`);
+    syncRunControls(result);
+  } catch (e) { $("simstat").textContent = "restart failed: " + e.message; return; }
+  lastLen = -1; data = []; doneRow = null; plan = null; planK = -1; timeWindow = null; windowDrag = null;
   playbackIndex = null; playbackPlaying = false; updatePlaybackControls([]);
   pollStatus();
 };

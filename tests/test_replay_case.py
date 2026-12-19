@@ -105,6 +105,19 @@ def test_ui_exposes_case_controls_and_device_readback():
     assert "charging=${s.charging}" in html
 
 
+def test_ui_exposes_run_controls():
+    with open(os.path.join(ROOT, "bench", "replay_live.html")) as f:
+        html = f.read()
+    for element in ("in-days", "in-step-s", "in-seed", "in-workers", "in-outlook", "btn-restart"):
+        assert f'id="{element}"' in html
+    assert "new URLSearchParams" in html
+    assert 'step_s: $("in-step-s").value' in html
+    assert 'outlook: $("in-outlook").checked ? "true" : "false"' in html
+    assert "if (!response.ok || !result.ok)" in html
+    assert "if (s.days != null && !runControlsDirty) syncRunControls(s);" in html
+    assert '$("in-seed").value = s.seed_text ?? s.seed;' in html
+
+
 def test_ui_exposes_time_window_controls():
     with open(os.path.join(ROOT, "bench", "replay_live.html")) as f:
         html = f.read()
