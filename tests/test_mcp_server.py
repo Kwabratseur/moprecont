@@ -20,6 +20,7 @@ from bench.mcp_common import PROTOCOL_VERSION, ensure_token, load_token
 from bench.mcp_server import (
     Handler, MCPServer, ReplayRunner, ToolError, validate_boptest_args, validate_boptest_sweep_args,
 )
+from moprecont import simcase
 
 
 @pytest.fixture
@@ -319,6 +320,16 @@ def test_identical_real_replays_share_case_key_and_aggregate(mcp):
     assert compared["aggregate"]["contract_cost"]["base"] == pytest.approx(
         2 * compared["runs"][0]["contract_cost"]["base"]
     )
+
+
+def test_replay_case_key_covers_full_device_settings(mcp):
+    first = mcp.runner.replay(0.0416666666667, 3600, 1, 7, None)
+    case = simcase.default_case()
+    case["devices"]["dhw"]["ready_by"] = "19:00"
+    (mcp.data / "goals.json").write_text(json.dumps(case))
+    second = mcp.runner.replay(0.0416666666667, 3600, 1, 7, None)
+    assert first["case_sha256"] != second["case_sha256"]
+    assert first["case_key"] != second["case_key"]
 
 
 def test_thermal_replay_mcp_marks_realized_independent_semantics(mcp):

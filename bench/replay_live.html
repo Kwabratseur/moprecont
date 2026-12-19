@@ -91,7 +91,7 @@
   #goals .inline-l{display:inline-flex;flex-direction:row;align-items:center;font-size:11px;color:var(--dim);text-transform:none;letter-spacing:0;margin:0 10px 0 0}
   #goals .inline-l input{display:inline-block;width:70px;margin:0 0 0 4px}
   #goals .inline-l input[type=checkbox]{width:auto}
-  #battery-readback,#ev-readback{font:11px/1.55 ui-monospace,monospace;color:var(--dim);max-height:190px;overflow:auto;white-space:pre-wrap;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:6px 10px;margin:4px 0 8px}
+  #battery-readback,#ev-readback,#device-readback{font:11px/1.55 ui-monospace,monospace;color:var(--dim);max-height:190px;overflow:auto;white-space:pre-wrap;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:6px 10px;margin:4px 0 8px}
   #outlook-status{color:var(--dim);font-size:12px;margin:4px 0}
   #outlook-daily{font:11px/1.55 ui-monospace,monospace;color:var(--dim);white-space:pre-wrap;margin-top:6px}
 </style>
@@ -211,8 +211,54 @@
       <span class="inline-l"><input id="g-battery_charge_positive" type="checkbox" checked> charge positive</span>
       <label>HP supply °C<input id="g-hp_supply" type="number" value="35"></label>
     </fieldset>
+    <fieldset><legend>Device capabilities — synthetic and opt-in</legend>
+      <span class="inline-l"><input id="g-dhw_enabled" type="checkbox"> DHW/boiler</span>
+      <label>min °C<input id="g-dhw_min_c" type="number" min="20" max="90" step="0.5" value="45"></label>
+      <label>max °C<input id="g-dhw_max_c" type="number" min="20" max="90" step="0.5" value="60"></label>
+      <label>comfort floor °C<input id="g-dhw_comfort_floor_c" type="number" min="20" max="90" step="0.5" value="50"></label>
+      <span class="inline-l"><input id="g-dhw_plan_enabled" type="checkbox" checked> shower deadline plan</span>
+      <label>ready<input id="g-dhw_ready_by" type="text" value="18:30:00"></label>
+      <label>until<input id="g-dhw_until" type="text" value="21:30:00"></label>
+      <label>weekend ready<input id="g-dhw_ready_by_weekend" type="text" placeholder="same"></label>
+      <label>weekend until<input id="g-dhw_until_weekend" type="text" placeholder="same"></label>
+      <label>showers<input id="g-dhw_showers" type="number" min="0" max="20" step="0.5" value="2"></label>
+      <label>minutes/shower<input id="g-dhw_minutes" type="number" min="0" max="120" step="0.5" value="8"></label>
+      <label>lukewarm floor °C<input id="g-dhw_floor_c" type="number" min="20" max="90" step="0.5" value="42"></label>
+      <label>HP max °C<input id="g-dhw_hp_max_c" type="number" min="20" max="90" step="0.5" value="55"></label>
+      <label>lead h<input id="g-dhw_lead_h" type="number" min="0" max="168" step="0.5" value="10"></label>
+      <hr style="border:0;border-top:1px solid var(--line);width:100%">
+      <span class="inline-l"><input id="g-ventilation_enabled" type="checkbox"> ventilation/CO₂/RV</span>
+      <label>air mode<select id="g-ventilation_air_mode"><option>Ruim</option><option selected>Normaal</option><option>Zuinig</option></select></label>
+      <label>levels %<input id="g-ventilation_levels" type="text" value="20,35,50,75,100"></label>
+      <label>CO₂ guard ppm<input id="g-ventilation_co2_guard_ppm" type="number" min="300" max="5000" value="1200"></label>
+      <label>RV delta %<input id="g-ventilation_rh_guard_delta" type="number" min="0" max="100" step="0.5" value="10"></label>
+      <label>demand guard %<input id="g-ventilation_demand_guard" type="number" min="0" max="100" value="99"></label>
+      <label>m³/h per %<input id="g-ventilation_qv_per_pct" type="number" min="0.001" step="0.01" value="1.89"></label>
+      <label>flow offset<input id="g-ventilation_qv_offset" type="number" step="1" value="0"></label>
+      <label>volume m³<input id="g-ventilation_volume" type="number" min="1" step="1" value="268"></label>
+      <label>infiltration m³/h<input id="g-ventilation_infiltration" type="number" min="0" step="1" value="45"></label>
+      <hr style="border:0;border-top:1px solid var(--line);width:100%">
+      <span class="inline-l"><input id="g-cooling_enabled" type="checkbox"> cooling/dew point</span>
+      <label>CV mode<select id="g-cooling_cv_mode"><option selected>Auto</option><option>Verwarmen</option><option>Koelen</option><option>Uit</option></select></label>
+      <label>dew margin K<input id="g-cooling_dew_margin_k" type="number" min="0" max="15" step="0.5" value="3"></label>
+      <label>supply min °C<input id="g-cooling_supply_min" type="number" min="5" max="30" step="0.5" value="12"></label>
+      <label>supply max °C<input id="g-cooling_supply_max" type="number" min="5" max="30" step="0.5" value="20"></label>
+      <label>summer on TRM<input id="g-cooling_summer_trm_on" type="number" step="0.5" value="18"></label>
+      <label>summer off TRM<input id="g-cooling_summer_trm_off" type="number" step="0.5" value="15"></label>
+      <label>persist h<input id="g-cooling_persist_h" type="number" min="0" max="168" step="0.5" value="12"></label>
+      <hr style="border:0;border-top:1px solid var(--line);width:100%">
+      <span class="inline-l"><input id="g-blinds_enabled" type="checkbox"> blinds</span>
+      <label>zone<select id="g-blinds_zone"><option value="living_room">Living room</option><option value="kitchen">kitchen</option><option value="bedroom">bedroom</option><option value="study">study</option></select></label>
+      <label>levels %<input id="g-blinds_levels" type="text" value="0,25,50,75,100"></label>
+      <label>day minimum %<input id="g-blinds_min_day" type="number" min="0" max="100" value="100"></label>
+      <label>shade above °C<input id="g-blinds_shade_tout" type="number" step="0.5" value="15"></label>
+      <label>min move min<input id="g-blinds_min_move_minutes" type="number" min="0" step="1" value="60"></label>
+      <span class="inline-l"><input id="g-blinds_night_closed" type="checkbox" checked> closed at night</span>
+      <div style="width:100%;font-size:11px;color:var(--dim)">requested vs synthetic measured; no real device I/O or guaranteed follow-up</div>
+    </fieldset>
     <div id="battery-readback">battery telemetry: waiting for the first cycle…</div>
     <div id="ev-readback">EV telemetry: waiting for the first cycle…</div>
+    <div id="device-readback">device capabilities: disabled or waiting for the first cycle…</div>
     <button id="btn-apply" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:4px 12px;cursor:pointer">✓ apply (next cycle)</button>
     <span id="goalstat" style="color:var(--dim);font-size:12px;margin-left:10px"></span>
   </section>
@@ -396,6 +442,43 @@ function updateSlotLimit() {
   if (+input.value > +input.max) input.value = input.max;
 }
 $("g-battery_profile").onchange = updateSlotLimit;
+const DEVICE_FIELDS = {
+  dhw: {text: ["ready_by", "until"], nullable: ["ready_by_weekend", "until_weekend"],
+    number: ["min_c", "max_c", "comfort_floor_c", "showers", "minutes", "floor_c", "hp_max_c", "lead_h"],
+    bool: ["enabled", "plan_enabled"]},
+  ventilation: {text: ["air_mode"], levels: ["levels"],
+    number: ["co2_guard_ppm", "rh_guard_delta", "demand_guard", "qv_per_pct", "qv_offset", "volume", "infiltration"],
+    bool: ["enabled"]},
+  cooling: {text: ["cv_mode"],
+    number: ["dew_margin_k", "supply_min", "supply_max", "summer_trm_on", "summer_trm_off", "persist_h"],
+    bool: ["enabled"]},
+  blinds: {text: ["zone"], levels: ["levels"], number: ["min_day", "shade_tout", "min_move_minutes"],
+    bool: ["enabled", "night_closed"]},
+};
+function loadDeviceControls() {
+  const devices = currentCase?.devices || {};
+  Object.entries(DEVICE_FIELDS).forEach(([device, fields]) => {
+    const settings = devices[device] || {};
+    (fields.text || []).forEach(key => { $(`g-${device}_${key}`).value = settings[key] ?? ""; });
+    (fields.nullable || []).forEach(key => { $(`g-${device}_${key}`).value = settings[key] ?? ""; });
+    (fields.number || []).forEach(key => { $(`g-${device}_${key}`).value = settings[key] ?? ""; });
+    (fields.levels || []).forEach(key => { $(`g-${device}_${key}`).value = (settings[key] || []).join(","); });
+    (fields.bool || []).forEach(key => { $(`g-${device}_${key}`).checked = !!settings[key]; });
+  });
+}
+function deviceControlsPayload() {
+  const result = {};
+  Object.entries(DEVICE_FIELDS).forEach(([device, fields]) => {
+    const settings = {...(currentCase.devices[device] || {})};
+    (fields.text || []).forEach(key => { settings[key] = $(`g-${device}_${key}`).value; });
+    (fields.nullable || []).forEach(key => { settings[key] = $(`g-${device}_${key}`).value || null; });
+    (fields.number || []).forEach(key => { settings[key] = +$(`g-${device}_${key}`).value; });
+    (fields.levels || []).forEach(key => { settings[key] = $(`g-${device}_${key}`).value.split(",").map(v => v.trim() === "" ? NaN : Number(v)); });
+    (fields.bool || []).forEach(key => { settings[key] = $(`g-${device}_${key}`).checked; });
+    result[device] = settings;
+  });
+  return result;
+}
 async function loadGoals() {
   let r = {};
   try { r = await (await fetch("/api/case?x=" + Date.now())).json(); } catch (e) {}
@@ -422,6 +505,7 @@ async function loadGoals() {
     .forEach(k => { const el = $("g-" + k); if (el && g[k] != null) el.checked = !!g[k]; });
   (g.ev_days || []).forEach((enabled, i) => { $("g-ev_day_" + i).checked = enabled; });
   if (g.presence) $("g-presence").value = g.presence;
+  loadDeviceControls();
   updateSlotLimit();
   if (g.mode && MODE_OFF[g.mode] != null) setMode(g.mode);
 }
@@ -457,7 +541,8 @@ $("btn-apply").onclick = async () => {
     price_cap: $("g-ev_price_cap").value === "" ? null : +$("g-ev_price_cap").value,
     connected: $("g-ev_connected").checked,
   };
-  const payload = { ...currentCase, scenario, goals, devices: { ...currentCase.devices, battery, ev } };
+  const payload = { ...currentCase, scenario, goals,
+    devices: { ...currentCase.devices, battery, ev, ...deviceControlsPayload() } };
   try {
     const r = await (await fetch("/api/case", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) })).json();
     if (r.ok) currentCase = r.case;
@@ -1027,6 +1112,37 @@ function renderEvTelemetry(t) {
   target.textContent = lines.join("\n");
 }
 
+function renderDeviceTelemetry(telemetry) {
+  const target = $("device-readback"), entries = Object.entries(telemetry || {});
+  if (!entries.length) { target.textContent = "device capabilities: disabled or waiting for the first cycle…"; return; }
+  const show = v => v == null ? "–" : String(v);
+  const lines = entries.map(([name, t]) => {
+    const s = t.settings || {}, e = t.engine || {};
+    if (!t.engine) return `${name}: enabled · waiting for engine read-back`;
+    if (name === "dhw") {
+      const d = e.deadline || {}, showers = e.showers || {};
+      return [`DHW/boiler · control ${show(s.enabled)} · deadline plan ${show(s.plan_enabled)} · ready ${show(s.ready_by)}–${show(s.until)}`,
+        `engine: requested ${show(e.sp)} °C · measured ${show(e.current)} °C · tank ${show(e.tank)} °C · allowed ${show(e.allowed)} · ${show(e.reason)}`,
+        `deadline: target ${show(d.target)} °C · tank at ready ${show(d.tank_at_ready)} °C · minimum ${show(d.min_in_window)} °C · shortfall ${show(d.shortfall_k)} K · boost ${show(d.boost_needed)}`,
+        `showers: ${show(showers.n_evening)} × ${show(showers.minutes)} min · ${show(showers.kwh)} kWh · ${show(d.why)}`].join("\n");
+    }
+    if (name === "ventilation") {
+      return [`ventilation · air ${show(s.air_mode)} · CO₂ guard ${show(s.co2_guard_ppm)} ppm · RV delta ${show(s.rh_guard_delta)}%`,
+        `engine: requested ${show(e.level)}% · measured ${show(e.current)}% · toggle ${show(e.toggle_on)} · ${show(e.reason)}`,
+        `plan head: ${(e.plan_head || []).slice(0, 8).join(", ") || "–"} % (${show(e.plan_len)} steps)`].join("\n");
+    }
+    if (name === "cooling") {
+      return [`cooling · CV ${show(s.cv_mode)} · dew margin ${show(s.dew_margin_k)} K · supply ${show(s.supply_min)}–${show(s.supply_max)} °C`,
+        `engine: ${show(e.hvac)} · running ${show(e.running)} · requested supply ${show(e.supply)} °C · dew point ${show(e.dp)} °C · blocked ${show(e.blocked)} · ${show(e.reason)}`,
+        `season: summer ${show(e.summer)} · TRM ${show(e.trm)} · sub-dew ${show(e.sub_dew)} · valves ${JSON.stringify(e.valves || {})}`].join("\n");
+    }
+    return [`blinds · zone ${show(s.zone)} · shade above ${show(s.shade_tout)} °C · night closed ${show(s.night_closed)}`,
+      `engine: requested ${show(e.position)}% · measured ${show(e.current)}% · daylight ${show(e.day)} · fixed ${show(e.fixed)} · ${show(e.reason)}`,
+      `plan head: ${(e.plan_head || []).slice(0, 8).join(", ") || "–"} % (${show(e.plan_len)} steps)`].join("\n");
+  });
+  target.textContent = lines.join("\n\n") + "\n\nrequested vs synthetic measured; no real device I/O or guaranteed follow-up";
+}
+
 function render() {
   const allRows = timelineRows();
   if (!allRows.length) return;
@@ -1270,7 +1386,8 @@ function render() {
       ` · battery mode <b>${g.battery_mode ?? "–"}</b> (safety ${g.battery_safety ?? "–"}%) · HP supply ${g.hp_supply ?? "–"}°C` +
       `<br>engine: gate_veto=${last.gate_veto ?? "–"} · no_reading=${last.no_reading ?? "–"} · hp_off=${last.hp_off ?? "–"} · incidents=${last.incidents ?? 0} · plan supply=${num(last.sup_plan, 1)}°C`;
     renderBatteryTelemetry(last.battery_telemetry);
-    renderEvTelemetry(last.ev_telemetry); }
+    renderEvTelemetry(last.ev_telemetry);
+    renderDeviceTelemetry(last.device_telemetry); }
   // ---- violations
   const v = last.viol || {};
   const names = { fuse: "main-fuse clamp", backup: "backup/power cut", comfort_lo: "setpoint below band", comfort_hi: "setpoint > pref+0.9", errors: "cycle errors" };

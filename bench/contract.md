@@ -77,7 +77,8 @@ De MCP-runregistry (`bench/run_registry.py`) leest alleen vaste artefactnamen on
 `<data>/runs/<16-hex-id>/` en volgt geen symlinks. Nieuwe runs hebben een `run.json`-manifest met
 status, configuratie en een `case_key`: een SHA-256 over source, case-naam, engine-versie en de
 volledige genormaliseerde configuratie. Replay neemt daarin ook de hash van de schema-v1-casemetadata
-uit de live-feed en de hash van de goals-reeks uit het contract op. BOPTEST-configuratie bevat de
+en de volledige-case-digest uit de live-feed plus de hash van de goals-reeks uit het contract op.
+BOPTEST-configuratie bevat de
 volledige scenario-definitie en FMU-tag. `runs_compare` aggregeert meerdere runs alleen bij een
 gelijke `case_key` én gelijke contractsemantiek. Verschillende geldige keys binnen dezelfde
 contractsemantiek worden `side_by_side` teruggegeven met `aggregate: null` en nooit over varianten
@@ -286,7 +287,11 @@ Parte updates mergen met de actuele case. Het canonieke formaat is:
                     "min_pct": 35.0, "ready": "07:30:00",
                     "days": [true, true, true, true, true, true, true],
                     "opportunistic_pct": 70.0, "cheap_price": 0.16,
-                    "price_cap": null, "connected": true}}}
+                    "price_cap": null, "connected": true},
+             "dhw": {"enabled": false, "ready_by": "18:30:00", "until": "21:30:00"},
+             "ventilation": {"enabled": false, "air_mode": "Normaal", "co2_guard_ppm": 1200.0},
+             "cooling": {"enabled": false, "cv_mode": "Auto", "dew_margin_k": 3.0},
+             "blinds": {"enabled": false, "zone": "living_room", "night_closed": true}}}
 ```
 
 Profielen zijn `generic_power`, `generic_slots`, `generic_reserve` en `deye_sun`; de driver volgt uit
@@ -298,15 +303,26 @@ profiel- en scenariometadata; `/api/goals` blijft de platte legacy-adapter. Best
 `devices.ev` krijgen bij het lezen de EV-defaults. EV-modi zijn `cheapest`, `solar`, `now` en `off`;
 `days` bevat zeven booleans van maandag tot en met zondag. `connected` is een synthetische sensorwaarde,
 geen echte voertuigkoppeling. De vaste synthetische lader is 75 kWh, 3×230 V en 6–16 A.
+Bestaande cases zonder de nieuwere devices krijgen eveneens defaults. `dhw`, `ventilation`, `cooling`
+en `blinds` staan standaard uit; alleen expliciet enabled capabilities worden aan de bestaande engine-
+kerns (`boiler`/`fan`/`cooling`/`blinds`) en synthetische entiteiten gekoppeld. DHW dekt onder meer
+comfortvloer, douchedeadline/weekend, douches/minuten en HP-grens; ventilatie dekt luchtmodus, niveaus,
+CO₂-/RV-/demand-guards en flowmodel; koeling dekt CV-modus, dauwpuntmarge, aanvoergrenzen en seizoens-
+drempels; blinds dekt zone, niveaus, dag/nacht en warme-dag-schaduw. Een onbekende blinds-zone wordt
+bij replay geweigerd in plaats van stilzwijgend naar zone 0 te vallen.
 
 De actieve platte goals staan in `rec.goals` en daarmee als optioneel veld `goals` in de mpc-series
-van contract v1.1. `rec.case`, `rec.battery_telemetry` en `rec.ev_telemetry` zijn additionele
-live-diagnostiek en worden niet stilletjes aan het contract toegevoegd. Telemetry toont de
-**engine-read-back** naast het **gesimuleerde apparaatcommando**; dat commando is geen gemeten
-inverter-follow-up. Bij EV staan de gevraagde stroom en de synthetisch gemeten stroom/het synthetisch
-gemeten vermogen expliciet naast elkaar; er is geen echte laadpaal-I/O en geen
-gegarandeerde follow-up. Slot- en reserve-commando's vereisen `--outlook`; zonder de 7-day outlook
-rapporteert de feed `no_schedule`.
+van contract v1.1. `rec.case`, `rec.case_sha256`, `rec.battery_telemetry`, `rec.ev_telemetry` en het
+optionele `rec.device_telemetry` zijn additionele live-diagnostiek en worden niet stilletjes aan het
+contract toegevoegd. `case_sha256` hasht de volledige genormaliseerde case; de runregistry neemt die
+digest per cyclus op in `case_sha256`/`case_key`, zodat ook niet-in-`goals` vastgelegde device-instellingen
+niet ten onrechte als identieke runs aggregeren. Capability-telemetry is begrensd: plan-heads maximaal
+24 stappen en geen lange `sp_series`/`tank_pred`-arrays. Telemetry toont de **engine-read-back** naast
+het **gesimuleerde apparaatcommando**; dat commando is geen gemeten device-follow-up. Bij EV staan de
+gevraagde stroom en de synthetisch gemeten stroom/het synthetisch gemeten vermogen expliciet naast
+elkaar; voor de nieuwe capabilities geldt hetzelfde voor gevraagde stand en synthetisch gemeten stand.
+Er is geen echte apparaat-I/O en geen gegarandeerde follow-up. Slot- en reserve-commando's vereisen
+`--outlook`; zonder de 7-day outlook rapporteert de feed `no_schedule`.
 
 ## Adapter-keuzes (bench/boptest_to_contract.py)
 

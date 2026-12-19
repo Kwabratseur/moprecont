@@ -101,6 +101,42 @@ DATA = {
     "main_fuse_a": 25.0, "main_phases": 3, "main_volt": 230.0,
 }
 
+DEVICE_ENTITIES = {
+    "dhw": {
+        "entity": "number.synthetic_dhw_setpoint",
+        "toggle": "switch.mpc_heating_boiler_actief",
+        "tank": "sensor.heat_pump_tank_temperature",
+        "plan": "switch.mpc_heating_tapwater_plan",
+        "ready_by": "time.mpc_heating_tapwater_klaar",
+        "until": "time.mpc_heating_tapwater_tot",
+        "ready_by_weekend": "time.mpc_heating_tapwater_klaar_weekend",
+        "until_weekend": "time.mpc_heating_tapwater_tot_weekend",
+        "showers": "number.mpc_heating_tapwater_douches",
+        "minutes": "number.mpc_heating_tapwater_minuten",
+        "hp_max_c": "number.mpc_heating_tapwater_max",
+        "floor_c": "number.mpc_heating_tapwater_grens",
+    },
+    "ventilation": {
+        "entity": "fan.synthetic_ventilation",
+        "toggle": "switch.mpc_heating_fan_control",
+        "co2": "sensor.synthetic_co2",
+        "co2_guard": ["sensor.synthetic_co2"],
+        "rh_guard": "sensor.synthetic_rh_delta",
+        "air_mode": "select.mpc_heating_lucht",
+    },
+    "cooling": {
+        "climate": "climate.synthetic_hp",
+        "setpoint": "number.synthetic_cooling_supply",
+        "t_indoor": "sensor.synthetic_indoor_temperature",
+        "rh_indoor": "sensor.synthetic_indoor_rh",
+        "cv_modus": "select.mpc_heating_cv_modus",
+    },
+    "blinds": {
+        "entity": "cover.synthetic_blinds",
+        "toggle": "switch.mpc_heating_blinds_control",
+    },
+}
+
 FUSE_W = 25.0 * 3 * 230.0
 BATTERY_MAX_W = 5000.0
 START = 1767225600.0        # 2026-01-01 00:00 UTC: the replay starts on 1 January, whatever today is
@@ -227,10 +263,17 @@ def synthetic_year(days, step_s, seed=20261213, price_profile=None):
             bat_p[k] = -p                                          # negative = discharging
         bat_soc[k] = soc_b
     grid = load - solar + bat_p                                     # grid import (negative = export)
+    occupied = ((hod >= 7) & (hod < 9)) | ((hod >= 17) & (hod < 23))
+    co2 = 700 + 500 * occupied + 120 * np.sin(hour / 24 * 2 * np.pi) \
+        + 250 * np.exp(-((hod - 8) / 1.5) ** 2)
+    rh_delta = 3 + 14 * np.exp(-((hod - 7.5) / 1.0) ** 2)
+    indoor_temp = 21 + np.clip(t_out - 10, 0, 12) * 0.8
+    indoor_rh = np.clip(45 + 4 * (t_out <= 15) + 4 * np.sin(hour / 24 * 2 * np.pi), 30, 70)
 
     return {"n": n, "t_out": t_out, "price": price, "solar": np.clip(solar, 0, None),
             "base": np.clip(base, 0, None), "ev": ev, "hp_off": hp_off, "hp_w": hp_w,
-            "hp_out": hp_out, "ev_soc": ev_soc, "bat_soc": bat_soc, "bat_p": bat_p, "grid": grid}
+            "hp_out": hp_out, "ev_soc": ev_soc, "bat_soc": bat_soc, "bat_p": bat_p, "grid": grid,
+            "co2": co2, "rh_delta": rh_delta, "indoor_temp": indoor_temp, "indoor_rh": indoor_rh}
 
 
 class ReplayEngine(EngineCore):
@@ -306,13 +349,71 @@ def replay(days, step_s, seed=20261213, outlook=False, progress=None, goals=None
     return eng, outs, Y
 
 
+def device_states_at(case, Y, i):
+    devices = case["devices"]
+    states = {}
+    dhw = devices["dhw"]
+    if dhw["enabled"]:
+        m = DEVICE_ENTITIES["dhw"]
+        measured = min(max(50.0, dhw["min_c"]), dhw["max_c"])
+        states.update({
+            m["entity"]: S(m["entity"], str(measured), min=dhw["min_c"], max=dhw["max_c"]),
+            m["toggle"]: S(m["toggle"], "on"),
+            m["plan"]: S(m["plan"], "on" if dhw["plan_enabled"] else "off"),
+            m["ready_by"]: S(m["ready_by"], dhw["ready_by"]),
+            m["until"]: S(m["until"], dhw["until"]),
+            m["ready_by_weekend"]: S(m["ready_by_weekend"], dhw["ready_by_weekend"] or "unknown"),
+            m["until_weekend"]: S(m["until_weekend"], dhw["until_weekend"] or "unknown"),
+            m["showers"]: S(m["showers"], str(dhw["showers"])),
+            m["minutes"]: S(m["minutes"], str(dhw["minutes"])),
+            m["hp_max_c"]: S(m["hp_max_c"], str(dhw["hp_max_c"])),
+            m["floor_c"]: S(m["floor_c"], str(dhw["floor_c"])),
+        })
+    ventilation = devices["ventilation"]
+    if ventilation["enabled"]:
+        m = DEVICE_ENTITIES["ventilation"]
+        states.update({
+            m["entity"]: S(m["entity"], "on", percentage=35),
+            m["toggle"]: S(m["toggle"], "on"),
+            m["co2"]: S(m["co2"], f"{Y['co2'][i]:.0f}", unit_of_measurement="ppm"),
+            m["rh_guard"]: S(m["rh_guard"], f"{Y['rh_delta'][i]:.1f}", unit_of_measurement="%"),
+            m["air_mode"]: S(m["air_mode"], ventilation["air_mode"]),
+        })
+    cooling = devices["cooling"]
+    if cooling["enabled"]:
+        m = DEVICE_ENTITIES["cooling"]
+        measured = min(max(18.0, cooling["supply_min"]), cooling["supply_max"])
+        states.update({
+            m["climate"]: S(m["climate"], "heat"),
+            m["setpoint"]: S(m["setpoint"], str(measured), min=cooling["supply_min"], max=cooling["supply_max"]),
+            m["t_indoor"]: S(m["t_indoor"], f"{Y['indoor_temp'][i]:.1f}", unit_of_measurement="°C"),
+            m["rh_indoor"]: S(m["rh_indoor"], f"{Y['indoor_rh'][i]:.1f}", unit_of_measurement="%"),
+            m["cv_modus"]: S(m["cv_modus"], cooling["cv_mode"]),
+        })
+    blinds = devices["blinds"]
+    if blinds["enabled"]:
+        m = DEVICE_ENTITIES["blinds"]
+        states.update({
+            m["entity"]: S(m["entity"], "open", current_position=100),
+            m["toggle"]: S(m["toggle"], "on"),
+        })
+    return states
+
+
 def states_at(eng, now, Y, i, step_s, goals, case=None):
     case = case or simcase.normalize_case(goals)
     battery = case["devices"]["battery"]
     ev = case["devices"]["ev"]
-    config = simcase.engine_config(case)
+    blinds = case["devices"]["blinds"]
+    if blinds["enabled"]:
+        zone_ids = {room["id"] for room in eng.house.get("rooms", [])}
+        if blinds["zone"] not in zone_ids:
+            raise ValueError(f"unknown blinds.zone {blinds['zone']}; expected one of {', '.join(sorted(zone_ids))}")
+    config = simcase.engine_config(case, DEVICE_ENTITIES)
     extras = config.pop("extras", {})
     eng.cfg.update(config)
+    for device in ("fan", "blinds", "cooling", "boiler"):
+        eng.cfg.setdefault("extras", {}).pop(device, None)
     for device, values in extras.items():
         eng.cfg.setdefault("extras", {}).setdefault(device, {}).update(values)
     ev_config = eng.cfg["extras"]["ev"]
@@ -322,11 +423,14 @@ def states_at(eng, now, Y, i, step_s, goals, case=None):
           for k, h in enumerate(hours)]
     hp_off = bool(Y["hp_off"][i])
     sp = goals["setpoints"]
+    indoor = float(Y["indoor_temp"][i]) if case["devices"]["cooling"]["enabled"] else 21.0
+    current = {"Living room": indoor, "kitchen": indoor - 0.5,
+               "bedroom": indoor - 0.2, "study": indoor - 0.8}
     eng.table = {
-        "climate.livingroom": S("climate.livingroom", "heat", current_temperature=21.0, temperature=sp["Living room"]),
-        "climate.kitchen": S("climate.kitchen", "heat", current_temperature=20.5, temperature=sp["kitchen"]),
-        "climate.bedroom": S("climate.bedroom", "heat", current_temperature=20.8, temperature=sp["bedroom"]),
-        "climate.study": S("climate.study", "heat", current_temperature=20.2, temperature=sp["study"]),
+        "climate.livingroom": S("climate.livingroom", "heat", current_temperature=current["Living room"], temperature=sp["Living room"]),
+        "climate.kitchen": S("climate.kitchen", "heat", current_temperature=current["kitchen"], temperature=sp["kitchen"]),
+        "climate.bedroom": S("climate.bedroom", "heat", current_temperature=current["bedroom"], temperature=sp["bedroom"]),
+        "climate.study": S("climate.study", "heat", current_temperature=current["study"], temperature=sp["study"]),
         "climate.master": S("climate.master", "heat", current_temperature=20.6, temperature=sp["Living room"]),
         "sensor.bathroom_temperature": S("sensor.bathroom_temperature", "20.2"),
         "sensor.garden_temperature": S("sensor.garden_temperature", "unavailable" if hp_off else f"{Y['t_out'][i]:.1f}"),
@@ -372,6 +476,7 @@ def states_at(eng, now, Y, i, step_s, goals, case=None):
         "number.mpc_heating_ev_cheap_price": S("number.mpc_heating_ev_cheap_price", str(ev["cheap_price"])),
         **{f"switch.mpc_heating_ev_day_{d}": S(f"switch.mpc_heating_ev_day_{d}", "on" if enabled else "off")
            for d, enabled in zip(("mon", "tue", "wed", "thu", "fri", "sat", "sun"), ev["days"])},
+        **device_states_at(case, Y, i),
     }
     eng.set_states(eng.table)
 
@@ -628,10 +733,14 @@ def main():
                 "gate_veto": out.get("gate_veto"),
                 "no_reading": out.get("no_reading"),
                 "case": {key: case[key] for key in ("schema_version", "case_id", "scenario")},
+                "case_sha256": simcase.case_digest(case),
                 "battery_telemetry": simcase.telemetry(case, bat0, now),
                 "ev_telemetry": simcase.ev_telemetry(case, ev0),
                 "goals": goals,
             }
+            device_telemetry = simcase.capability_telemetry(case, out.get("extras"))
+            if device_telemetry:
+                rec["device_telemetry"] = device_telemetry
             # heat-pump performance from the plan series: P (el W), cop, Tw per horizon step
             try:
                 P = np.asarray(s.get("P"), float) if s.get("P") is not None else None
