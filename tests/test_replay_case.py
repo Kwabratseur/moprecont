@@ -305,6 +305,20 @@ def test_ui_exposes_boptest_mcp_controls_without_browser_token():
     assert "Authorization" not in html
 
 
+def test_ui_exposes_multi_run_comparison_and_png_export():
+    with open(os.path.join(ROOT, "bench", "replay_live.html")) as f:
+        html = f.read()
+    for element in ("b-compare-runs", "b-compare", "b-compare-status", "b-compare-kpis",
+                    "b-compare-details", "b-export-json", "b-export-png"):
+        assert f'id="{element}"' in html
+    assert '"/api/boptest/compare?ids="' in html
+    assert "BOPTEST_COMPARE_LIMIT = 10" in html
+    assert 'toDataURL("image/png")' in html
+    assert "different case_key values are side-by-side and never summed" in html
+    assert "plan_horizon_kpi = not realized savings" in html
+    assert "shared_measured = no counterfactual comfort delta" in html
+
+
 def test_ui_exposes_time_window_controls():
     with open(os.path.join(ROOT, "bench", "replay_live.html")) as f:
         html = f.read()

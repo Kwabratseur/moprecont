@@ -70,7 +70,7 @@
   #boptest input[type=checkbox]{width:auto}
   #boptest button{cursor:pointer;margin-top:0} #boptest button:disabled{opacity:.45;cursor:wait}
   #b-connection,#b-status{color:var(--dim);font-size:12px;margin:5px 0}
-  #b-kpis{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0}
+  #b-kpis,#b-compare-kpis{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0}
   #b-logs{display:grid;grid-template-columns:1fr 1fr;gap:8px}
   #boptest pre{white-space:pre-wrap;overflow:auto;max-height:260px;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:7px;font:10px/1.45 ui-monospace,monospace;color:var(--dim)}
   #b-report{max-height:360px}
@@ -153,6 +153,15 @@
       <label>recent MCP runs<select id="b-runs"><option value="">select a run…</option></select></label>
       <span id="b-connection" role="status">connecting to MCP…</span>
     </div>
+    <div class="bform">
+      <label>compare runs<select id="b-compare-runs" multiple size="6" aria-label="Select one to ten completed runs to compare"></select></label>
+      <button id="b-compare" type="button">compare selected</button>
+      <button id="b-export-json" type="button" disabled>export JSON</button>
+      <button id="b-export-png" type="button" disabled>export PNG card</button>
+    </div>
+    <div id="b-compare-status" role="status">select 1–10 completed runs for a comparison</div>
+    <div id="b-compare-kpis"></div>
+    <pre id="b-compare-details"></pre>
     <div id="b-status" aria-live="polite">No BOPTEST job selected.</div>
     <div id="b-kpis"></div>
     <div id="b-gate-result"></div>
@@ -336,7 +345,7 @@
   </section>
   <section class="wide"><h2>Invariants & incidents</h2><div id="viol">waiting for data…</div></section>
 </main>
-<div class="foot">polls <code>live.jsonl</code> + <code>live.jsonl.plan</code> · control API: <code>GET /api/status · POST /api/pause /api/resume /api/restart?days=D&amp;step_s=S&amp;seed=N&amp;workers=W&amp;outlook=B&amp;thermal=B /api/case</code> · BOPTEST API: <code>GET /api/boptest/options|runs|run|job · POST /api/boptest/run</code> · report: <code>replay_year.json</code> in the runtime data directory</div>
+<div class="foot">polls <code>live.jsonl</code> + <code>live.jsonl.plan</code> · control API: <code>GET /api/status · POST /api/pause /api/resume /api/restart?days=D&amp;step_s=S&amp;seed=N&amp;workers=W&amp;outlook=B&amp;thermal=B /api/case</code> · BOPTEST API: <code>GET /api/boptest/options|runs|run|job|compare · POST /api/boptest/run</code> · report: <code>replay_year.json</code> in the runtime data directory</div>
 <script>
 "use strict";
 const _css = getComputedStyle(document.documentElement);
@@ -566,6 +575,8 @@ $("btn-apply").onclick = async () => {
 
 let boptestSchema = null, boptestScenarios = {}, boptestConnected = false;
 let boptestJob = null, boptestStarting = false, boptestPollCount = 0;
+let boptestComparison = null;
+const BOPTEST_COMPARE_LIMIT = 10;
 async function boptestRequest(path, options = {}) {
   const response = await fetch(path, options);
   const result = await response.json();
@@ -620,10 +631,11 @@ async function loadBoptestOptions() {
   updateBoptestButton();
 }
 async function refreshBoptestRuns() {
-  const select = $("b-runs"), previous = select.value;
+  const select = $("b-runs"), compare = $("b-compare-runs"), previous = select.value;
+  const compared = Array.from(compare.selectedOptions).map(option => option.value);
   try {
     const data = await boptestRequest("/api/boptest/runs?limit=20");
-    select.innerHTML = "";
+    select.innerHTML = ""; compare.innerHTML = "";
     const prompt = document.createElement("option");
     prompt.value = ""; prompt.textContent = "select a run…"; select.append(prompt);
     (data.runs || []).forEach(run => {
@@ -631,8 +643,12 @@ async function refreshBoptestRuns() {
       option.value = run.run_id;
       option.textContent = `${run.created_at || run.run_id} · ${run.case_name || "unknown"} · ${run.status}${run.report_ok === false ? " · report/gate failed" : ""}`;
       select.append(option);
+      const compareOption = option.cloneNode(true);
+      compareOption.disabled = run.status !== "complete";
+      compare.append(compareOption);
     });
     if (Array.from(select.options).some(option => option.value === previous)) select.value = previous;
+    Array.from(compare.options).forEach(option => { option.selected = compared.includes(option.value) && !option.disabled; });
     boptestConnected = true;
     $("b-connection").textContent = `MCP connected · ${data.total ?? data.runs?.length ?? 0} stored runs`;
   } catch (e) {
@@ -674,6 +690,123 @@ function renderBoptestRun(run) {
   $("b-log-mpc").textContent = boptestLog(report.logs?.mpc);
   $("b-report").textContent = JSON.stringify(report, null, 2);
 }
+const boptestMetric = (metric, digits = 2) => {
+  if (!metric) return "–";
+  const delta = metric.delta == null ? NaN : Number(metric.delta), change = Number.isFinite(delta) ?
+    ` (${delta >= 0 ? "+" : ""}${boptestFmt(delta, digits)})` : "";
+  return `${boptestFmt(metric.base, digits)} → ${boptestFmt(metric.mpc, digits)} ${metric.unit || ""}${change}`;
+};
+const boptestComfortText = (comfort = {}) => comfort.comparable ?
+  `under ${boptestMetric(comfort.under)} · over ${boptestMetric(comfort.over)}` : comfort.reason || "not comparable";
+function boptestComparisonRows(comparison) {
+  return (comparison.runs || []).map(run => {
+    const cost = run.contract_cost || run.report_cost, energy = run.electric_energy || run.energy;
+    const comfort = run.comfort || {};
+    return {run, title:`${run.case_name || "unknown"} · ${run.run_id}`,
+      costText:`${boptestMetric(cost)} · ${cost?.basis || "no aligned cost"}`,
+      energyText:`${boptestMetric(energy)} · ${energy?.basis || "–"}`,
+      comfortText:boptestComfortText(comfort),
+      semantics:`${run.contract_meta?.cost_basis || "unknown cost basis"} · ${run.contract_meta?.thermal_trajectories || "unknown thermal basis"}`};
+  });
+}
+function renderBoptestComparison(comparison) {
+  boptestComparison = comparison;
+  const rows = boptestComparisonRows(comparison), aggregation = comparison.aggregation || {};
+  $("b-compare-status").textContent = `${rows.length} runs · ${aggregation.status || "unknown"}${aggregation.reason ? ` · ${aggregation.reason}` : ""}`;
+  const cards = $("b-compare-kpis"), lines = [];
+  cards.innerHTML = "";
+  rows.forEach(row => {
+    const card = document.createElement("div");
+    card.className = "stat"; card.style.whiteSpace = "pre-wrap"; card.style.maxWidth = "460px";
+    card.textContent = `${row.title}\n${row.costText}\n${row.energyText}\n${row.comfortText}`;
+    cards.append(card);
+    lines.push(row.title, `  semantics: ${row.semantics}`, `  cost: ${row.costText}`,
+      `  energy: ${row.energyText}`, `  comfort: ${row.comfortText}`,
+      ...(row.run.warnings || []).map(warning => `  warning: ${warning}`), "");
+  });
+  if (comparison.aggregate) {
+    const a = comparison.aggregate, card = document.createElement("div"),
+      costText = boptestMetric(a.contract_cost || a.report_cost),
+      energyText = boptestMetric(a.electric_energy || a.energy), comfortText = boptestComfortText(a.comfort),
+      semantics = `${a.cost_basis} · ${a.thermal_trajectories}`;
+    card.className = "stat"; card.style.whiteSpace = "pre-wrap"; card.style.maxWidth = "460px";
+    card.textContent = `aggregate · ${a.run_count ?? "?"} identical-case runs\ncost: ${costText}\nenergy: ${energyText}\ncomfort: ${comfortText}\n${semantics}`;
+    cards.append(card);
+    lines.unshift(`aggregate · ${a.run_count ?? "?"} identical-case runs · aligned final endpoints only`,
+      `  cost: ${costText}`, `  energy: ${energyText}`, `  comfort: ${comfortText}`, `  semantics: ${semantics}`, "");
+  }
+  $("b-compare-details").textContent = lines.join("\n");
+  $("b-export-json").disabled = $("b-export-png").disabled = !rows.length;
+}
+async function compareBoptestRuns() {
+  const ids = Array.from($("b-compare-runs").selectedOptions).map(option => option.value);
+  if (!ids.length || ids.length > BOPTEST_COMPARE_LIMIT) {
+    $("b-compare-status").textContent = `select 1–${BOPTEST_COMPARE_LIMIT} completed runs`;
+    return;
+  }
+  boptestComparison = null;
+  $("b-export-json").disabled = $("b-export-png").disabled = true;
+  $("b-compare-kpis").innerHTML = ""; $("b-compare-details").textContent = "";
+  $("b-compare").disabled = true; $("b-compare-status").textContent = `comparing ${ids.length} runs…`;
+  try {
+    const data = await boptestRequest("/api/boptest/compare?ids=" + ids.map(id => encodeURIComponent(id)).join(","));
+    renderBoptestComparison(data.comparison);
+  } catch (e) { $("b-compare-status").textContent = `could not compare runs: ${e.message}`; }
+  finally { $("b-compare").disabled = false; }
+}
+function downloadBoptestComparison(href, extension) {
+  const runs = boptestComparison?.runs || [], link = document.createElement("a");
+  link.download = `moprecont-comparison-${runs[0]?.run_id || "run"}-${runs.length}runs.${extension}`;
+  link.href = href; link.click();
+}
+function exportBoptestComparisonJson() {
+  if (!boptestComparison) return;
+  downloadBoptestComparison("data:application/json;charset=utf-8," +
+    encodeURIComponent(JSON.stringify(boptestComparison, null, 2)), "json");
+}
+function cardText(x, value, px, py, max = 80, color = "#eef2f6", font = "20px sans-serif") {
+  const text = String(value ?? "–");
+  x.fillStyle = color; x.font = font; x.textAlign = "left";
+  x.fillText(text.length > max ? text.slice(0, max - 1) + "…" : text, px, py);
+}
+function drawBoptestComparisonCard(comparison) {
+  const canvas = document.createElement("canvas");
+  canvas.width = 1920; canvas.height = 1080;
+  const x = canvas.getContext("2d"), rows = boptestComparisonRows(comparison), aggregation = comparison.aggregation || {};
+  x.fillStyle = "#11161c"; x.fillRect(0, 0, 1920, 1080);
+  x.fillStyle = "#19202a"; x.fillRect(22, 22, 1876, 1036);
+  cardText(x, "moprecont research comparison", 70, 76, 70, "#eef2f6", "bold 34px sans-serif");
+  cardText(x, `${aggregation.status || "unknown"}${aggregation.reason ? ` · ${aggregation.reason}` : ""}`, 70, 116, 150, "#a3adb8", "20px sans-serif");
+  cardText(x, "cost uses aligned contract endpoints when available, otherwise the run report · full semantics and warnings in JSON", 70, 150, 145, "#a3adb8", "18px sans-serif");
+  const headerY = comparison.aggregate ? 250 : 220, rowY = headerY + 62;
+  if (comparison.aggregate) {
+    const a = comparison.aggregate;
+    cardText(x, `aggregate: ${a.run_count ?? "?"} identical-case runs · ${a.cost_basis} · ${a.thermal_trajectories} · aligned final endpoints only`, 70, 184, 140, "#2fbf71", "18px sans-serif");
+    cardText(x, `cost ${boptestMetric(a.contract_cost || a.report_cost)} · energy ${boptestMetric(a.electric_energy || a.energy)} · comfort ${boptestComfortText(a.comfort)}`, 70, 208, 170, "#2fbf71", "16px sans-serif");
+  }
+  [["run / semantics", 70], ["cost base → MPC · basis", 560], ["energy base → MPC · basis", 1050], ["comfort / reason", 1450]]
+    .forEach(([label, px]) => cardText(x, label, px, headerY, 48, "#a3adb8", "bold 19px sans-serif"));
+  x.strokeStyle = "#2a333e"; x.lineWidth = 2; x.beginPath(); x.moveTo(60, headerY + 18); x.lineTo(1860, headerY + 18); x.stroke();
+  rows.slice(0, BOPTEST_COMPARE_LIMIT).forEach((row, i) => {
+    const y = rowY + i * 68;
+    if (i % 2 === 0) { x.fillStyle = "#20303d"; x.fillRect(50, y - 32, 1820, 62); }
+    cardText(x, row.title, 70, y, 40, "#eef2f6", "20px monospace");
+    cardText(x, row.semantics, 70, y + 25, 52, "#a3adb8", "16px sans-serif");
+    cardText(x, row.costText, 560, y, 44, "#eef2f6", "18px monospace");
+    cardText(x, `report ok=${row.run.report_ok ?? "–"}${(row.run.warnings || []).length ? ` · ${(row.run.warnings || []).length} warnings` : ""}`, 560, y + 25, 50, "#7d8894", "16px sans-serif");
+    cardText(x, row.energyText, 1050, y, 36, "#eef2f6", "18px monospace");
+    cardText(x, row.run.source || "unknown source", 1050, y + 25, 40, "#7d8894", "16px sans-serif");
+    cardText(x, row.comfortText, 1450, y, 44, row.run.comfort?.comparable ? "#eef2f6" : "#a3adb8", "17px sans-serif");
+  });
+  if (rows.length > BOPTEST_COMPARE_LIMIT) cardText(x, `${rows.length - BOPTEST_COMPARE_LIMIT} more runs are available in the JSON export`, 70, 970, 120, "#f2c94c", "18px sans-serif");
+  cardText(x, "different case_key values are side-by-side and never summed · identical-case aggregates use aligned final endpoints only", 70, 1000, 150, "#a3adb8", "18px sans-serif");
+  cardText(x, "plan_horizon_kpi = not realized savings · shared_measured = no counterfactual comfort delta", 70, 1030, 140, "#a3adb8", "18px sans-serif");
+  return canvas;
+}
+function exportBoptestComparisonPng() {
+  if (!boptestComparison) return;
+  downloadBoptestComparison(drawBoptestComparisonCard(boptestComparison).toDataURL("image/png"), "png");
+}
 async function loadBoptestRun(runId) {
   $("b-status").textContent = `loading ${runId}…`;
   try {
@@ -708,6 +841,9 @@ async function pollBoptestJob() {
 $("b-scenario").onchange = applyBoptestScenario;
 $("b-refresh").onclick = refreshBoptestRuns;
 $("b-runs").onchange = () => { if ($("b-runs").value) loadBoptestRun($("b-runs").value); };
+$("b-compare").onclick = compareBoptestRuns;
+$("b-export-json").onclick = exportBoptestComparisonJson;
+$("b-export-png").onclick = exportBoptestComparisonPng;
 $("b-run").onclick = async () => {
   if (!$("b-form").reportValidity()) return;
   const payload = {

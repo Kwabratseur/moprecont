@@ -71,6 +71,8 @@ class Element {
     this.value = ""; this.checked = false; this.disabled = false; this.max = "";
     this.clientWidth = 800; this.clientHeight = 100; this.width = 800; this.height = 100;
     this.firstElementChild = {style:{}}; this.attributes = {};
+    this.children = []; this.options = []; this.selectedOptions = [];
+    this.download = ""; this.href = ""; this.clicked = false;
     this.classList = {toggle(){}};
   }
   addEventListener() {}
@@ -86,15 +88,22 @@ class Element {
       translate:noop,rotate:noop,restore:noop};
   }
   querySelectorAll() { return []; }
-  append() {}
+  append(child) { this.children.push(child); this.options.push(child); }
+  cloneNode() {
+    const copy = new Element(this.id);
+    copy.value = this.value; copy.textContent = this.textContent; copy.disabled = this.disabled;
+    return copy;
+  }
+  click() { this.clicked = true; }
+  toDataURL(type) { this.dataType = type; return "data:image/png;base64,c21va2U="; }
   setAttribute(k, v) { this.attributes[k] = v; }
   getAttribute(k) { return this.attributes[k]; }
 }
-const elements = new Map();
+const elements = new Map(), created = [];
 global.document = {
   documentElement: {},
   getElementById(id) { if (!elements.has(id)) elements.set(id, new Element(id)); return elements.get(id); },
-  createElement() { return new Element("created"); },
+  createElement(tag) { const element = new Element("created"); element.tagName = tag; created.push(element); return element; },
 };
 global.window = global;
 global.devicePixelRatio = 1;
@@ -185,6 +194,63 @@ assert.deepStrictEqual(timeWindow, {lo:6, hi:30});
 $("btn-window-reset").onclick();
 assert.strictEqual(followHours, 0);
 assert.strictEqual(timeWindow, null);
+const researchComparison = {
+  runs:[
+    {run_id:"a".repeat(16), case_name:"variant A", source:"replay", report_ok:true,
+      contract_meta:{cost_basis:"plan_horizon_kpi", thermal_trajectories:"shared_measured"},
+      contract_cost:{base:3, mpc:2, delta:-1, unit:"EUR", basis:"plan_horizon_kpi"},
+      electric_energy:{base:10, mpc:8, delta:-2, unit:"kWh", basis:"realized_electric"},
+      comfort:{comparable:false, reason:"base and MPC share measured temperatures; no counterfactual comfort delta"},
+      warnings:["endpoint warning"]},
+    {run_id:"b".repeat(16), case_name:"variant B", source:"replay", report_ok:true,
+      contract_meta:{cost_basis:"plan_horizon_kpi", thermal_trajectories:"shared_measured"},
+      contract_cost:{base:4, mpc:3, delta:-1, unit:"EUR", basis:"plan_horizon_kpi"},
+      electric_energy:{base:11, mpc:9, delta:-2, unit:"kWh", basis:"realized_electric"},
+      comfort:{comparable:false, reason:"base and MPC share measured temperatures; no counterfactual comfort delta"},
+      warnings:[]}
+  ],
+  aggregate:null,
+  aggregation:{status:"side_by_side", reason:"different case_key values; runs are compared individually and never summed"}
+};
+renderBoptestComparison(researchComparison);
+assert($("b-compare-status").textContent.includes("side_by_side"));
+assert($("b-compare-details").textContent.includes("plan_horizon_kpi"));
+assert($("b-compare-details").textContent.includes("endpoint warning"));
+assert($("b-compare-details").textContent.includes("no counterfactual comfort delta"));
+assert.strictEqual($("b-compare-kpis").children.length, 2);
+assert.strictEqual($("b-export-json").disabled, false);
+assert.strictEqual($("b-export-png").disabled, false);
+exportBoptestComparisonJson();
+exportBoptestComparisonPng();
+const jsonLink = created.find(element => element.download.endsWith(".json"));
+const pngLink = created.find(element => element.download.endsWith(".png"));
+const exportCanvas = created.find(element => element.tagName === "canvas" && element.width === 1920);
+assert(jsonLink.clicked && jsonLink.href.startsWith("data:application/json"));
+assert(decodeURIComponent(jsonLink.href).includes("side_by_side"));
+assert(pngLink.clicked && pngLink.href.startsWith("data:image/png"));
+assert.strictEqual(exportCanvas.dataType, "image/png");
+const aggregatedComparison = {...researchComparison, aggregation:{status:"aggregated"}, aggregate:{
+  run_count:2, cost_basis:"plan_horizon_kpi", thermal_trajectories:"shared_measured",
+  contract_cost:{base:6, mpc:4, delta:-2, unit:"EUR", basis:"plan_horizon_kpi"},
+  electric_energy:{base:21, mpc:17, delta:-4, unit:"kWh", basis:"realized_electric"},
+  comfort:{comparable:false, reason:"aggregate shares measured temperatures; no counterfactual comfort delta"}}};
+renderBoptestComparison(aggregatedComparison);
+assert($("b-compare-details").textContent.includes("aggregate · 2 identical-case runs"));
+assert($("b-compare-details").textContent.includes("energy: 21.00 → 17.00 kWh"));
+assert($("b-compare-details").textContent.includes("aggregate shares measured temperatures"));
+drawBoptestComparisonCard(aggregatedComparison);
+renderBoptestComparison({runs:[{run_id:"c".repeat(16), case_name:"FMU variant", source:"boptest", report_ok:true,
+  contract_meta:{cost_basis:"realized_electric", thermal_trajectories:"independent"},
+  report_cost:{base:10, mpc:8, delta:-2, unit:"EUR", basis:"boptest_env_total"},
+  energy:{base:12, mpc:10, delta:-2, unit:"kWh", basis:"boptest_env_total"},
+  comfort:{comparable:true, under:{base:4, mpc:3, delta:-1, unit:"Kh"}, over:{base:2, mpc:1, delta:-1, unit:"Kh"}},
+  warnings:[]}], aggregate:null, aggregation:{status:"single_run"}});
+assert($("b-compare-details").textContent.includes("realized_electric · independent"));
+assert($("b-compare-details").textContent.includes("under 4.00 → 3.00 Kh"));
+drawBoptestComparisonCard(boptestComparison);
+$("b-compare-runs").selectedOptions = Array.from({length:11}, (_, i) => ({value:String(i)}));
+compareBoptestRuns();
+assert($("b-compare-status").textContent.includes("select 1–10"));
 assert(calls.every(call => call.method !== "POST"));
 console.log("playback DOM smoke ok");
 """

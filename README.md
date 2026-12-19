@@ -164,7 +164,10 @@ accepts only an HTTP loopback `/mcp` URL, and browser starts still require same-
 One UI job can run at a time. Job metadata is in memory, while the MCP registry retains recent runs;
 there is no cancel button. Log responses contain at most the last 200 entries per trajectory by
 default (`tail=1..500`) and identify truncation explicitly. A missing MCP connection returns a clear
-503 without disabling the standalone replay controls.
+503 without disabling the standalone replay controls. The run panel also compares 1–10 selected
+completed runs through `GET /api/boptest/compare?ids=<comma-separated-run-ids>`, reusing the MCP
+`runs_compare` semantics. It shows side-by-side or identical-case aggregated results and exports the
+full comparison as JSON plus a browser-generated PNG card; the bearer token never reaches either export.
 
 The JSONL exchange format is **contract v1.1** (`bench/contract.md`). Its metadata distinguishes
 realized electricity cost from plan-horizon KPIs and independent thermal trajectories from shared
@@ -177,11 +180,11 @@ MVP, not a full Home Assistant UI emulator. Replay exposes room setpoints, prese
 EV targets, battery mode, safety/reserves/backup/grid/power limits, generic battery driver profiles
 and a Deye slot-command preview, heat-pump supply, opt-in DHW/ventilation/cooling/blinds controls with
 read-back, price-scenario selection and run controls (days, step, seed, workers, outlook and independent
-thermal mode). BOPTEST exposes case/scenario/windows/step/fit/gate controls, recent runs, KPIs and log
-tails. A changed replay scenario is applied on the next restart; goal changes still apply on the next
-cycle. Full HA control parity—including zone schedules, controller weights/profiles, thermal-plan and
-cold-snap controls, learning/fit actions and real device follow-up—plus broader case management and
-multi-case result views/card export remain roadmap items in
+thermal mode). BOPTEST exposes case/scenario/windows/step/fit/gate controls, recent runs, KPIs, log
+tails, multi-run comparison and PNG/JSON export. A changed replay scenario is applied on the next
+restart; goal changes still apply on the next cycle. Full HA control parity—including zone schedules,
+controller weights/profiles, thermal-plan and cold-snap controls, learning/fit actions and real device
+follow-up—plus broader case management remain roadmap items in
 [issue #97](https://github.com/Kwabratseur/moprecont/issues/97). Native loopback executables are
 documented below. BOPTEST/FMU dependencies are separate: install `moprecont[bench]` for those benchmarks.
 

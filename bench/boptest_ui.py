@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from urllib.parse import urlparse
 
 from bench.mcp_client import MCPClient
-from bench.mcp_server import ToolError, validate_boptest_args
+from bench.mcp_server import ToolError, validate_boptest_args, validate_runs_compare_args
 from bench.run_registry import RUN_ID_RE
 
 
@@ -71,6 +71,14 @@ class BoptestJobs:
             raise BoptestUIError("limit must be an integer between 1 and 100")
         return self._read(lambda client: client.tool(
             "runs_list", {"offset": 0, "limit": limit}, timeout=10))
+
+    def compare(self, run_ids):
+        try:
+            ids = validate_runs_compare_args({"run_ids": run_ids})
+        except (ToolError, ValueError, TypeError, KeyError) as exc:
+            raise BoptestUIError(str(exc), 400) from None
+        return self._read(lambda client: {"comparison": client.tool(
+            "runs_compare", {"run_ids": ids}, timeout=30)})
 
     def run(self, run_id, tail=200):
         if not isinstance(run_id, str) or not RUN_ID_RE.fullmatch(run_id):
