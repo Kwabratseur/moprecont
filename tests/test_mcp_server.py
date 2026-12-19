@@ -297,6 +297,21 @@ def test_identical_real_replays_share_case_key_and_aggregate(mcp):
     )
 
 
+def test_different_real_replay_cases_are_side_by_side_over_mcp(mcp):
+    first = mcp.runner.replay(0.0416666666667, 3600, 1, 7, None)
+    second = mcp.runner.replay(0.0416666666667, 3600, 1, 8, None)
+    assert first["case_key"] != second["case_key"]
+    _, _, body = request(mcp, tool_call("runs_compare", {
+        "run_ids": [first["run_id"], second["run_id"]],
+    }))
+    result = json.loads(body)["result"]
+    assert result["isError"] is False, result
+    compared = result["structuredContent"]
+    assert compared["aggregate"] is None
+    assert compared["aggregation"]["status"] == "side_by_side"
+    assert len(compared["runs"]) == 2
+
+
 def test_boptest_mcp_run_builds_contract_and_aggregates(mcp, monkeypatch):
     calls = fake_boptest_process(monkeypatch)
     arguments = {

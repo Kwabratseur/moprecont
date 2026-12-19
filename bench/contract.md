@@ -77,7 +77,9 @@ status, configuratie en een `case_key`: een SHA-256 over source, case-naam, engi
 volledige genormaliseerde configuratie. Replay neemt daarin ook de hash van de schema-v1-casemetadata
 uit de live-feed en de hash van de goals-reeks uit het contract op. BOPTEST-configuratie bevat de
 volledige scenario-definitie en FMU-tag. `runs_compare` aggregeert meerdere runs alleen bij een
-gelijke `case_key` én gelijke contractsemantiek. Oudere runs zonder manifest blijven afzonderlijk
+gelijke `case_key` én gelijke contractsemantiek. Verschillende geldige keys binnen dezelfde
+contractsemantiek worden `side_by_side` teruggegeven met `aggregate: null` en nooit over varianten
+opgeteld; incompatibele semantiek wordt geweigerd. Oudere runs zonder manifest blijven afzonderlijk
 raadpleegbaar, maar worden niet geaggregeerd. `boptest_run` accepteert alleen bestaande cases en
 scenario's binnen vaste tijd- en stapgrenzen; een mislukte gate is een compleet rapport met
 `ok: false` en `gate.passed: false`, geen verloren runner-resultaat.

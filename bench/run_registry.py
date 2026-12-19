@@ -327,16 +327,19 @@ def _sum_metric(comparisons, key):
     return result
 
 
+def _contract_signature(comparison):
+    meta = comparison["contract_meta"]
+    return (comparison["source"], meta["step_s"], meta["zones"],
+            meta["cost_basis"], meta["thermal_trajectories"])
+
+
 def _aggregate(comparisons):
     keys = [c.get("case_key") for c in comparisons]
     if any(not isinstance(k, str) or not CASE_KEY_RE.fullmatch(k) for k in keys) or len(set(keys)) != 1:
         raise RegistryError("multi-run aggregation requires the same manifest case_key")
     first = comparisons[0]
-    signature = lambda c: (
-        c["source"], c["contract_meta"]["step_s"], c["contract_meta"]["zones"],
-        c["contract_meta"]["cost_basis"], c["contract_meta"]["thermal_trajectories"],
-    )
-    if any(signature(c) != signature(first) for c in comparisons[1:]):
+    signature = _contract_signature(first)
+    if any(_contract_signature(c) != signature for c in comparisons[1:]):
         raise RegistryError("runs have incompatible contract semantics")
     if any(c["contract_cost"] is None for c in comparisons):
         raise RegistryError("multi-run aggregation requires aligned contract cost endpoints")
@@ -525,5 +528,21 @@ class RunRegistry:
             report_path = self._artifact(run_id, "report", required=True)
             report = _read_json(report_path, MAX_REPORT_BYTES, "run report")
             comparisons.append(_compare_one(summary, report))
-        aggregate = _aggregate(comparisons) if len(comparisons) > 1 else None
-        return {"runs": comparisons, "aggregate": aggregate}
+        aggregate = None
+        aggregation = {"status": "single_run"}
+        if len(comparisons) > 1:
+            keys = [c.get("case_key") for c in comparisons]
+            distinct_valid_keys = (all(isinstance(k, str) and CASE_KEY_RE.fullmatch(k) for k in keys)
+                                   and len(set(keys)) > 1)
+            if distinct_valid_keys:
+                signature = _contract_signature(comparisons[0])
+                if any(_contract_signature(c) != signature for c in comparisons[1:]):
+                    raise RegistryError("runs have incompatible contract semantics")
+                aggregation = {
+                    "status": "side_by_side",
+                    "reason": "different case_key values; runs are compared individually and never summed",
+                }
+            else:
+                aggregate = _aggregate(comparisons)
+                aggregation = {"status": "aggregated"}
+        return {"runs": comparisons, "aggregate": aggregate, "aggregation": aggregation}
