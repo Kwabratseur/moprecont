@@ -161,11 +161,13 @@ def test_ui_exposes_case_controls_and_device_readback():
 def test_ui_exposes_run_controls():
     with open(os.path.join(ROOT, "bench", "replay_live.html")) as f:
         html = f.read()
-    for element in ("in-days", "in-step-s", "in-seed", "in-workers", "in-outlook", "btn-restart"):
+    for element in ("in-days", "in-step-s", "in-seed", "in-workers", "in-outlook", "in-thermal", "btn-restart"):
         assert f'id="{element}"' in html
     assert "new URLSearchParams" in html
     assert 'step_s: $("in-step-s").value' in html
     assert 'outlook: $("in-outlook").checked ? "true" : "false"' in html
+    assert 'thermal: $("in-thermal").checked ? "true" : "false"' in html
+    assert 'if ($("in-thermal").checked) $("in-workers").value = 1;' in html
     assert "if (!response.ok || !result.ok)" in html
     assert "if (s.days != null && !runControlsDirty) syncRunControls(s);" in html
     assert '$("in-seed").value = s.seed_text ?? s.seed;' in html
@@ -179,6 +181,15 @@ def test_ui_exposes_outlook_panel():
     assert "7-day outlook — hourly ensemble plan, not realized savings" in html
     assert "renderOutlook();" in html
     assert 'o.load?.p50?.length ?? 0' in html
+
+
+def test_ui_labels_thermal_realized_semantics_and_base_trajectory():
+    with open(os.path.join(ROOT, "bench", "replay_live.html")) as f:
+        html = f.read()
+    for token in ('id="cost-title"', 'id="rooms-title"', 'id="hp-legend"',
+                  'last.thermal_mode === "independent"', "last.realized?.mpc?.under_kh_cum",
+                  "r.base_measured?.[rm]", "Cumulative realized grid cost"):
+        assert token in html
 
 
 def test_ui_exposes_boptest_mcp_controls_without_browser_token():

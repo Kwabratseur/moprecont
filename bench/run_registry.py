@@ -269,12 +269,35 @@ def _compare_one(summary, report):
     electric_energy = None
     comfort = {"comparable": False, "basis": meta["thermal_trajectories"]}
     if source == "replay":
-        report_cost = _delta(report.get("cost_base"), report.get("cost_plan"), "EUR")
-        if report_cost is not None:
-            report_cost.update({"basis": "plan_horizon_kpi", "semantics": _cost_semantics("plan_horizon_kpi")})
-        comfort["reason"] = "base and MPC share measured temperatures; no counterfactual comfort delta"
-        if _metric(report.get("under_kh")) is not None:
-            comfort["mpc_under_kh"] = _metric(report["under_kh"])
+        if meta["cost_basis"] == "realized_electric":
+            baseline = report.get("baseline") if isinstance(report.get("baseline"), dict) else {}
+            mpc = report.get("mpc") if isinstance(report.get("mpc"), dict) else {}
+            report_cost = _delta(baseline.get("cost_eur"), mpc.get("cost_eur"), "EUR")
+            if report_cost is not None:
+                report_cost.update({"basis": "realized_electric", "semantics": _cost_semantics("realized_electric")})
+            energy = _delta(baseline.get("hp_kwh"), mpc.get("hp_kwh"), "kWh")
+            if energy is not None:
+                energy["basis"] = "realized_hp_electric"
+            electric_energy = _delta(baseline.get("kwh"), mpc.get("kwh"), "kWh")
+            if electric_energy is not None:
+                electric_energy["basis"] = "realized_electric"
+        else:
+            report_cost = _delta(report.get("cost_base"), report.get("cost_plan"), "EUR")
+            if report_cost is not None:
+                report_cost.update({"basis": "plan_horizon_kpi", "semantics": _cost_semantics("plan_horizon_kpi")})
+        if meta["thermal_trajectories"] == "independent":
+            baseline = report.get("baseline") if isinstance(report.get("baseline"), dict) else {}
+            mpc = report.get("mpc") if isinstance(report.get("mpc"), dict) else {}
+            under = _delta(baseline.get("kh_under"), mpc.get("kh_under"), "Kh")
+            over = _delta(baseline.get("kh_over"), mpc.get("kh_over"), "Kh")
+            if under is not None and over is not None:
+                comfort.update({"comparable": True, "under": under, "over": over})
+            else:
+                comfort["reason"] = "thermal replay report lacks baseline/mpc comfort KPIs"
+        else:
+            comfort["reason"] = "base and MPC share measured temperatures; no counterfactual comfort delta"
+            if _metric(report.get("under_kh")) is not None:
+                comfort["mpc_under_kh"] = _metric(report["under_kh"])
     elif source == "boptest":
         baseline = report.get("baseline") if isinstance(report.get("baseline"), dict) else {}
         mpc = report.get("mpc") if isinstance(report.get("mpc"), dict) else {}

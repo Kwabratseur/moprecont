@@ -79,6 +79,7 @@ def tool_definitions():
                     "workers": {"type": "integer", "minimum": 1, "maximum": 4, "default": 1},
                     "seed": {"type": "integer", "minimum": 0, "default": 20261213},
                     "scenario": {"type": "string", "enum": scenarios},
+                    "thermal": {"type": "boolean", "default": False},
                 },
             },
             "annotations": {"readOnlyHint": False, "destructiveHint": False,
@@ -203,7 +204,7 @@ def _boolean(args, key, default):
 def validate_replay_args(args):
     if not isinstance(args, dict):
         raise ToolError("arguments must be an object")
-    allowed = {"days", "step_s", "workers", "seed", "scenario"}
+    allowed = {"days", "step_s", "workers", "seed", "scenario", "thermal"}
     unknown = sorted(set(args) - allowed)
     if unknown:
         raise ToolError(f"unknown arguments: {', '.join(unknown)}")
@@ -214,10 +215,15 @@ def validate_replay_args(args):
     scenario = args.get("scenario")
     if scenario is not None and scenario not in list_scenarios():
         raise ToolError(f"unknown scenario: {scenario}")
+    thermal = _boolean(args, "thermal", False)
+    if thermal and workers != 1:
+        raise ToolError("thermal replay requires workers=1 because plant trajectories are path-dependent")
+    if thermal and step_s % 900 != 0:
+        raise ToolError("thermal replay requires step_s to be a multiple of 900")
     cycles = int(days * 86400 / step_s)
     if not 1 <= cycles <= 192:
         raise ToolError("days and step_s must produce between 1 and 192 cycles")
-    return days, step_s, workers, seed, scenario
+    return days, step_s, workers, seed, scenario, thermal
 
 
 def _unknown_args(args, allowed):
@@ -390,7 +396,11 @@ class ReplayRunner:
             proc.kill()
         proc.wait(timeout=10)
 
-    def replay(self, days, step_s, workers, seed, scenario):
+    def replay(self, days, step_s, workers, seed, scenario, thermal=False):
+        if thermal and workers != 1:
+            raise ToolError("thermal replay requires workers=1")
+        if thermal and step_s % 900 != 0:
+            raise ToolError("thermal replay requires step_s to be a multiple of 900")
         if not self.run_slot.acquire(blocking=False):
             raise ToolError("another offline run is already running; retry when it finishes")
         run_id = uuid.uuid4().hex[:16]
@@ -417,7 +427,7 @@ class ReplayRunner:
                 "engine_version": __version__,
                 "created_at": datetime.now(timezone.utc).isoformat(),
                 "config": {"days": days, "step_s": step_s, "seed": seed, "scenario": scenario,
-                           "outlook": False},
+                           "outlook": False, "thermal": thermal},
                 "files": files,
             }
             write_manifest(run_dir, manifest)
@@ -426,6 +436,8 @@ class ReplayRunner:
                                   "--live", str(live), "--out", str(report_path)])
             if scenario:
                 cmd += ["--scenario", scenario]
+            if thermal:
+                cmd += ["--thermal"]
             with open(log_path, "w") as log:
                 proc = subprocess.Popen(
                     cmd, cwd=run_dir, env=self._environment(), stdout=log,

@@ -101,9 +101,9 @@
   <h1>moprecont replay <span class="sub">synthetic invariant harness · HP + EV + battery · not full HA UI parity</span></h1>
   <div class="kpi"><div class="l">cycle</div><div class="v" id="k-cycle">–</div></div>
   <div class="kpi"><div class="l">sim date</div><div class="v" id="k-date" style="font-size:13px">–</div></div>
-  <div class="kpi"><div class="l">cost plan vs base</div><div class="v" id="k-cost">–</div></div>
-  <div class="kpi"><div class="l">saving</div><div class="v" id="k-save">–</div></div>
-  <div class="kpi"><div class="l">comfort K·u</div><div class="v" id="k-kh">–</div></div>
+  <div class="kpi"><div class="l" id="k-cost-label">cost plan vs base</div><div class="v" id="k-cost">–</div></div>
+  <div class="kpi"><div class="l" id="k-save-label">saving</div><div class="v" id="k-save">–</div></div>
+  <div class="kpi"><div class="l" id="k-kh-label">comfort K·u</div><div class="v" id="k-kh">–</div></div>
   <div class="kpi"><div class="l">grid / fuse</div><div class="v" id="k-grid">–</div></div>
   <div class="kpi"><div class="l">COP / RMSE</div><div class="v" id="k-cop">–</div></div>
   <div class="kpi"><div class="l">violations</div><div class="v" id="k-viol">–</div></div>
@@ -126,6 +126,8 @@
   <input id="in-workers" type="number" value="24" min="1" max="32" aria-label="Parallel workers">
   <label class="sep" for="in-outlook">outlook:</label>
   <input id="in-outlook" type="checkbox" title="Compute the 7-day outlook for slot/reserve device commands">
+  <label class="sep" for="in-thermal">thermal:</label>
+  <input id="in-thermal" type="checkbox" title="Independent base/MPC RC plants with realized electric KPIs; selects one worker and requires a 900 s multiple step">
   <button id="btn-restart">⟳ restart run</button>
   <span id="simstat">…</span>
 </div>
@@ -248,15 +250,15 @@
     <div class="legend"><span><i style="background:var(--water)"></i>T<sub>out</sub> °C</span><span><i style="background:var(--pv)"></i>solar W (3.9 kWp)</span></div></section>
   <section><h2>Price €/kWh</h2><canvas id="c-price" height="130"></canvas>
     <div class="legend"><span><i style="background:var(--price)"></i>day-ahead price</span></div></section>
-  <section><h2>Cumulative cost — plan vs baseline € (green = saving)</h2><canvas id="c-cost" height="160"></canvas>
+  <section><h2 id="cost-title">Cumulative cost — plan vs baseline € (green = saving)</h2><canvas id="c-cost" height="160"></canvas>
     <div class="legend"><span><i style="background:var(--plan)"></i>MPC plan</span><span><i style="background:var(--base)"></i>baseline</span></div></section>
-  <section><h2>Rooms — measured, setpoint & comfort band <span id="roomchips" class="chips"></span></h2>
+  <section><h2><span id="rooms-title">Rooms — measured, setpoint & comfort band</span> <span id="roomchips" class="chips"></span></h2>
     <canvas id="c-rooms" height="200"></canvas>
     <div class="legend" id="roomlegend"></div></section>
   <section class="wide"><h2>Performance — heat pump & model <span id="perfstats"></span></h2>
     <div class="grid2">
-      <div class="cell"><h3>Heat pump power — electric (plan/meas/baseline) & thermal</h3><canvas id="c-hp" height="150"></canvas>
-        <div class="legend"><span><i style="background:var(--plan)"></i>P el plan</span><span><i style="background:var(--price)"></i>P el measured</span><span><i style="background:var(--base)"></i>P el baseline (dashed)</span><span><i style="background:var(--pv)"></i>Q th (P×COP)</span></div></div>
+      <div class="cell"><h3 id="hp-title">Heat pump power — electric (plan/meas/baseline) & thermal</h3><canvas id="c-hp" height="150"></canvas>
+        <div class="legend" id="hp-legend"><span><i style="background:var(--plan)"></i>P el plan</span><span><i style="background:var(--price)"></i>P el measured</span><span><i style="background:var(--base)"></i>P el baseline (dashed)</span><span><i style="background:var(--pv)"></i>Q th (P×COP)</span></div></div>
       <div class="cell"><h3>COP & supply temperature Tw</h3><canvas id="c-cop" height="150"></canvas>
         <div class="legend"><span><i style="background:var(--plan)"></i>COP (left axis)</span><span><i style="background:var(--water)"></i>Tw °C (right axis)</span></div></div>
       <div class="cell"><h3>RMSE per zone (running, 1-stap ahead) °C</h3><canvas id="c-rmse" height="150"></canvas>
@@ -274,7 +276,7 @@
   </section>
   <section class="wide"><h2>Invariants & incidents</h2><div id="viol">waiting for data…</div></section>
 </main>
-<div class="foot">polls <code>live.jsonl</code> + <code>live.jsonl.plan</code> · control API: <code>GET /api/status · POST /api/pause /api/resume /api/restart?days=D&amp;step_s=S&amp;seed=N&amp;workers=W&amp;outlook=B /api/case</code> · BOPTEST API: <code>GET /api/boptest/options|runs|run|job · POST /api/boptest/run</code> · report: <code>replay_year.json</code> in the runtime data directory</div>
+<div class="foot">polls <code>live.jsonl</code> + <code>live.jsonl.plan</code> · control API: <code>GET /api/status · POST /api/pause /api/resume /api/restart?days=D&amp;step_s=S&amp;seed=N&amp;workers=W&amp;outlook=B&amp;thermal=B /api/case</code> · BOPTEST API: <code>GET /api/boptest/options|runs|run|job · POST /api/boptest/run</code> · report: <code>replay_year.json</code> in the runtime data directory</div>
 <script>
 "use strict";
 const _css = getComputedStyle(document.documentElement);
@@ -312,13 +314,14 @@ function syncRunControls(s) {
   $("in-seed").value = s.seed_text ?? s.seed;
   $("in-workers").value = s.workers;
   $("in-outlook").checked = !!s.outlook;
+  $("in-thermal").checked = !!s.thermal;
   runControlsDirty = false;
 }
 async function pollStatus() {
   try {
     const s = await (await fetch("/api/status?x=" + Date.now())).json();
     if (s.days != null && !runControlsDirty) syncRunControls(s);
-    $("simstat").textContent = `sim: ${s.done ? "done ✓" : s.paused ? " paused ⏸" : s.running ? "running" : "stopped"} · ${s.days ?? "–"}d / ${s.step_s ?? "–"}s · seed ${s.seed_text ?? s.seed ?? "–"} · workers ${s.workers} · outlook ${s.outlook ? "on" : "off"} · k ${s.k ?? "–"}/${s.n ?? "–"}`;
+    $("simstat").textContent = `sim: ${s.done ? "done ✓" : s.paused ? " paused ⏸" : s.running ? "running" : "stopped"} · ${s.days ?? "–"}d / ${s.step_s ?? "–"}s · seed ${s.seed_text ?? s.seed ?? "–"} · workers ${s.workers} · outlook ${s.outlook ? "on" : "off"} · thermal ${s.thermal ? "independent/realized" : "off"} · k ${s.k ?? "–"}/${s.n ?? "–"}`;
     simPaused = !!s.paused;
     $("btn-pause").textContent = simPaused ? "▶ resume sim" : "⏸ pause sim";
   } catch (e) {}
@@ -333,13 +336,17 @@ async function pollStatus() {
   setTimeout(pollStatus, 2000);
 }
 $("btn-pause").onclick = async () => { try { await fetch(simPaused ? "/api/resume" : "/api/pause", { method: "POST" }); } catch (e) {} pollStatus(); };
-["in-days", "in-step-s", "in-seed", "in-workers", "in-outlook"].forEach(id => {
+["in-days", "in-step-s", "in-seed", "in-workers", "in-outlook", "in-thermal"].forEach(id => {
   $(id).addEventListener("input", () => { runControlsDirty = true; });
+});
+$("in-thermal").addEventListener("change", () => {
+  if ($("in-thermal").checked) $("in-workers").value = 1;
 });
 $("btn-restart").onclick = async () => {
   const params = new URLSearchParams({
     days: $("in-days").value, step_s: $("in-step-s").value, seed: $("in-seed").value,
     workers: $("in-workers").value, outlook: $("in-outlook").checked ? "true" : "false",
+    thermal: $("in-thermal").checked ? "true" : "false",
   });
   $("simstat").textContent = "restarting run…";
   try {
@@ -1046,11 +1053,27 @@ function render() {
   // ---- header
   $("k-cycle").textContent = `${Math.min(last.k + 1, last.n)} / ${last.n}`;
   $("k-date").textContent = fmtDT(last.t);
+  const thermal = last.thermal_mode === "independent";
+  $("k-cost-label").textContent = thermal ? "realized grid cost vs base" : "cost plan vs base";
+  $("k-save-label").textContent = thermal ? "realized delta" : "saving";
+  $("k-kh-label").textContent = thermal ? "MPC under Kh (realized)" : "comfort K·u";
+  $("cost-title").textContent = thermal ?
+    "Cumulative realized grid cost — independent base/MPC € (green = lower MPC cost)" :
+    "Cumulative cost — plan vs baseline € (green = saving)";
+  $("rooms-title").textContent = thermal ?
+    "Rooms — independent MPC/base trajectories, setpoint & comfort band" :
+    "Rooms — measured, setpoint & comfort band";
+  $("hp-title").textContent = thermal ?
+    "Heat pump power — realized electric (MPC/base) & thermal" :
+    "Heat pump power — electric (plan/meas/baseline) & thermal";
+  $("hp-legend").innerHTML = thermal ?
+    `<span><i style="background:var(--plan)"></i>P el MPC realized</span><span><i style="background:var(--base)"></i>P el base realized (dashed)</span><span><i style="background:var(--pv)"></i>Q th realized</span>` :
+    `<span><i style="background:var(--plan)"></i>P el plan</span><span><i style="background:var(--price)"></i>P el measured</span><span><i style="background:var(--base)"></i>P el baseline (dashed)</span><span><i style="background:var(--pv)"></i>Q th (P×COP)</span>`;
   const save = (last.cost_base ?? 0) - (last.cost_plan ?? 0);
   $("k-cost").innerHTML = `${num(last.cost_plan, 0)} <small>vs ${num(last.cost_base, 0)} €</small>`;
   $("k-save").textContent = num(save, 0) + " €"; $("k-save").style.color = save >= 0 ? V("--ok") : V("--bad");
   $("k-grid").innerHTML = `${num(last.grid_w, 0)} <small>/ ${num(last.fuse_w, 0)} W</small>`;
-  $("k-kh").textContent = num(last.kpi?.under_kh_plan, 2);
+  $("k-kh").textContent = thermal ? num(last.realized?.mpc?.under_kh_cum, 2) : num(last.kpi?.under_kh_plan, 2);
   $("k-cop").innerHTML = `${num(last.cop_now, 2)} <small>RMSE ${num(last.rmse_all, 3)} °C</small>`;
   const vtot = Object.values(last.viol || {}).reduce((a, b) => a + b, 0);
   $("k-viol").textContent = vtot; $("k-viol").style.color = vtot ? V("--bad") : V("--ok");
@@ -1132,8 +1155,9 @@ function render() {
   }
   // ---- rooms
   { const [x, w, h] = canvas("c-rooms", 200);
-    const tlo = Math.min(...rows.map(r => Math.min(...Object.values(r.measured || {}).filter(v => v != null))).filter(v => v != null));
-    const thi = Math.max(...rows.map(r => Math.max(...Object.values(r.measured || {}).filter(v => v != null))).filter(v => v != null));
+    const measuredValues = rows.flatMap(r => [...Object.values(r.measured || {}), ...Object.values(r.base_measured || {})]).filter(v => v != null);
+    const tlo = Math.min(...measuredValues);
+    const thi = Math.max(...measuredValues);
     const k0 = rows[0].k, kmax = Math.max(1, rows[rows.length - 1].k - k0);
     const rs = { lo: tlo - 1, hi: thi + 1, X: k => 40 + (w - 50) * (k - k0) / kmax,
                  Y: v => 8 + (h - 26) * (1 - (v - tlo + 1) / (thi - tlo + 2)), x0: 40, x1: w - 10, y0: 8, y1: h - 18, w, h };
@@ -1143,6 +1167,9 @@ function render() {
       R.forEach(r => { const v = r.measured?.[rm]; if (v == null) return; x.lineTo(rs.X(r.k), rs.Y(v)); });
       x.stroke(); });
     const rm = rooms[roomSel], zn = zoneNames[zsel] ?? rm;
+    if (thermal && rm) { x.strokeStyle = COLORS[roomSel % COLORS.length]; x.setLineDash([7, 4]); x.lineWidth = 1.2; x.beginPath();
+      R.forEach(r => { const v = r.base_measured?.[rm]; if (v == null) return; x.lineTo(rs.X(r.k), rs.Y(v)); });
+      x.stroke(); x.setLineDash([]); }
     if (zn) { x.strokeStyle = V("--price"); x.setLineDash([4, 3]); x.lineWidth = 1.4; x.beginPath();
       R.forEach(r => { const v = r.setpoints?.[zn]; if (v == null) return; x.lineTo(rs.X(r.k), rs.Y(v)); }); x.stroke(); x.setLineDash([]);
       if (last.lower && last.upper) { const i = zsel;
@@ -1155,14 +1182,15 @@ function render() {
       b.setAttribute("aria-pressed", i === roomSel); b.style.borderColor = COLORS[i % COLORS.length];
       b.onclick = () => { roomSel = i; render(); }; ch.append(b); });
     $("roomlegend").innerHTML = rooms.map((r, i) => `<span><i style="background:${COLORS[i % COLORS.length]}"></i>${r}</span>`).join("") +
-      `<span><i style="background:var(--price)"></i>${zn} setpoint</span><span><i style="background:rgba(226,103,90,.5)"></i>comfort band</span>`;
+      `<span><i style="background:var(--price)"></i>${zn} setpoint</span><span><i style="background:rgba(226,103,90,.5)"></i>comfort band</span>` +
+      (thermal ? `<span><i style="background:${COLORS[roomSel % COLORS.length]};opacity:.55"></i>${rm} base (dashed)</span>` : "");
     drawCursor(x, rs, cursor, rows);
   }
   // ---- performance section
   { const stats = $("perfstats"); stats.innerHTML =
       `<span class="stat"><span class="l">COP now</span><b>${num(last.cop_now, 2)}</b></span>` +
       `<span class="stat"><span class="l">RMSE (all zones)</span><b>${num(last.rmse_all, 3)} °C</b></span>` +
-      `<span class="stat"><span class="l">P el plan / meas</span><b>${num(last.hp_el_w, 0)} / ${num(last.hp_meas_w, 0)} W</b></span>` +
+      `<span class="stat"><span class="l">${thermal ? "P el MPC / base realized" : "P el plan / meas"}</span><b>${num(last.hp_el_w, 0)} / ${num(thermal ? last.hp_base_w : last.hp_meas_w, 0)} W</b></span>` +
       `<span class="stat"><span class="l">Q th now</span><b>${num(last.hp_th_w, 0)} W</b></span>` +
       `<span class="stat"><span class="l">Tw supply</span><b>${num(last.tw_now, 1)} °C</b></span>` +
       `<span class="stat"><span class="l">battery SoC</span><b>${num(last.soc_pct, 0)} %</b></span>` +

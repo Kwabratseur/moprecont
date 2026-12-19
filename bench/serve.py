@@ -89,6 +89,7 @@ class Ctl:
     seed = 20261213
     scenario = None
     outlook = False
+    thermal = False
     paused = False
     lock = threading.Lock()
 
@@ -137,10 +138,15 @@ def restart_settings(query):
         "step_s": _query_number(query, "step_s", CTL.step_s),
         "seed": _query_number(query, "seed", CTL.seed, integer=True),
         "outlook": _query_boolean(query, "outlook", CTL.outlook),
+        "thermal": _query_boolean(query, "thermal", CTL.thermal),
     }
     settings["workers"] = max(1, min(settings["workers"], os.cpu_count() or 4))
     if settings["days"] <= 0 or settings["step_s"] <= 0:
         raise ValueError("days and step_s must be positive")
+    if settings["thermal"] and settings["workers"] != 1:
+        raise ValueError("thermal replay requires workers=1 because plant trajectories are path-dependent")
+    if settings["thermal"] and settings["step_s"] % 900 != 0:
+        raise ValueError("thermal replay requires step_s to be a multiple of 900")
     if not 0 <= settings["seed"] <= 2**63 - 1:
         raise ValueError("seed must be between 0 and 2^63-1")
     cycles = settings["days"] * 86400 / settings["step_s"]
@@ -170,6 +176,8 @@ def start_replay(workers):
         cmd += ["--scenario", CTL.scenario]
     if CTL.outlook:
         cmd += ["--outlook"]
+    if CTL.thermal:
+        cmd += ["--thermal"]
     env = dict(os.environ, PYTHONPATH=_pythonpath(), MOPRECONT_REPLAY_GOALS=GOALS)
     with open(LOG, "w") as log:
         CTL.proc = subprocess.Popen(
@@ -180,7 +188,8 @@ def start_replay(workers):
     CTL.workers = workers
     CTL.paused = False
     log_ctl("start", workers=workers, pid=CTL.proc.pid, days=CTL.days,
-            step_s=CTL.step_s, seed=CTL.seed, scenario=CTL.scenario, outlook=CTL.outlook)
+            step_s=CTL.step_s, seed=CTL.seed, scenario=CTL.scenario, outlook=CTL.outlook,
+            thermal=CTL.thermal)
     print(f"[serve] replay started: workers={workers} pid={CTL.proc.pid}", flush=True)
 
 
@@ -237,7 +246,7 @@ def status():
     return {"running": CTL.proc is not None and CTL.proc.poll() is None,
             "paused": CTL.paused, "workers": CTL.workers, "days": CTL.days,
             "step_s": CTL.step_s, "seed": CTL.seed, "seed_text": str(CTL.seed), "outlook": CTL.outlook,
-            "k": k, "n": n, "done": done, "report": report}
+            "thermal": CTL.thermal, "k": k, "n": n, "done": done, "report": report}
 
 
 class H(BaseHTTPRequestHandler):
@@ -405,6 +414,7 @@ class H(BaseHTTPRequestHandler):
                 CTL.step_s = settings["step_s"]
                 CTL.seed = settings["seed"]
                 CTL.outlook = settings["outlook"]
+                CTL.thermal = settings["thermal"]
                 start_replay(settings["workers"])
             return self._json({"ok": True, **settings, "seed_text": str(settings["seed"])})
         if path == "/api/stop":
@@ -443,6 +453,7 @@ def main(argv=None):
     parser.add_argument("--seed", type=int, default=20261213)
     parser.add_argument("--scenario", default=None)
     parser.add_argument("--outlook", action="store_true", help="compute the 7-day outlook for slot/reserve device commands")
+    parser.add_argument("--thermal", action="store_true", help="independent base/MPC thermal trajectories; requires one worker")
     parser.add_argument("--data", default=DEFAULT_DATA, help="writable runtime directory")
     parser.add_argument("--mcp-url", default=os.environ.get(
         "MOPRECONT_MCP_URL", "http://127.0.0.1:8766/mcp"), help="loopback MCP endpoint for the BOPTEST UI")
@@ -454,6 +465,10 @@ def main(argv=None):
         parser.error("--days and --step-s must be finite and positive; --workers must be positive")
     if not 0 <= args.seed <= 2**63 - 1:
         parser.error("--seed must be between 0 and 2^63-1")
+    if args.thermal and args.workers != 1:
+        parser.error("--thermal requires --workers 1")
+    if args.thermal and args.step_s % 900 != 0:
+        parser.error("--thermal requires --step-s to be a multiple of 900")
     try:
         BOPTEST = BoptestJobs(args.mcp_url, args.mcp_data)
     except BoptestUIError as exc:
@@ -465,6 +480,7 @@ def main(argv=None):
     CTL.seed = args.seed
     CTL.scenario = args.scenario
     CTL.outlook = args.outlook
+    CTL.thermal = args.thermal
     server = ThreadingHTTPServer((args.bind, args.port), H)
 
     def interrupt(signum, frame):

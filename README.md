@@ -85,10 +85,11 @@ moprecont-replay --days 7 --step-s 3600 --workers 2 --data ./replay-runtime
 
 Open the loopback URL printed by the command. The server only binds to `127.0.0.1`/`localhost`,
 serves an allowlist of UI/API routes and requires same-origin POST requests for control actions.
-The restart controls set simulated days, step seconds, random seed, workers and the 7-day outlook;
-`GET /api/status` reports the active values (`seed_text` preserves the full integer range in
-browsers). Restart parameters are validated before the current run is stopped, and omitted parameters
-retain their current values.
+The restart controls set simulated days, step seconds, random seed, workers, the 7-day outlook and
+opt-in independent thermal trajectories; `GET /api/status` reports the active values (`seed_text`
+preserves the full integer range in browsers). Restart parameters are validated before the current
+run is stopped, and omitted parameters retain their current values. Thermal mode requires one worker
+and a step size that is a multiple of 900 seconds because both plant trajectories are path-dependent.
 The timeline selects the historical chart/KPI window: drag empty space to select, drag the selection
 to pan, drag either edge to resize, or use the keyboard/reset control. Historical charts/KPIs follow
 the window; live status/progress and the plan horizon stay live. Separate playback controls provide
@@ -105,7 +106,19 @@ The existing module entry points remain available:
 ```bash
 python -m bench.replay --days 1 --step-s 3600 --out replay_report.json
 python -m bench.replay_to_contract replay-runtime/live.jsonl replay-runtime/replay.jsonl
+
+# opt-in counterfactual thermal replay: realized electric cost/comfort, one worker
+python -m bench.replay --days 3 --step-s 3600 --workers 1 --thermal \
+    --live replay-runtime/live.jsonl --out replay-runtime/report.json
+python -m bench.replay_to_contract replay-runtime/live.jsonl replay-runtime/thermal.jsonl
 ```
+
+Default replay keeps fixed temperature readings and plan-horizon KPIs. `--thermal` instead applies the
+first MPC decisions to an emitter-limited synthetic RC plant and advances a separate baseline plant
+from the same initial state. Its live records are end-of-step samples with interval-mean power and
+cumulative realized grid cost/energy and comfort degree-hours. The true-plant mismatch factors are
+reported in `report.thermal`; base load, EV, solar and battery remain shared exogenous series. This is
+a synthetic counterfactual harness, not a calibrated digital twin or a guarantee that MPC saves money.
 
 ### Versioned simulation case
 
@@ -122,8 +135,8 @@ when converting them to stored-energy steps. Each live record contains `case` me
 `battery_telemetry`: actual engine read-back beside the simulated
 device command. The command is not presented as measured inverter follow-up. Slot/reserve commands
 require the compute-intensive 7-day outlook; start with `moprecont-replay --outlook` or the feed shows
-`no_schedule` instead of inventing a command. Full device entity mapping and independent plant
-feedback remain roadmap work.
+`no_schedule` instead of inventing a command. Full device entity mapping and independent battery/EV
+dispatch feedback remain roadmap work; opt-in `--thermal` adds independent thermal plant feedback.
 
 ### BOPTEST panel over authenticated MCP
 
@@ -147,15 +160,16 @@ default (`tail=1..500`) and identify truncation explicitly. A missing MCP connec
 503 without disabling the standalone replay controls.
 
 The JSONL exchange format is **contract v1.1** (`bench/contract.md`). Its metadata distinguishes
-realized BOPTEST electricity cost from replay plan-horizon KPIs, and independent BOPTEST thermal
-trajectories from the replay's shared fixed temperature readings. Aggregators must preserve these
-distinctions instead of presenting the two backends as directly comparable savings or comfort runs.
+realized electricity cost from plan-horizon KPIs and independent thermal trajectories from shared
+fixed readings. BOPTEST and opt-in thermal replay use the former semantics; default replay keeps the
+latter. Aggregators must preserve these distinctions instead of presenting different backends or
+semantics as directly comparable savings or comfort runs.
 
 **Current scope:** replay is a synthetic invariant/robustness harness and the BOPTEST panel is an
 MVP, not a full Home Assistant UI emulator. Replay exposes room setpoints, presence/preheat/precool,
 EV targets, battery mode, safety/reserves/backup/grid/power limits, generic battery driver profiles
 and a Deye slot-command preview, heat-pump supply, price-scenario selection and run controls (days,
-step, seed, workers and outlook). BOPTEST exposes case/scenario/windows/step/fit/gate controls,
+step, seed, workers, outlook and independent thermal mode). BOPTEST exposes case/scenario/windows/step/fit/gate controls,
 recent runs, KPIs and log tails. A changed replay scenario is applied on the next restart; goal
 changes still apply on the next cycle. Full HA control parity—including cooling, ventilation, blinds,
 DHW, learning/fit controls and device entity mapping—plus broader case management and multi-case
@@ -496,9 +510,12 @@ PYTHONPATH=src python -m bench.replay --days 365 --step-s 3600 --workers 24 \
 Options: `--days`, `--step-s`, `--out` (summed report: per-cycle invariants + window KPIs — cost plan
 vs baseline, comfort Kh, fuse headroom, backup incidents), `--workers N`, `--live FILE.jsonl`
 (per-cycle fragments for the dashboard), `--outlook` (also run the hourly 7-day outlook), `--seed`,
-`--scenario` (named price profile from `bench/data/days.json`). Without that flag, the canonical case's
-`scenario` is used; an explicit flag takes precedence. Room temperatures are fed back as fixed readings
-(no thermal simulation).
+`--scenario` (named price profile from `bench/data/days.json`) and `--thermal` (independent RC plant
+trajectories with realized electric KPIs). Without the scenario flag, the canonical case's `scenario`
+is used; an explicit flag takes precedence. Default room temperatures are fixed readings. Thermal mode
+requires `--workers 1`, no `--slice`, and a positive 900-second multiple for `--step-s`; its report
+contains `baseline`/`mpc` realized KPIs and keeps optimizer-horizon KPIs separately under
+`plan_horizon_kpi`.
 
 ### Live replay dashboard
 
@@ -511,7 +528,7 @@ moprecont-replay --days 365 --step-s 3600 --seed 20261213 --workers 24 --data ./
 The server exposes the UI, the replay feed/report and a small control API:
 `GET /api/status` (running/paused, active run settings, k of n cycles, report), `POST /api/pause` +
 `/api/resume` (SIGSTOP/SIGCONT the replay — the simulated clock freezes), and
-`POST /api/restart?days=D&step_s=S&seed=N&workers=W&outlook=B` (all parameters optional).
+`POST /api/restart?days=D&step_s=S&seed=N&workers=W&outlook=B&thermal=B` (all parameters optional).
 It also exposes `POST /api/stop` and `GET`/`POST /api/goals` (read/write the runtime `goals.json`,
 picked up next cycle). Control actions require same-origin POST requests. Process-control events are appended to
 `control.log` in the runtime directory; the server does not expose the source tree or package files.

@@ -6,8 +6,9 @@ bestand, zodat producers en consumers synchroon blijven.
 
 v1.1 voegt verplichte meta-velden toe voor `cost_basis` en `thermal_trajectories`. Die maken
 expliciet dat BOPTEST gerealiseerde elektrische energie en onafhankelijke thermische trajecten
-levert, terwijl de huidige synthetische replay plan-horizon-KPI's en één gedeelde gemeten
-temperatuurwerkelijkheid levert. De adapters zijn `bench/boptest_to_contract.py` en
+levert. De default synthetische replay levert plan-horizon-KPI's en één gedeelde gemeten
+temperatuurwerkelijkheid; de opt-in `--thermal`-replay levert net als BOPTEST realized elektrische
+kosten en onafhankelijke thermische trajecten. De adapters zijn `bench/boptest_to_contract.py` en
 `bench/replay_to_contract.py`; de optionele series-velden uit v1 blijven toegestaan.
 
 ## Formaat
@@ -54,20 +55,21 @@ JSONL (UTF-8, één JSON-object per regel):
    kernvelden blijven verplicht zoals boven beschreven (weglaten mag nog steeds volgens regel 2).
 7. **Versie en semantiek zijn verplicht.** `contract_version` is `1.1`; een consumer moet een
    onbekende of ontbrekende versie weigeren in plaats van stilletjes v1-aannames toe te passen.
-8. **`cost_basis` definieert `cost_cum`.** `realized_electric` (BOPTEST) is de cumulatieve
-   elektrische energiekost uit de gelogde `P`, `price` en stapduur. `plan_horizon_kpi` (replay) is
-   de door de replay geaccumuleerde optimizer-horizon-KPI, **geen gerealiseerde energierekening
-   en geen besparing**. Deze twee bases mogen nooit worden afgetrokken, gemengd of zonder expliciet
-   label geaggregeerd.
-9. **`thermal_trajectories` definieert de vergelijkbaarheid van `T`.** `independent` (BOPTEST)
-   betekent dat base en MPC eigen thermische trajecten hebben. `shared_measured` (replay) betekent
-   dat beide series dezelfde fixed readings delen; comfort- of temperatuurverschillen tussen base
-   en MPC zijn dan geen tegenfactual-effect en mogen niet als zodanig worden geaggregeerd.
+8. **`cost_basis` definieert `cost_cum`.** `realized_electric` (BOPTEST en `--thermal`-replay) is de
+   cumulatieve elektrische energiekost uit de gelogde `P`, `price` en stapduur. `plan_horizon_kpi`
+   (default replay) is de door de replay geaccumuleerde optimizer-horizon-KPI, **geen gerealiseerde
+   energierekening en geen besparing**. Deze twee bases mogen nooit worden afgetrokken, gemengd of
+   zonder expliciet label geaggregeerd.
+9. **`thermal_trajectories` definieert de vergelijkbaarheid van `T`.** `independent` (BOPTEST en
+   `--thermal`-replay) betekent dat base en MPC eigen thermische trajecten hebben. `shared_measured`
+   (default replay) betekent dat beide series dezelfde fixed readings delen; comfort- of
+   temperatuurverschillen tussen base en MPC zijn dan geen tegenfactual-effect en mogen niet als
+   zodanig worden geaggregeerd.
 10. **Aggregatie behoudt semantiek.** Aggregeer alleen runs met dezelfde source, case-definitie,
     stapgrootte, `cost_basis` en `thermal_trajectories`. `cost_cum` is al cumulatief: gebruik per
     run de eindstand of de incrementen, niet de som van alle cumulatieve samples. Cross-backend
-    kost- en comfortaggregatie is niet toegestaan zolang de replay geen eigen onafhankelijke
-    thermische trajecten heeft.
+    kost- en comfortaggregatie blijft verboten; onafhankelijke replay-trajecten maken alleen
+    comfortvergelijking binnen dezelfde thermische replay-case mogelijk.
 
 ## Runregistry en aggregatie
 
@@ -87,11 +89,11 @@ varianten sequentieel onder één gedeelde run-slot en een totaaldeadline van 12
 de geordende `run_ids` met dezelfde registry-vergelijking terug.
 
 De kostenvergelijking gebruikt de laatste `cost_cum` per series alleen als base en MPC die op
-hetzelfde tijdstip hebben; ontbrekende of verschoven eindpunten worden geweigerd. Bij replay blijft
-het delta expliciet een `plan_horizon_kpi` en geen gerealiseerde besparing. Comfort wordt alleen
-vergeleken bij `thermal_trajectories: "independent"` én aanwezigheid van de BOPTEST baseline/MPC
-comfort-KPI's in het rapport; uit gedeelde temperatuurreeksen wordt geen tegenfactueel comfort
-afgeleid.
+hetzelfde tijdstip hebben; ontbrekende of verschoven eindpunten worden geweigerd. Bij default replay
+blijft het delta expliciet een `plan_horizon_kpi` en geen gerealiseerde besparing; bij `--thermal` is
+het een realized elektrische kost uit het rapport en contract. Comfort wordt alleen vergeleken bij
+`thermal_trajectories: "independent"` én aanwezigheid van baseline/MPC comfort-KPI's in het rapport;
+uit gedeelde temperatuurreeksen wordt geen tegenfactueel comfort afgeleid.
 
 ## Optionele velden (v1-uitbreiding, increment 2a)
 
@@ -104,18 +106,22 @@ onbekende velden. Vastgelegd voor de replay-bron (`source: "replay"`, adapter
 | `t_out` | base + mpc | °C | buitentemperatuur (`rec.t_out`) |
 | `solar_w` | base + mpc | W | PV-vermogen (`rec.solar`) |
 | `ev_w` | base + mpc | W | EV-laadvermogen (`rec.ev_w`) |
-| `hp_el_w` | base + mpc | W | elektrisch warmtepompvermogen: mpc ← `rec.hp_el_w` (plan), base ← `rec.hp_base_w` (baseline-plan) |
+| `hp_el_w` | base + mpc | W | elektrisch warmtepompvermogen: default mpc ← `rec.hp_el_w` (plan), base ← `rec.hp_base_w`; thermisch ← interval-gemiddelde uit `rec.realized.<base|mpc>.hp_el_w` |
 | `hp_meas_w` | mpc | W | gemeten HP-vermogen van de synthetische plant (`rec.hp_meas_w`) |
 | `cop` | mpc | – | COP van de warmtepomp nu (`rec.cop_now`) |
 | `soc_pct` | mpc | % | batterij-SoC (`rec.soc_pct`) |
 | `bat_w` | mpc | W | batterijvermogen (`rec.bat_p`, fallback `rec.battery_w`); **positief = laden**, negatief = ontladen |
 | `sp_plan` | mpc | {zone: °C} | door de MPC geplande setpoint nu (`rec.sp_plan`, positionele lijst → dict) |
 | `goals` | mpc | dict | de actieve house-goals van die cyclus (zie "Live goals" hieronder) |
+| `energy_kwh_cum` | base + mpc, alleen `--thermal` | kWh | cumulatieve realized netto net-import energie |
+| `hp_kwh_cum` | base + mpc, alleen `--thermal` | kWh | cumulatieve realized elektrische warmtepompenergie |
+| `under_kh_cum` / `over_kh_cum` | base + mpc, alleen `--thermal` | Kh | cumulatieve comfort-graaduren tegen de preferência setpoints |
 
-Deze velden beschrijven de MPC-gestuurde run en de gedeelde synthetische wereld; ze staan
-bewust niet in `base` (behalve de gedeelde context `t_out`/`solar_w`/`ev_w` en de
-baseline-HP `hp_el_w`), omdat de baseline-tegenfactual geen eigen batterij- of EV-dispatch
-heeft. Adapters mogen verder eigen extra velden toevoegen; documenteer ze hier.
+De oorspronkelijke velden beschrijven de MPC-gestuurde run en de gedeelde synthetische wereld; ze
+staan bewust niet in `base` (behalve de gedeelde context `t_out`/`solar_w`/`ev_w` en de baseline-HP
+`hp_el_w`), omdat de default baseline-tegenfactual geen eigen batterij- of EV-dispatch heeft. De
+realized-cumulatieven staan bij `--thermal` juist in beide series. Adapters mogen verder
+eigen extra velden toevoegen; documenteer ze hier.
 
 ## Waarom dit formaat (rationale)
 
@@ -158,7 +164,8 @@ python3 -m bench.replay_to_contract /tmp/live.jsonl bench/out/replay_week.jsonl 
 ```
 
 Error-regels (`{"error": ...}`) en de afsluitende `{"done": true, "report": ...}`-regel worden
-overgeslagen. Veld-mapping (geverifieerd tegen de echte rec-velden):
+overgeslagen. Onderstaande veld-mapping geldt voor **default replay**; de afwijkingen voor
+`--thermal` staan in de volgende subsectie.
 
 | contract | base | mpc |
 |---|---|---|
@@ -180,8 +187,8 @@ mapping-voorstel:
    en worden uit `T` gefilterd. `sp_plan` is een positionele lijst in dezelfde zone-volgorde
    en wordt in de mpc-series als dict `sp_plan` meegeleverd. Afwijking t.o.v. het voorstel:
    "zones = measured-sleutels" klopte niet — measured heeft een extra sleutel.
-2. **Eén gemeten werkelijkheid**: de replay voert vaste metingen terug (fixed readings, geen
-   thermische simulatie), dus `base` en `mpc` delen `T` en `sp`; het base-vs-mpc-verschil zit
+2. **Eén gemeten werkelijkheid in default replay**: de replay voert vaste metingen terug (fixed
+   readings, geen thermische simulatie), dus `base` en `mpc` delen `T` en `sp`; het base-vs-mpc-verschil zit
    in `P`, `q`, `sup`, `cost_cum` en de device-velden. `setpoints` is wat de engine
    daadwerkelijk toepast (na presence/offsets) en wijkt dus af van `goals.setpoints`.
 3. **P/q-rolverdeling**: `mpc.P` = `grid_w` (netto net-import van de synthetische plant,
@@ -203,9 +210,9 @@ mapping-voorstel:
    afgeleid.
 6. **t-normalisatie**: `t = rec.t − t0`; standaard `t0` = t van de eerste data-regel (bij een
    volledige replay START = 2026-01-01T00:00:00Z, dus t = 0, 3600, ...; `--t0` oversschrijft).
-   De rec beschrijft het tijdstip waarop de cyclus start, dus de eerste stap staat op t=0 —
-   anders dan bij BOPTEST (daar staat de eerste sample op t=step_s, omdat die ná de stap
-   gelogd wordt).
+   De default rec beschrijft het tijdstip waarop de cyclus start, dus de eerste stap staat op t=0 —
+   anders dan bij BOPTEST en `--thermal` (daar staat de eerste sample op t=step_s, omdat die ná de
+   stap gelogd wordt).
 7. **°C**: alle temperaturen in de feed zijn al °C; geen Kelvin-detectie nodig.
 8. **bat_w**: bron is `rec.bat_p` (de synthetische plant-batterij; fallback `rec.battery_w`,
    de controller-waarde, als `bat_p` ontbreekt). Beide hanteren dezelfde tekenconventie:
@@ -213,6 +220,44 @@ mapping-voorstel:
 9. **afronding** bij het schrijven: zoals de BOPTEST-adapter voor de kernvelden (`t` 3, `T`/
    `sp`/`sup` 3, `P`/`q` 3, `price` 6, `cost_cum` 6); optionele velden: `t_out` 2, `solar_w`/
    `ev_w`/`hp_el_w`/`hp_meas_w`/`bat_w` 1, `cop` 3, `soc_pct` 2, `sp_plan` 3.
+
+#### Opt-in onafhankelijke thermische replay
+
+`python3 -m bench.replay --days N --step-s S --workers 1 --thermal --live <feed> --out <report>`
+gebruikt dezelfde contractversie en meta-sleutels, maar zet `cost_basis: "realized_electric"` en
+`thermal_trajectories: "independent"`. Gemengde of onbekende `thermal_mode`-waarden en ontbrekende
+`realized.base`/`realized.mpc`-velden weigert de adapter. Deze modus is alleen serieel toegestaan en
+vereist een stapgrootte die een positief veelvoud van 900 seconden is; slices zijn niet toegestaan
+omdat de planttoestand pad-afhankelijk is.
+
+De synthetische true plant start voor base en MPC vanuit dezelfde gemeten begintoestand, maar heeft
+vastgelegde mismatchfactoren voor thermische massa, verlies, emittercapaciteit en COP. Die factoren
+staan in `report.thermal.true_plant_factors`. De emitter-beperking is essentieel: anders zou de ideale
+controller-thermostaat verschillende aanvoertemperaturen uitsluitend als COP-verschil en niet als
+temperatuurtraject laten zien. Basislast, EV, PV en batterij blijven gedeelde exogene reeksen; alleen
+de thermische plant en warmtepompdispatch zijn onafhankelijk. Dit is geen gekalibreerde digital twin.
+Netexport wordt tegen dezelfde synthetische inkoopprijs gewaardeerd; er is geen apart feed-in-tarief.
+
+De thermische live-regel is een **eind-van-stap-sample**. `T` is de eindtoestand; `P`, `q`, `sp`,
+`sup` en `hp_el_w` zijn interval-gemiddelden. `cost_cum`, `energy_kwh_cum`, `hp_kwh_cum`,
+`under_kh_cum` en `over_kh_cum` lopen tot en met dat interval. Zonder expliciete `--t0` normaliseert
+de adapter de eerste thermische sample daarom naar `t = step_s`, net als BOPTEST. Default replay
+behoudt zijn start-van-cyclus-tijdstempels en eerste sample op `t = 0`.
+
+| contract | base | mpc |
+|---|---|---|
+| `T` | `realized.base.T` | `realized.mpc.T` |
+| `P` | `realized.base.P` (netto net-import) | `realized.mpc.P` (netto net-import) |
+| `q` | `realized.base.q` | `realized.mpc.q` |
+| `sp` | `realized.base.sp` | `realized.mpc.sp` |
+| `sup` | `realized.base.sup` | `realized.mpc.sup` |
+| `cost_cum` | `realized.base.cost_cum` | `realized.mpc.cost_cum` |
+
+Comfort-graaduren gebruiken voor beide trajecten dezelfde préfère setpoints, niet het door de MPC
+gekozen setpoint als comfortreferentie. Ondercomfort gebruikt de thermostaat-offset plus 0,2 K
+tolerantie; overcomfort gebruikt 0,2 K boven de préfère setpoint. Het rapport zet realized totalen in
+`baseline`/`mpc`; de oude optimizer-KPI's staan afzonderlijk in `plan_horizon_kpi` en worden niet als
+besparing of realized comfort gepresenteerd.
 
 #### Live case en goals
 

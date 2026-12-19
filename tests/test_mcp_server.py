@@ -193,7 +193,7 @@ def test_initialize_notification_list_and_ping(mcp):
     by_name = {tool["name"]: tool for tool in tools}
     assert by_name["replay_run"]["inputSchema"]["additionalProperties"] is False
     assert set(by_name["replay_run"]["inputSchema"]["properties"]) == {
-        "days", "step_s", "workers", "seed", "scenario",
+        "days", "step_s", "workers", "seed", "scenario", "thermal",
     }
     assert set(by_name["run_get"]["inputSchema"]["properties"]) == {
         "run_id", "include_report", "series_offset", "series_limit",
@@ -284,6 +284,7 @@ def test_real_replay_returns_contract_and_leaks_no_token(mcp):
     assert manifest["status"] == "complete" and manifest["case_key"] == content["case_key"]
     assert manifest["case_sha256"] == content["case_sha256"]
     assert manifest["config"]["outlook"] is False
+    assert manifest["config"]["thermal"] is False
     assert mcp.token not in body
 
     _, _, listed_body = request(mcp, tool_call("runs_list"))
@@ -318,6 +319,20 @@ def test_identical_real_replays_share_case_key_and_aggregate(mcp):
     assert compared["aggregate"]["contract_cost"]["base"] == pytest.approx(
         2 * compared["runs"][0]["contract_cost"]["base"]
     )
+
+
+def test_thermal_replay_mcp_marks_realized_independent_semantics(mcp):
+    result = mcp.runner.replay(0.0416666666667, 3600, 1, 7, None, thermal=True)
+    assert result["contract_meta"]["cost_basis"] == "realized_electric"
+    assert result["contract_meta"]["thermal_trajectories"] == "independent"
+    assert result["report"]["thermal"]["mode"] == "independent"
+    manifest = json.loads((mcp.data / "runs" / result["run_id"] / "run.json").read_text())
+    assert manifest["config"]["thermal"] is True
+    compared = mcp.runner.registry.compare([result["run_id"]])["runs"][0]
+    assert compared["report_cost"]["basis"] == "realized_electric"
+    assert compared["comfort"]["comparable"] is True
+    with pytest.raises(ToolError, match="workers=1"):
+        mcp.runner.replay(0.0416666666667, 3600, 2, 7, None, thermal=True)
 
 
 def test_replay_case_scenario_is_recorded_in_mcp_manifest(mcp):
