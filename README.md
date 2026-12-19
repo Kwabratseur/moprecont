@@ -128,15 +128,16 @@ emulator. It currently exposes room setpoints, presence/preheat/precool, EV targ
 safety/reserves/backup/grid/power limits, generic battery driver profiles and a Deye slot-command
 preview, heat-pump supply, and replay worker controls. Full HA control parity—including cooling,
 ventilation, blinds, DHW, learning/fit controls and device entity mapping—plus broader case
-management, result aggregation and native executables remain roadmap items
+management, multi-case result views/card export and native executables remain roadmap items
 in [issue #97](https://github.com/Kwabratseur/moprecont/issues/97). BOPTEST/FMU dependencies are
 separate: install `moprecont[bench]` for those benchmarks.
 
 ### Local MCP replay server
 
 The replay extra also installs an authenticated MCP 2025-11-25 Streamable HTTP server. It exposes
-`scenarios_list` and `replay_run`, reuses the same synthetic replay engine, and returns contract-v1.1
-artifacts. It does not connect to Home Assistant or expose live household data.
+`scenarios_list`, `replay_run`, `runs_list`, `run_get` and `runs_compare`, reuses the same synthetic
+replay engine, and returns contract-v1.1 artifacts. It does not connect to Home Assistant or expose
+live household data.
 
 ```bash
 moprecont-mcp --data ./mcp-runtime
@@ -144,7 +145,22 @@ moprecont-mcp-client --data ./mcp-runtime initialize --initialized
 moprecont-mcp-client --data ./mcp-runtime tools/list
 moprecont-mcp-client --data ./mcp-runtime tools/call \
   '{"name":"replay_run","arguments":{"days":0.25,"workers":2}}'
+moprecont-mcp-client --data ./mcp-runtime tools/call '{"name":"runs_list","arguments":{}}'
+moprecont-mcp-client --data ./mcp-runtime tools/call \
+  '{"name":"run_get","arguments":{"run_id":"0123456789abcdef","series_limit":100}}'
+moprecont-mcp-client --data ./mcp-runtime tools/call \
+  '{"name":"runs_compare","arguments":{"run_ids":["0123456789abcdef"]}}'
 ```
+
+Each completed run has a `run.json` manifest and a reproducible `case_key` covering the engine
+version, scenario/configuration, schema-v1 case metadata and the per-step goals. `run_get` bounds
+series pages to 500 steps.
+`runs_compare` compares baseline vs MPC within a run; multiple runs are summed only when their
+`case_key` and contract semantics match. Cost aggregation uses each run's final cumulative value,
+never the sum of cumulative samples. Replay deltas remain explicitly labelled as plan-horizon KPIs,
+not realized savings, and shared-temperature replay runs never produce a counterfactual comfort
+delta. Legacy runs without a manifest can be inspected and compared individually, but are not
+aggregated because their exact case definition cannot be established.
 
 The server binds only to `127.0.0.1`/`localhost` (default port 8766), validates Origin/Host and
 requires a bearer token. The token is generated in `<data>/mcp_token` with owner-only permissions;

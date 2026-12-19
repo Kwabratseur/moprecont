@@ -19,6 +19,9 @@ from urllib.parse import urlparse
 from moprecont import __version__
 from bench.mcp_common import DEFAULT_DATA, PROTOCOL_VERSION, ensure_token, token_file
 from bench.replay_to_contract import convert as convert_contract
+from bench.run_registry import (
+    RUN_ID_RE, RegistryError, RunRegistry, hash_live_case_sequence, inspect_contract, make_case_key,
+)
 from bench.scenarios import list_scenarios, load_scenarios
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -58,6 +61,57 @@ def tool_definitions():
             },
             "annotations": {"readOnlyHint": False, "destructiveHint": False,
                             "idempotentHint": False, "openWorldHint": False},
+        },
+        {
+            "name": "runs_list",
+            "title": "List offline runs",
+            "description": "List bounded run metadata and artifact references, newest first. No file contents or live data.",
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "offset": {"type": "integer", "minimum": 0, "default": 0},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 20},
+                },
+            },
+            "annotations": {"readOnlyHint": True, "destructiveHint": False,
+                            "idempotentHint": True, "openWorldHint": False},
+        },
+        {
+            "name": "run_get",
+            "title": "Get an offline run",
+            "description": "Get run metadata, its synthetic report and an optional bounded page of contract-v1.1 steps.",
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["run_id"],
+                "properties": {
+                    "run_id": {"type": "string", "pattern": "^[0-9a-f]{16}$"},
+                    "include_report": {"type": "boolean", "default": True},
+                    "series_offset": {"type": "integer", "minimum": 0, "default": 0},
+                    "series_limit": {"type": "integer", "minimum": 0, "maximum": 500, "default": 0},
+                },
+            },
+            "annotations": {"readOnlyHint": True, "destructiveHint": False,
+                            "idempotentHint": True, "openWorldHint": False},
+        },
+        {
+            "name": "runs_compare",
+            "title": "Compare offline A/B runs",
+            "description": "Compare base vs MPC within runs. Multiple runs are aggregated only with the same reproducible case_key and contract semantics; replay plan KPIs are never realized savings.",
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["run_ids"],
+                "properties": {
+                    "run_ids": {
+                        "type": "array", "minItems": 1, "maxItems": 50, "uniqueItems": True,
+                        "items": {"type": "string", "pattern": "^[0-9a-f]{16}$"},
+                    },
+                },
+            },
+            "annotations": {"readOnlyHint": True, "destructiveHint": False,
+                            "idempotentHint": True, "openWorldHint": False},
         },
     ]
 
@@ -101,11 +155,55 @@ def validate_replay_args(args):
     return days, step_s, workers, seed, scenario
 
 
+def _unknown_args(args, allowed):
+    if not isinstance(args, dict):
+        raise ToolError("arguments must be an object")
+    unknown = sorted(set(args) - allowed)
+    if unknown:
+        raise ToolError(f"unknown arguments: {', '.join(unknown)}")
+
+
+def validate_runs_list_args(args):
+    _unknown_args(args, {"offset", "limit"})
+    return (_integer(args, "offset", 0, 0, 1_000_000),
+            _integer(args, "limit", 20, 1, 100))
+
+
+def validate_run_get_args(args):
+    _unknown_args(args, {"run_id", "include_report", "series_offset", "series_limit"})
+    run_id = args.get("run_id")
+    if not isinstance(run_id, str) or not RUN_ID_RE.fullmatch(run_id):
+        raise ToolError("run_id must be exactly 16 lowercase hexadecimal characters")
+    include_report = args.get("include_report", True)
+    if not isinstance(include_report, bool):
+        raise ToolError("include_report must be a boolean")
+    return (run_id, include_report,
+            _integer(args, "series_offset", 0, 0, 1_000_000),
+            _integer(args, "series_limit", 0, 0, 500))
+
+
+def validate_runs_compare_args(args):
+    _unknown_args(args, {"run_ids"})
+    run_ids = args.get("run_ids")
+    if (not isinstance(run_ids, list) or not 1 <= len(run_ids) <= 50
+            or any(not isinstance(r, str) or not RUN_ID_RE.fullmatch(r) for r in run_ids)
+            or len(set(run_ids)) != len(run_ids)):
+        raise ToolError("run_ids must contain 1..50 unique valid run IDs")
+    return run_ids
+
+
+def write_manifest(run_dir, manifest):
+    temporary = run_dir / ".run.json.tmp"
+    with open(temporary, "w", encoding="utf-8") as f:
+        f.write(json.dumps(manifest, allow_nan=False, indent=1) + "\n")
+    os.replace(temporary, run_dir / "run.json")
+
+
 class ReplayRunner:
     def __init__(self, data_dir):
-        self.data = Path(data_dir).expanduser().resolve()
-        self.runs = self.data / "runs"
-        self.runs.mkdir(parents=True, exist_ok=True)
+        self.registry = RunRegistry(data_dir)
+        self.data = self.registry.data
+        self.runs = self.registry.runs
         self.audit_path = self.data / "mcp_audit.jsonl"
         self.run_slot = threading.BoundedSemaphore(1)
         self.rate_lock = threading.Lock()
@@ -130,13 +228,23 @@ class ReplayRunner:
 
     def call(self, name, args):
         self.check_rate()
-        if name == "scenarios_list":
-            if args:
-                raise ToolError("scenarios_list takes no arguments")
-            return {"scenarios": load_scenarios()}
-        if name == "replay_run":
-            return self.replay(*validate_replay_args(args))
-        raise ToolError(f"unknown tool: {name}")
+        try:
+            if name == "scenarios_list":
+                if args:
+                    raise ToolError("scenarios_list takes no arguments")
+                return {"scenarios": load_scenarios()}
+            if name == "replay_run":
+                return self.replay(*validate_replay_args(args))
+            if name == "runs_list":
+                return self.registry.list(*validate_runs_list_args(args))
+            if name == "run_get":
+                run_id, include_report, offset, limit = validate_run_get_args(args)
+                return self.registry.get(run_id, include_report=include_report, offset=offset, limit=limit)
+            if name == "runs_compare":
+                return self.registry.compare(validate_runs_compare_args(args))
+            raise ToolError(f"unknown tool: {name}")
+        except RegistryError as exc:
+            raise ToolError(str(exc)) from exc
 
     def _environment(self):
         env = dict(os.environ)
@@ -163,13 +271,33 @@ class ReplayRunner:
         if not self.run_slot.acquire(blocking=False):
             raise ToolError("another replay is already running; retry when it finishes")
         run_id = uuid.uuid4().hex[:16]
+        run_dir = self.runs / run_id
+        manifest = None
         try:
-            run_dir = self.runs / run_id
             run_dir.mkdir()
             live = run_dir / "live.jsonl"
             report_path = run_dir / "report.json"
             contract = run_dir / "contract.jsonl"
             log_path = run_dir / "replay.log"
+            case_name = scenario or "synthetic_year"
+            artifacts = {
+                "manifest": run_dir / "run.json", "live": live, "report": report_path,
+                "contract": contract, "log": log_path,
+            }
+            files = {key: path.relative_to(self.data).as_posix() for key, path in artifacts.items()}
+            manifest = {
+                "manifest_version": 1,
+                "run_id": run_id,
+                "kind": "replay",
+                "status": "running",
+                "case_name": case_name,
+                "engine_version": __version__,
+                "created_at": datetime.now(timezone.utc).isoformat(),
+                "config": {"days": days, "step_s": step_s, "seed": seed, "scenario": scenario,
+                           "outlook": False},
+                "files": files,
+            }
+            write_manifest(run_dir, manifest)
             cmd = [sys.executable, "-m", "bench.replay", "--days", str(days),
                    "--step-s", str(step_s), "--workers", str(workers), "--seed", str(seed),
                    "--live", str(live), "--out", str(report_path)]
@@ -190,17 +318,43 @@ class ReplayRunner:
                 tail = log_path.read_text(errors="replace")[-2000:]
                 raise ToolError(f"replay {run_id} failed: {tail}")
             report = json.loads(report_path.read_text())
-            info = convert_contract(str(live), str(contract), case=run_id)
-            meta = json.loads(contract.read_text().splitlines()[0])["meta"]
+            convert_contract(str(live), str(contract), case=run_id)
+            contract_summary, _ = inspect_contract(contract)
+            case_sha256 = hash_live_case_sequence(live)
+            case_key = make_case_key(
+                "replay", case_name, manifest["config"], contract_summary["goals_sha256"], __version__,
+                case_sha256=case_sha256,
+            )
+            manifest.update({
+                "status": "complete",
+                "completed_at": datetime.now(timezone.utc).isoformat(),
+                "case_key": case_key,
+                "case_sha256": case_sha256,
+                "report_ok": report.get("ok") if isinstance(report.get("ok"), bool) else None,
+            })
+            write_manifest(run_dir, manifest)
             return {
                 "run_id": run_id,
+                "case_name": case_name,
+                "case_key": case_key,
+                "case_sha256": case_sha256,
                 "report": report,
-                "contract_meta": meta,
-                "contract_steps": info["n_steps"],
-                "files": {key: str(path.relative_to(self.data)) for key, path in {
-                    "live": live, "report": report_path, "contract": contract, "log": log_path,
-                }.items()},
+                "contract_meta": contract_summary["contract_meta"],
+                "contract_steps": contract_summary["contract_steps"],
+                "files": files,
             }
+        except Exception as exc:
+            if manifest is not None:
+                manifest.update({
+                    "status": "failed",
+                    "completed_at": datetime.now(timezone.utc).isoformat(),
+                    "error_type": type(exc).__name__,
+                })
+                try:
+                    write_manifest(run_dir, manifest)
+                except OSError:
+                    pass
+            raise
         finally:
             self.run_slot.release()
 
@@ -307,8 +461,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._rpc_result(request_id, {
                 "protocolVersion": PROTOCOL_VERSION,
                 "capabilities": {"tools": {"listChanged": False}},
-                "serverInfo": {"name": "moprecont", "title": "moprecont offline replay", "version": __version__},
-                "instructions": "Synthetic offline replay only; no Home Assistant actuators or live household data.",
+                "serverInfo": {"name": "moprecont", "title": "moprecont offline research", "version": __version__},
+                "instructions": "Synthetic offline runs and bounded result aggregation only; no Home Assistant actuators or live household data.",
             })
         if method == "ping":
             return self._rpc_result(request_id, {})
