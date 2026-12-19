@@ -152,14 +152,35 @@ def test_taper_and_cold_derate_limit_power():
     s = b.settings({"battery_capacity_kwh": 10, "battery_max_w": 5000, "battery_taper_pct": 10})
     lv = np.arange(101) * b.STEP_KWH
     c, d = b.step_limits(s, lv)
-    assert c[0] == 50 and c[95] < 50 and c[100] >= 1          # charge slows over the top 10 %
-    assert d[100] == 50 and d[5] < 50                          # discharge slows near empty
+    assert c[0] == 47 and c[95] < 47 and c[100] == 7            # charge slows over the top 10 %
+    assert d[100] == 52 and d[5] < 52 and d[0] == 7             # discharge slows near empty
     assert b.derate_for_temp(20) == 1.0 and b.derate_for_temp(0) < 0.6 and b.derate_for_temp(-20) == 0.2
     sc = b.settings({"battery_capacity_kwh": 10, "battery_max_w": 5000}, {"battery_derate": 0.5})
-    assert b.step_limits(sc, lv)[0][0] == 25
+    assert b.step_limits(sc, lv)[0][0] == 23
     buy, sell, load, pv = _day()
     r = b.optimise(buy, sell, load, pv, sc, soc_kwh=1.0)
-    assert max(r["plan_w"]) <= 2500 / 0.95 + 1
+    assert max(r["plan_w"]) <= 2500 + 1
+    assert min(r["plan_w"]) >= -2500 - 1
+
+
+def test_ac_inverter_limits_include_efficiency_in_both_directions():
+    s = b.settings({"battery_capacity_kwh": 10, "battery_max_w": 5000,
+                    "battery_max_discharge_w": 3000, "battery_eta": 0.95,
+                    "battery_taper_pct": 0, "battery_safety_pct": 0,
+                    "battery_margin": 0}, {"battery_trading": 1.0})
+    buy = np.array([0.05, 0.80, 0.05, 0.80])
+    r = b.optimise(buy, buy - 0.01, np.zeros(4), np.zeros(4), s, soc_kwh=5.0, reasons=False)
+    assert max(r["plan_w"]) <= 5000
+    assert min(r["plan_w"]) >= -3000
+    assert max(r["plan_w"]) > 4900
+    assert min(r["plan_w"]) < -2900
+
+
+def test_power_limit_below_one_energy_step_does_not_force_a_step():
+    s = b.settings({"battery_capacity_kwh": 10, "battery_max_w": 50,
+                    "battery_max_discharge_w": 40, "battery_taper_pct": 0})
+    c, d = b.step_limits(s, np.array([5.0]), dt_h=0.25)
+    assert c[0] == 0 and d[0] == 0
 
 
 def test_shadow_and_heat_price_follow_the_battery():
