@@ -26,7 +26,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -e ".[bench]"
+      - run: pip install -e ".[bench,test]"
       - name: libgfortran.so.4 for the JModelica FMUs (needs GFORTRAN_7 version node)
         run: |
           # the FMUs link libgfortran.so.4 with GFORTRAN_7 symbols; the modern so.5 runtime does
