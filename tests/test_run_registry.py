@@ -118,6 +118,7 @@ def test_registry_list_get_and_replay_compare(tmp_path):
     compared = registry.compare(["0123456789abcdef"])
     run = compared["runs"][0]
     assert compared["aggregate"] is None
+    assert compared["aggregation"]["status"] == "single_run"
     assert run["contract_cost"]["base"] == 3.0 and run["contract_cost"]["mpc"] == 2.0
     assert run["contract_cost"]["delta"] == -1.0
     assert run["contract_cost"]["delta_pct"] == pytest.approx(-100.0 / 3.0)
@@ -145,6 +146,7 @@ def test_identical_case_runs_aggregate_final_values_only(tmp_path):
     _write_run(tmp_path, "fedcba9876543210", case_key="c" * 64,
                base_costs=(1.0, 3.0, 5.0), mpc_costs=(1.0, 2.0, 4.0))
     result = RunRegistry(tmp_path).compare(["0123456789abcdef", "fedcba9876543210"])
+    assert result["aggregation"]["status"] == "aggregated"
     aggregate = result["aggregate"]
     assert aggregate["run_count"] == 2
     assert aggregate["contract_cost"]["base"] == 8.0
@@ -168,17 +170,31 @@ def test_misaligned_cost_endpoints_are_not_compared_or_aggregated(tmp_path):
         registry.compare(["0123456789abcdef", "fedcba9876543210"])
 
 
+def test_different_valid_cases_are_side_by_side_without_aggregation(tmp_path):
+    _write_run(tmp_path, "0123456789abcdef", case_key="d" * 64, case_name="variant-a")
+    _write_run(tmp_path, "fedcba9876543210", case_key="e" * 64, case_name="variant-b")
+    result = RunRegistry(tmp_path).compare(["0123456789abcdef", "fedcba9876543210"])
+    assert result["aggregate"] is None
+    assert result["aggregation"]["status"] == "side_by_side"
+    assert "never summed" in result["aggregation"]["reason"]
+    assert [run["case_name"] for run in result["runs"]] == ["variant-a", "variant-b"]
+    assert [run["case_key"] for run in result["runs"]] == ["d" * 64, "e" * 64]
+
+
 def test_incompatible_or_legacy_multi_run_aggregation_is_refused(tmp_path):
-    _write_run(tmp_path, "0123456789abcdef", case_key="d" * 64)
-    _write_run(tmp_path, "fedcba9876543210", case_key="e" * 64)
-    registry = RunRegistry(tmp_path)
-    with pytest.raises(RegistryError, match="case_key"):
-        registry.compare(["0123456789abcdef", "fedcba9876543210"])
     other = tmp_path / "other"
     _write_run(other, "0123456789abcdef", source="boptest", case_key="d" * 64)
     _write_run(other, "fedcba9876543210", case_key="d" * 64)
     with pytest.raises(RegistryError, match="incompatible"):
         RunRegistry(other).compare(["0123456789abcdef", "fedcba9876543210"])
+    steps = tmp_path / "steps"
+    _write_run(steps, "0123456789abcdef", case_key="d" * 64)
+    second = _write_run(steps, "fedcba9876543210", case_key="e" * 64)
+    rows = [json.loads(line) for line in (second / "contract.jsonl").read_text().splitlines()]
+    rows[0]["meta"]["step_s"] = 7200
+    (second / "contract.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+    with pytest.raises(RegistryError, match="incompatible"):
+        RunRegistry(steps).compare(["0123456789abcdef", "fedcba9876543210"])
     legacy = tmp_path / "legacy"
     _write_run(legacy, "0123456789abcdef", manifest=False)
     _write_run(legacy, "fedcba9876543210", manifest=False)

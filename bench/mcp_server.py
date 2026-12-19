@@ -125,7 +125,7 @@ def tool_definitions():
         {
             "name": "runs_compare",
             "title": "Compare offline A/B runs",
-            "description": "Compare base vs MPC within runs. Multiple runs are aggregated only with the same reproducible case_key and contract semantics; replay plan KPIs are never realized savings.",
+            "description": "Compare base vs MPC within runs. Identical case_key and contract semantics may be aggregated; different valid keys are side-by-side only and never summed. Incompatible semantics and legacy multi-runs are refused; replay plan KPIs are never realized savings.",
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": False,

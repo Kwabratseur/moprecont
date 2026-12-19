@@ -161,9 +161,11 @@ Each completed run has a `run.json` manifest and a reproducible `case_key` cover
 version and normalized configuration. Replay keys also cover schema-v1 case metadata and per-step
 goals; BOPTEST keys include the full scenario definition and FMU tag. `run_get` bounds series pages
 to 500 steps.
-`runs_compare` compares baseline vs MPC within a run; multiple runs are summed only when their
-`case_key` and contract semantics match. Cost aggregation uses each run's final cumulative value,
-never the sum of cumulative samples. Replay deltas remain explicitly labelled as plan-horizon KPIs,
+`runs_compare` compares baseline vs MPC within each run. Multiple runs are summed only when their
+`case_key` and contract semantics match. Different valid keys with compatible semantics are returned
+`side_by_side` with `aggregate: null`, never summed across variants; incompatible semantics and
+legacy multi-runs are refused. Cost aggregation uses each run's final cumulative value, never the
+sum of cumulative samples. Replay deltas remain explicitly labelled as plan-horizon KPIs,
 not realized savings, and shared-temperature replay runs never produce a counterfactual comfort
 delta. Legacy runs without a manifest can be inspected and compared individually, but are not
 aggregated because their exact case definition cannot be established.
