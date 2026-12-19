@@ -486,24 +486,28 @@ The server exposes the UI, the replay feed/report and a small control API:
 cycle). Control actions require same-origin POST requests. Process-control events are appended to
 `control.log` in the runtime directory; the server does not expose the source tree or package files.
 
-### Standalone replay executables
+### Standalone replay and MCP executables
 
-One frozen executable per operating system contains the engine, synthetic scenarios and replay UI. Normal
-startup serves the same loopback-only UI; an internal flag dispatches replay workers inside the same binary,
-so nested `--workers` processes also work without a separate Python installation.
+One frozen replay app and one frozen MCP server per operating system contain the engine and synthetic
+scenarios. Internal flags dispatch replay and BOPTEST workers inside the same binary, so nested processes
+also work without a separate Python installation. The MCP build includes `fmpy`; BOPTEST still downloads
+the pinned FMU on first use and retains its documented external runtime requirements such as `libgfortran`.
 
 ```bash
-pip install -e ".[executables]"
+pip install -e ".[executables,bench]"
 python tools/build_executable.py
+python tools/build_executable.py --kind mcp
 python tools/smoke_executable.py dist/executable/moprecont-replay
-# Windows: python tools/smoke_executable.py dist/executable/moprecont-replay.exe
+python -m tools.smoke_mcp_executable dist/executable/moprecont-mcp
+# Windows: append .exe to both executable paths
 ```
 
-The smoke test runs three cycles with two workers and checks the UI, status and case APIs on loopback.
-`.github/workflows/executables.yml` builds and smoke-tests Ubuntu, Windows and macOS artifacts on relevant
-pull requests, pushes to `main` and manual dispatches. Runtime cases, logs and reports remain in the external
-data directory; the executable never binds a public interface. These artifacts are not a PyPI release, and the
-MCP server is not included in this executable yet.
+The replay smoke runs three cycles with two workers and checks the UI, status and case APIs on loopback.
+The MCP smoke starts without `PYTHONPATH`, checks authenticated initialization and the tool list, then runs
+a replay through the frozen internal worker. With `MOPRECONT_BOPTEST=1` it also runs a short BOPTEST through
+the frozen MCP server; set `MOPRECONT_BOPTEST_LIBDIR` when the FMU needs an external `libgfortran`.
+`.github/workflows/executables.yml` builds and smoke-tests both apps on Ubuntu, Windows and macOS. Runtime cases, tokens, logs and reports remain in the external data
+directory; both servers bind only to loopback. These artifacts are not a PyPI release.
 
 ### Regenerating the benchmark cards
 
