@@ -8,6 +8,7 @@ only the UI, replay feed, report and documented API routes are served.
 """
 import argparse
 import json
+import math
 import os
 import signal
 import subprocess
@@ -82,6 +83,7 @@ class Ctl:
     workers = 0
     days = 365.0
     step_s = 3600.0
+    seed = 20261213
     scenario = None
     outlook = False
     paused = False
@@ -89,6 +91,51 @@ class Ctl:
 
 
 CTL = Ctl()
+
+
+def _query_number(query, key, default, integer=False):
+    raw = query.get(key, [None])[0]
+    if raw is None:
+        return default
+    try:
+        value = int(raw) if integer else float(raw)
+    except (TypeError, ValueError):
+        kind = "an integer" if integer else "a number"
+        raise ValueError(f"{key} must be {kind}") from None
+    if not integer and not math.isfinite(value):
+        raise ValueError(f"{key} must be finite")
+    return value
+
+
+def _query_boolean(query, key, default):
+    raw = query.get(key, [None])[0]
+    if raw is None:
+        return default
+    value = raw.strip().lower()
+    if value in {"1", "true", "yes", "on"}:
+        return True
+    if value in {"0", "false", "no", "off"}:
+        return False
+    raise ValueError(f"{key} must be true or false")
+
+
+def restart_settings(query):
+    settings = {
+        "workers": _query_number(query, "workers", CTL.workers or 24, integer=True),
+        "days": _query_number(query, "days", CTL.days),
+        "step_s": _query_number(query, "step_s", CTL.step_s),
+        "seed": _query_number(query, "seed", CTL.seed, integer=True),
+        "outlook": _query_boolean(query, "outlook", CTL.outlook),
+    }
+    settings["workers"] = max(1, min(settings["workers"], os.cpu_count() or 4))
+    if settings["days"] <= 0 or settings["step_s"] <= 0:
+        raise ValueError("days and step_s must be positive")
+    if not 0 <= settings["seed"] <= 2**63 - 1:
+        raise ValueError("seed must be between 0 and 2^63-1")
+    cycles = settings["days"] * 86400 / settings["step_s"]
+    if not math.isfinite(cycles) or cycles < 1:
+        raise ValueError("days and step_s must produce a finite run of at least one cycle")
+    return settings
 
 
 def _pythonpath():
@@ -105,8 +152,8 @@ def start_replay(workers):
             os.remove(path)
         except FileNotFoundError:
             pass
-    cmd = replay_command(["--days", str(CTL.days),
-                          "--step-s", str(CTL.step_s), "--workers", str(workers),
+    cmd = replay_command(["--days", str(CTL.days), "--step-s", str(CTL.step_s),
+                          "--seed", str(CTL.seed), "--workers", str(workers),
                           "--live", LIVE, "--out", OUT])
     if CTL.scenario:
         cmd += ["--scenario", CTL.scenario]
@@ -121,7 +168,8 @@ def start_replay(workers):
         )
     CTL.workers = workers
     CTL.paused = False
-    log_ctl("start", workers=workers, pid=CTL.proc.pid)
+    log_ctl("start", workers=workers, pid=CTL.proc.pid, days=CTL.days,
+            step_s=CTL.step_s, seed=CTL.seed, scenario=CTL.scenario, outlook=CTL.outlook)
     print(f"[serve] replay started: workers={workers} pid={CTL.proc.pid}", flush=True)
 
 
@@ -176,7 +224,8 @@ def status():
         except (OSError, ValueError):
             report = None
     return {"running": CTL.proc is not None and CTL.proc.poll() is None,
-            "paused": CTL.paused, "workers": CTL.workers, "outlook": CTL.outlook,
+            "paused": CTL.paused, "workers": CTL.workers, "days": CTL.days,
+            "step_s": CTL.step_s, "seed": CTL.seed, "seed_text": str(CTL.seed), "outlook": CTL.outlook,
             "k": k, "n": n, "done": done, "report": report}
 
 
@@ -293,12 +342,18 @@ class H(BaseHTTPRequestHandler):
                     pass
             return self._json({"ok": True, "paused": CTL.paused})
         if path == "/api/restart":
-            workers = int(parse_qs(parsed.query).get("workers", [CTL.workers or 24])[0])
-            workers = max(1, min(workers, os.cpu_count() or 4))
+            try:
+                settings = restart_settings(parse_qs(parsed.query, keep_blank_values=True))
+            except ValueError as exc:
+                return self._json({"ok": False, "error": str(exc)}, 400)
             with CTL.lock:
-                log_ctl("restart", workers=workers, prev_workers=CTL.workers, k=status().get("k"))
-                start_replay(workers)
-            return self._json({"ok": True, "workers": CTL.workers})
+                log_ctl("restart", **settings, prev_workers=CTL.workers, k=status().get("k"))
+                CTL.days = settings["days"]
+                CTL.step_s = settings["step_s"]
+                CTL.seed = settings["seed"]
+                CTL.outlook = settings["outlook"]
+                start_replay(settings["workers"])
+            return self._json({"ok": True, **settings, "seed_text": str(settings["seed"])})
         if path == "/api/stop":
             with CTL.lock:
                 stop_replay()
@@ -331,17 +386,22 @@ def main(argv=None):
     parser.add_argument("--workers", type=int, default=24)
     parser.add_argument("--days", type=float, default=365.0)
     parser.add_argument("--step-s", type=float, default=3600.0)
+    parser.add_argument("--seed", type=int, default=20261213)
     parser.add_argument("--scenario", default=None)
     parser.add_argument("--outlook", action="store_true", help="compute the 7-day outlook for slot/reserve device commands")
     parser.add_argument("--data", default=DEFAULT_DATA, help="writable runtime directory")
     parser.add_argument("--no-start", action="store_true", help="serve only, do not start the replay")
     args = parser.parse_args(argv)
-    if args.days <= 0 or args.step_s <= 0 or args.workers < 1:
-        parser.error("--days, --step-s and --workers must be positive")
+    if (not math.isfinite(args.days) or not math.isfinite(args.step_s)
+            or args.days <= 0 or args.step_s <= 0 or args.workers < 1):
+        parser.error("--days and --step-s must be finite and positive; --workers must be positive")
+    if not 0 <= args.seed <= 2**63 - 1:
+        parser.error("--seed must be between 0 and 2^63-1")
     configure(args.data)
     CTL.workers = args.workers
     CTL.days = args.days
     CTL.step_s = args.step_s
+    CTL.seed = args.seed
     CTL.scenario = args.scenario
     CTL.outlook = args.outlook
     server = ThreadingHTTPServer((args.bind, args.port), H)
