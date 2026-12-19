@@ -90,7 +90,11 @@ DATA = {
     "presence_away_k": 2.0, "presence_away_hours": 8.0,
     "grid_status": "binary_sensor.grid_status",
     "grid_power": "sensor.grid_import_power",
-    "ev": {"entity": "sensor.ev_charger_power", "soc": "sensor.ev_soc"},
+    "extras": {"ev": {
+        "power": "sensor.ev_charger_power", "soc": "sensor.ev_soc",
+        "current": "number.ev_charger_current", "connected": "binary_sensor.ev_connected",
+        "capacity_kwh": 75.0, "phases": 3, "volt": 230.0, "min_a": 6.0, "max_a": 16.0,
+    }},
     "battery_capacity_kwh": 10.0,
     "battery_max_w": 5000.0,
     "battery_soc": "sensor.battery_soc",
@@ -305,7 +309,13 @@ def replay(days, step_s, seed=20261213, outlook=False, progress=None, goals=None
 def states_at(eng, now, Y, i, step_s, goals, case=None):
     case = case or simcase.normalize_case(goals)
     battery = case["devices"]["battery"]
-    eng.cfg.update(simcase.engine_config(case))
+    ev = case["devices"]["ev"]
+    config = simcase.engine_config(case)
+    extras = config.pop("extras", {})
+    eng.cfg.update(config)
+    for device, values in extras.items():
+        eng.cfg.setdefault("extras", {}).setdefault(device, {}).update(values)
+    ev_config = eng.cfg["extras"]["ev"]
     hours = [time.strftime("%Y-%m-%dT%H:00:00+00:00", time.gmtime(now + 3600 * k)) for k in range(48)]
     pf = [{"time": h, "value": round(float(Y["price"][min(i + k, len(Y["price"]) - 1)]), 4)} for k, h in enumerate(hours)]
     wf = [{"datetime": h, "temperature": round(float(Y["t_out"][min(i + k, len(Y["t_out"]) - 1)]), 2), "wind_speed": 12}
@@ -340,8 +350,12 @@ def states_at(eng, now, Y, i, step_s, goals, case=None):
         "number.mpc_heating_away_hours": S("number.mpc_heating_away_hours", str(goals["away_hours"])),
         "binary_sensor.grid_status": S("binary_sensor.grid_status", "on"),
         "sensor.grid_import_power": S("sensor.grid_import_power", f"{Y['grid'][i]:.0f}"),
-        "sensor.ev_charger_power": S("sensor.ev_charger_power", f"{Y['ev'][i]:.0f}"),
-        "sensor.ev_soc": S("sensor.ev_soc", f"{Y['ev_soc'][i] * 100:.1f}"),
+        "sensor.ev_charger_power": S("sensor.ev_charger_power", f"{Y['ev'][i]:.0f}", unit_of_measurement="W"),
+        "sensor.ev_soc": S("sensor.ev_soc", f"{Y['ev_soc'][i] * 100:.1f}", unit_of_measurement="%"),
+        "number.ev_charger_current": S("number.ev_charger_current",
+                                      f"{Y['ev'][i] / (ev_config['volt'] * ev_config['phases']):.2f}",
+                                      min=0, max=ev_config["max_a"], unit_of_measurement="A"),
+        "binary_sensor.ev_connected": S("binary_sensor.ev_connected", "on" if ev["connected"] else "off"),
         "sensor.battery_soc": S("sensor.battery_soc", f"{Y['bat_soc'][i] * 100:.1f}"),
         "switch.mpc_heating_battery_control": S("switch.mpc_heating_battery_control", "on" if battery["enabled"] else "off"),
         "select.mpc_heating_battery_mode": S("select.mpc_heating_battery_mode", battery["mode"]),
@@ -349,15 +363,15 @@ def states_at(eng, now, Y, i, step_s, goals, case=None):
         "number.mpc_heating_battery_reserve_ev": S("number.mpc_heating_battery_reserve_ev", str(battery["reserve_ev_kwh"])),
         "number.mpc_heating_battery_reserve_flex": S("number.mpc_heating_battery_reserve_flex", str(battery["reserve_flex_kwh"])),
         "number.mpc_heating_battery_backup_hours": S("number.mpc_heating_battery_backup_hours", str(battery["backup_hours"])),
-        "switch.mpc_heating_ev_control": S("switch.mpc_heating_ev_control", "on"),
-        "select.mpc_heating_ev_mode": S("select.mpc_heating_ev_mode", "cheapest"),
-        "time.mpc_heating_ev_ready": S("time.mpc_heating_ev_ready", str(goals["ev_ready"])),
-        "number.mpc_heating_ev_target": S("number.mpc_heating_ev_target", str(goals["ev_target"])),
-        "number.mpc_heating_ev_min": S("number.mpc_heating_ev_min", str(goals["ev_min"])),
-        "number.mpc_heating_ev_opportunistic": S("number.mpc_heating_ev_opportunistic", "70"),
-        "number.mpc_heating_ev_cheap_price": S("number.mpc_heating_ev_cheap_price", "0.16"),
-        **{f"switch.mpc_heating_ev_day_{d}": S(f"switch.mpc_heating_ev_day_{d}", "on")
-           for d in ("mon", "tue", "wed", "thu", "fri", "sat", "sun")},
+        "switch.mpc_heating_ev_control": S("switch.mpc_heating_ev_control", "on" if ev["enabled"] else "off"),
+        "select.mpc_heating_ev_mode": S("select.mpc_heating_ev_mode", ev["mode"]),
+        "time.mpc_heating_ev_ready": S("time.mpc_heating_ev_ready", ev["ready"]),
+        "number.mpc_heating_ev_target": S("number.mpc_heating_ev_target", str(ev["target_pct"])),
+        "number.mpc_heating_ev_min": S("number.mpc_heating_ev_min", str(ev["min_pct"])),
+        "number.mpc_heating_ev_opportunistic": S("number.mpc_heating_ev_opportunistic", str(ev["opportunistic_pct"])),
+        "number.mpc_heating_ev_cheap_price": S("number.mpc_heating_ev_cheap_price", str(ev["cheap_price"])),
+        **{f"switch.mpc_heating_ev_day_{d}": S(f"switch.mpc_heating_ev_day_{d}", "on" if enabled else "off")
+           for d, enabled in zip(("mon", "tue", "wed", "thu", "fri", "sat", "sun"), ev["days"])},
     }
     eng.set_states(eng.table)
 
@@ -569,6 +583,7 @@ def main():
             s = out.get("series") or {}
             zsum = out.get("zones") or {}
             bat0 = out.get("battery") or {}
+            ev0 = (out.get("extras") or {}).get("ev") or {}
             try:
                 sp_now = [ (zsum.get(nm) or {}).get("sp_now") for nm in zone_names ]
             except Exception:
@@ -614,6 +629,7 @@ def main():
                 "no_reading": out.get("no_reading"),
                 "case": {key: case[key] for key in ("schema_version", "case_id", "scenario")},
                 "battery_telemetry": simcase.telemetry(case, bat0, now),
+                "ev_telemetry": simcase.ev_telemetry(case, ev0),
                 "goals": goals,
             }
             # heat-pump performance from the plan series: P (el W), cop, Tw per horizon step

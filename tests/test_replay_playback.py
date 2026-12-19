@@ -130,6 +130,14 @@ assert($("outlook-status").textContent.includes("2 h"));
 assert($("outlook-status").textContent.includes("4 members"));
 assert($("outlook-daily").textContent.includes("2.4"));
 assert($("outlook-daily").textContent.includes("€1.23"));
+data[0].ev_telemetry = {case_id:"dom", schema_version:1,
+  settings:{enabled:true, mode:"now", connected:true, target_pct:80, min_pct:30, ready:"07:30", days:[true,true,true,true,true,true,true]},
+  engine:{control:true, connected:true, soc:34.8, amps_cmd:16, amps_set:10.43, power_w:7200, fuse_limited:false, cmd:{entity:"number.ev_charger_current", amps:16}},
+  charge:{reason:"charge now (mode now)", need_kwh:0}};
+playbackIndex = 0; render();
+assert($("ev-readback").textContent.includes("requested 16 A"));
+assert($("ev-readback").textContent.includes("measured 10.43 A / 7200 W"));
+assert($("ev-readback").textContent.includes("no real charger I/O"));
 playbackIndex = 1; render();
 assert.strictEqual($("k-cycle").textContent, "2 / 3");
 assert($("time-window-label").textContent.includes("cursor"));

@@ -1,8 +1,8 @@
-"""Versioned simulation cases and generic battery device profiles.
+"""Versioned simulation cases and generic battery and EV device profiles.
 
 The case document is backend-neutral. Legacy flat replay goals are accepted at the boundary and
 converted to the canonical nested representation; device drivers are compiled from the same engine
-battery command used by the host integrations.
+commands used by the host integrations.
 """
 import copy
 import math
@@ -10,6 +10,7 @@ import re
 
 from . import drivers
 from .battery import MODES
+from .evcharge import MODES as EV_MODES
 
 SCHEMA_VERSION = 1
 CASE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
@@ -18,7 +19,9 @@ DEFAULT_GOALS = {
     "setpoints": {"Living room": 21.0, "kitchen": 21.0, "bedroom": 21.0, "study": 20.8},
     "presence": "home", "away_k": 2.0, "away_hours": 8,
     "preheat": False, "precool": False,
-    "ev_target": 90, "ev_min": 35, "ev_ready": "07:30:00",
+    "ev_enabled": True, "ev_mode": "cheapest", "ev_target": 90, "ev_min": 35,
+    "ev_ready": "07:30:00", "ev_days": [True] * 7, "ev_opportunistic": 70,
+    "ev_cheap_price": 0.16, "ev_price_cap": None, "ev_connected": True,
     "battery_enabled": True, "battery_profile": "generic_power",
     "battery_mode": "bill", "battery_safety": 10,
     "battery_reserve_ev": 0.0, "battery_reserve_flex": 0.0,
@@ -73,10 +76,38 @@ LEGACY_BATTERY = {
     "battery_slot_count": "slot_count",
     "battery_charge_positive": "charge_positive",
 }
+
+EV_DEFAULTS = {
+    "enabled": True,
+    "mode": "cheapest",
+    "target_pct": 90.0,
+    "min_pct": 35.0,
+    "ready": "07:30:00",
+    "days": [True] * 7,
+    "opportunistic_pct": 70.0,
+    "cheap_price": 0.16,
+    "price_cap": None,
+    "connected": True,
+}
+
+LEGACY_EV = {
+    "ev_enabled": "enabled",
+    "ev_mode": "mode",
+    "ev_target": "target_pct",
+    "ev_min": "min_pct",
+    "ev_ready": "ready",
+    "ev_days": "days",
+    "ev_opportunistic": "opportunistic_pct",
+    "ev_cheap_price": "cheap_price",
+    "ev_price_cap": "price_cap",
+    "ev_connected": "connected",
+}
+
 NUMERIC = {
     "capacity_kwh", "safety_pct", "reserve_ev_kwh", "reserve_flex_kwh",
     "backup_hours", "grid_cap_w", "max_charge_w", "max_discharge_w",
 }
+EV_NUMERIC = {"target_pct", "min_pct", "opportunistic_pct", "cheap_price"}
 CANONICAL_KEYS = {"schema_version", "case_id", "scenario", "goals", "devices"}
 
 
@@ -95,17 +126,22 @@ def _merge_goals(base, extra):
 
 
 def default_case():
-    goals = {k: _copy(v) for k, v in DEFAULT_GOALS.items() if k not in LEGACY_BATTERY}
+    goals = {k: _copy(v) for k, v in DEFAULT_GOALS.items()
+             if k not in LEGACY_BATTERY and k not in LEGACY_EV}
     battery = dict(BATTERY_DEFAULTS)
     for legacy, target in LEGACY_BATTERY.items():
         if legacy in DEFAULT_GOALS:
             battery[target] = _copy(DEFAULT_GOALS[legacy])
+    ev = _copy(EV_DEFAULTS)
+    for legacy, target in LEGACY_EV.items():
+        if legacy in DEFAULT_GOALS:
+            ev[target] = _copy(DEFAULT_GOALS[legacy])
     return {
         "schema_version": SCHEMA_VERSION,
         "case_id": "synthetic-replay",
         "scenario": None,
         "goals": goals,
-        "devices": {"battery": battery},
+        "devices": {"battery": battery, "ev": ev},
     }
 
 
@@ -113,9 +149,9 @@ def profiles():
     return _copy(PROFILES)
 
 
-def _number(value, name):
+def _number(value, name, device="battery"):
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-        raise ValueError(f"battery.{name} must be a finite number")
+        raise ValueError(f"{device}.{name} must be a finite number")
     return float(value)
 
 
@@ -132,8 +168,8 @@ def _validate(case):
     if not isinstance(case["goals"].get("setpoints", {}), dict):
         raise ValueError("goals.setpoints must be an object")
     devices = case.get("devices")
-    if not isinstance(devices, dict) or set(devices) != {"battery"}:
-        raise ValueError("devices must contain only battery in schema v1")
+    if not isinstance(devices, dict) or set(devices) != {"battery", "ev"}:
+        raise ValueError("devices must contain only battery and ev in schema v1")
     battery = devices["battery"]
     if not isinstance(battery, dict):
         raise ValueError("devices.battery must be an object")
@@ -172,6 +208,35 @@ def _validate(case):
     max_slots = PROFILES[profile].get("max_slots", 12)
     if not 1 <= battery["slot_count"] <= max_slots:
         raise ValueError(f"battery.slot_count is outside 1-{max_slots} for {profile}")
+    ev = devices["ev"]
+    if not isinstance(ev, dict):
+        raise ValueError("devices.ev must be an object")
+    unknown = sorted(set(ev) - set(EV_DEFAULTS))
+    if unknown:
+        raise ValueError(f"unknown ev fields: {', '.join(unknown)}")
+    if ev.get("mode") not in EV_MODES:
+        raise ValueError(f"ev.mode must be one of {', '.join(EV_MODES)}")
+    for key in ("enabled", "connected"):
+        if type(ev.get(key)) is not bool:
+            raise ValueError(f"ev.{key} must be boolean")
+    for key in EV_NUMERIC:
+        ev[key] = _number(ev.get(key), key, "ev")
+    if ev.get("price_cap") is not None:
+        ev["price_cap"] = _number(ev["price_cap"], "price_cap", "ev")
+    if not isinstance(ev.get("ready"), str) or not re.fullmatch(
+            r"(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?", ev["ready"]):
+        raise ValueError("ev.ready must be HH:MM or HH:MM:SS")
+    days = ev.get("days")
+    if not isinstance(days, list) or len(days) != 7 or any(type(day) is not bool for day in days):
+        raise ValueError("ev.days must contain seven booleans")
+    for key in ("target_pct", "min_pct", "opportunistic_pct"):
+        if not 0 <= ev[key] <= 100:
+            raise ValueError(f"ev.{key} is outside 0-100")
+    if ev["min_pct"] > ev["target_pct"]:
+        raise ValueError("ev.min_pct exceeds ev.target_pct")
+    for key in ("cheap_price", "price_cap"):
+        if ev[key] is not None and not -10 <= ev[key] <= 10:
+            raise ValueError(f"ev.{key} is outside -10..10")
     return case
 
 
@@ -181,11 +246,12 @@ def normalize_case(raw=None, base=None):
     if not isinstance(raw, dict):
         raise ValueError("case must be a JSON object")
     out = _copy(base) if base is not None else default_case()
+    out.setdefault("devices", {}).setdefault("ev", _copy(EV_DEFAULTS))
     canonical = bool(set(raw) & CANONICAL_KEYS)
     unknown = sorted(set(raw) - CANONICAL_KEYS) if canonical else []
     if unknown:
         raise ValueError(f"unknown case fields: {', '.join(unknown)}")
-    battery_input = {}
+    battery_input, ev_input = {}, {}
     if canonical:
         for key in ("schema_version", "case_id", "scenario"):
             if key in raw:
@@ -194,21 +260,27 @@ def normalize_case(raw=None, base=None):
         if not isinstance(goals, dict):
             raise ValueError("goals must be an object")
         battery_input.update({LEGACY_BATTERY[k]: _copy(v) for k, v in goals.items() if k in LEGACY_BATTERY})
-        out["goals"] = _merge_goals(out["goals"], {k: v for k, v in goals.items() if k not in LEGACY_BATTERY})
+        ev_input.update({LEGACY_EV[k]: _copy(v) for k, v in goals.items() if k in LEGACY_EV})
+        out["goals"] = _merge_goals(out["goals"], {k: v for k, v in goals.items()
+                                                   if k not in LEGACY_BATTERY and k not in LEGACY_EV})
         devices = raw.get("devices") or {}
-        if not isinstance(devices, dict) or set(devices) - {"battery"}:
-            raise ValueError("devices must contain only battery in schema v1")
-        if "battery" in devices:
-            if not isinstance(devices["battery"], dict):
-                raise ValueError("devices.battery must be an object")
-            battery_input.update(devices["battery"])
+        if not isinstance(devices, dict) or set(devices) - {"battery", "ev"}:
+            raise ValueError("devices must contain only battery and ev in schema v1")
+        for device, target in (("battery", battery_input), ("ev", ev_input)):
+            if device in devices:
+                if not isinstance(devices[device], dict):
+                    raise ValueError(f"devices.{device} must be an object")
+                target.update(devices[device])
     else:
         for key, value in raw.items():
             if key in LEGACY_BATTERY:
                 battery_input[LEGACY_BATTERY[key]] = _copy(value)
+            elif key in LEGACY_EV:
+                ev_input[LEGACY_EV[key]] = _copy(value)
             else:
                 out["goals"] = _merge_goals(out["goals"], {key: value})
     out["devices"]["battery"].update(battery_input)
+    out["devices"]["ev"].update(ev_input)
     return _validate(out)
 
 
@@ -217,11 +289,15 @@ def legacy_goals(case):
     battery = case["devices"]["battery"]
     for legacy, target in LEGACY_BATTERY.items():
         goals[legacy] = _copy(battery[target])
+    ev = case["devices"]["ev"]
+    for legacy, target in LEGACY_EV.items():
+        goals[legacy] = _copy(ev[target])
     return goals
 
 
 def engine_config(case):
     battery = case["devices"]["battery"]
+    ev = case["devices"]["ev"]
     return {
         "battery_capacity_kwh": battery["capacity_kwh"],
         "battery_max_w": battery["max_charge_w"],
@@ -233,6 +309,7 @@ def engine_config(case):
         "battery_backup_hours": battery["backup_hours"],
         "battery_grid_cap_w": battery["grid_cap_w"],
         "battery_ev_from_battery": battery["ev_from_battery"],
+        "extras": {"ev": {"price_cap": ev["price_cap"]}},
     }
 
 
@@ -303,4 +380,18 @@ def telemetry(case, battery_output, now=None):
         "case_id": case["case_id"], "schema_version": case["schema_version"],
         "engine": {key: battery_output.get(key) for key in keys},
         "device": device_command(case, battery_output, now=now),
+    }
+
+
+def ev_telemetry(case, ev_output):
+    ev_output = ev_output or {}
+    charge = ev_output.get("charge") or {}
+    engine_keys = ("mode", "control", "connected", "soc", "target_pct", "cmd", "amps_cmd",
+                   "amps_set", "power_w", "fuse_limited")
+    charge_keys = ("reason", "ready_t", "need_kwh", "soc_at_ready", "speed")
+    return {
+        "case_id": case["case_id"], "schema_version": case["schema_version"],
+        "settings": _copy(case["devices"]["ev"]),
+        "engine": {key: ev_output.get(key) for key in engine_keys},
+        "charge": {key: charge.get(key) for key in charge_keys},
     }
