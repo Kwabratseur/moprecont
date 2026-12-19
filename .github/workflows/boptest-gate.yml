@@ -26,7 +26,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -e ".[bench]"
+      - run: pip install -e ".[bench,test]"
       - name: libgfortran.so.4 for the JModelica FMUs (needs GFORTRAN_7 version node)
         run: |
           # the FMUs link libgfortran.so.4 with GFORTRAN_7 symbols; the modern so.5 runtime does
@@ -55,6 +55,12 @@ jobs:
           if [ "${{ matrix.testcase }}" = "multizone_residential_hydronic" ]; then extra="--lumped-fit"; fi
           python -m bench.run_boptest --testcase "${{ matrix.testcase }}" --gate \
               --out "/tmp/gate_${{ matrix.testcase }}.json" $extra
+      - name: MCP BOPTEST smoke (twozone_apartment_hydronic)
+        if: matrix.testcase == 'twozone_apartment_hydronic'
+        env:
+          MOPRECONT_BOPTEST: "1"
+          MOPRECONT_BOPTEST_LIBDIR: /tmp/gflib
+        run: python -m pytest tests/test_mcp_server.py -q -k real_boptest_run
       - uses: actions/upload-artifact@v4
         if: always()
         with:

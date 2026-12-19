@@ -49,6 +49,12 @@ GATE_MAX_DELTA_COST_PCT = {
 }
 
 
+def cost_gate(testcase, delta_cost_pct):
+    limit = GATE_MAX_DELTA_COST_PCT.get(testcase)
+    passed = None if limit is None else bool(math.isfinite(delta_cost_pct) and delta_cost_pct <= limit)
+    return {"limit_delta_cost_pct": limit, "passed": passed}
+
+
 def build_house(n_zones, floor=False, emitter=None, area=25.0, year=1995):
     """Grey-box house with n_zones controlled zones (two floors, chain of neighbours)."""
     ets = emitter or (["floor"] if floor else ["radiator"])
@@ -491,24 +497,31 @@ def main():
            "start_day": args.start_day,
            "ident_days": args.ident_days, "eval_days": args.eval_days, "step_s": args.step,
            "fit": fit_block(sc, p_fit, gate_info, tau_est, tau_mass_h_fit, args.fit_candidate),
-           "baseline": kpi_base, "mpc": kpi_mpc,
+           "baseline": kpi_base, "mpc": kpi_mpc, "ok": True,
            "delta_energy_pct": 100 * (kpi_mpc["energy_kwh"] - kpi_base["energy_kwh"]) / kpi_base["energy_kwh"],
            "delta_cost_pct": 100 * (kpi_mpc["cost_eur"] - kpi_base["cost_eur"]) / kpi_base["cost_eur"],
            "logs": {"baseline": log_base, "mpc": log_mpc}}
+    gate_result = None
+    if args.gate:
+        gate_result = cost_gate(args.testcase, out["delta_cost_pct"])
+        passed = gate_result["passed"]
+        out["gate"] = gate_result
+        out["ok"] = passed is not False
     with open(args.out, "w") as f:
-        json.dump(out, f)
+        json.dump(_json_safe(out), f, allow_nan=False)
     print(f"\nenergy {kpi_base['energy_kwh']:.1f} -> {kpi_mpc['energy_kwh']:.1f} kWh "
           f"({out['delta_energy_pct']:+.1f} %), cost {kpi_base['cost_eur']:.2f} -> "
           f"{kpi_mpc['cost_eur']:.2f} EUR ({out['delta_cost_pct']:+.1f} %)")
     print(f"comfort Kh under: {kpi_base['kh_under']:.2f} -> {kpi_mpc['kh_under']:.2f}, "
           f"over: {kpi_base['kh_over']:.2f} -> {kpi_mpc['kh_over']:.2f}")
     print(f"results written to {args.out}")
-    if args.gate:
-        limit = GATE_MAX_DELTA_COST_PCT.get(args.testcase)
+    if gate_result is not None:
+        limit = gate_result["limit_delta_cost_pct"]
+        passed = gate_result["passed"]
         d = out["delta_cost_pct"]
-        if limit is None:
+        if passed is None:
             print(f"GATE {args.testcase}: no gate limit configured, skip")
-        elif d <= limit:
+        elif passed:
             print(f"GATE PASS {args.testcase}: delta_cost {d:+.1f}% <= {limit:+.1f}% limit")
         else:
             print(f"GATE FAIL {args.testcase}: delta_cost {d:+.1f}% > {limit:+.1f}% limit")

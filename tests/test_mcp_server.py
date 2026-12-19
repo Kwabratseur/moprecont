@@ -15,8 +15,9 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 
+from bench.mcp_client import main as client_main
 from bench.mcp_common import PROTOCOL_VERSION, ensure_token, load_token
-from bench.mcp_server import Handler, MCPServer, ReplayRunner
+from bench.mcp_server import Handler, MCPServer, ReplayRunner, validate_boptest_args
 
 
 @pytest.fixture
@@ -63,6 +64,66 @@ def rpc(method, params=None, request_id=1):
 
 def tool_call(name, arguments=None):
     return rpc("tools/call", {"name": name, "arguments": arguments or {}})
+
+
+def fake_boptest_process(monkeypatch, returncode=0, gate_passed=True):
+    calls = []
+
+    class Process:
+        pid = 1234
+
+        def __init__(self, command):
+            self.command = command
+            self.returncode = returncode
+
+        def wait(self, timeout):
+            def argument(name):
+                return self.command[self.command.index(name) + 1]
+
+            start_day = float(argument("--start-day"))
+            ident_days = float(argument("--ident-days"))
+            eval_days = float(argument("--eval-days"))
+            step = float(argument("--step"))
+            start = (start_day + ident_days) * 86400
+            count = int(eval_days * 86400 / step)
+            baseline, mpc = [], []
+            for index in range(count):
+                common = {
+                    "t": start + (index + 1) * step,
+                    "T": [20.0 + index * 0.01, 21.0 + index * 0.01],
+                    "q": 1000.0,
+                    "t_set": [21.0, 21.0],
+                    "price": 0.3,
+                }
+                baseline.append({**common, "P": 100.0})
+                mpc.append({**common, "P": 80.0, "sp": [21.0, 21.0], "sup": 35.0})
+            passed = gate_passed
+            report = {
+                "testcase": argument("--testcase"),
+                "scenario": {"name": argument("--scenario"), "tags": []},
+                "start_day": start_day, "ident_days": ident_days,
+                "eval_days": eval_days, "step_s": step,
+                "baseline": {"energy_kwh": 12.0, "kwh": 10.0, "cost_eur": 10.0,
+                             "kh_under": 4.0, "kh_over": 2.0},
+                "mpc": {"energy_kwh": 10.0, "kwh": 8.0, "cost_eur": 8.0,
+                        "kh_under": 3.0, "kh_over": 1.0},
+                "delta_energy_pct": -10.0,
+                "delta_cost_pct": -20.0 if passed else 20.0,
+                "ok": passed,
+                "logs": {"baseline": baseline, "mpc": mpc},
+            }
+            if "--gate" in self.command:
+                report["gate"] = {"limit_delta_cost_pct": 0.0, "passed": passed}
+            output = Path(argument("--out"))
+            output.write_text(json.dumps(report))
+            return self.returncode
+
+    def popen(command, **kwargs):
+        calls.append({"command": command, **kwargs})
+        return Process(command)
+
+    monkeypatch.setattr("bench.mcp_server.subprocess.Popen", popen)
+    return calls
 
 
 def test_token_is_private_and_reused(tmp_path):
@@ -124,13 +185,18 @@ def test_initialize_notification_list_and_ping(mcp):
     status, _, body = request(mcp)
     tools = json.loads(body)["result"]["tools"]
     assert [tool["name"] for tool in tools] == [
-        "scenarios_list", "replay_run", "runs_list", "run_get", "runs_compare",
+        "scenarios_list", "replay_run", "boptest_run", "runs_list", "run_get", "runs_compare",
     ]
-    assert tools[1]["inputSchema"]["additionalProperties"] is False
-    assert set(tools[1]["inputSchema"]["properties"]) == {"days", "step_s", "workers", "seed", "scenario"}
-    assert set(tools[3]["inputSchema"]["properties"]) == {
+    by_name = {tool["name"]: tool for tool in tools}
+    assert by_name["replay_run"]["inputSchema"]["additionalProperties"] is False
+    assert set(by_name["replay_run"]["inputSchema"]["properties"]) == {
+        "days", "step_s", "workers", "seed", "scenario",
+    }
+    assert set(by_name["run_get"]["inputSchema"]["properties"]) == {
         "run_id", "include_report", "series_offset", "series_limit",
     }
+    assert by_name["boptest_run"]["inputSchema"]["required"] == ["testcase"]
+    assert by_name["boptest_run"]["annotations"]["openWorldHint"] is True
     status, _, body = request(mcp, rpc("ping"))
     assert status == 200
     assert json.loads(body)["result"] == {}
@@ -153,6 +219,14 @@ def test_tool_validation_and_scenarios(mcp):
         ("run_get", {"run_id": "0123456789abcdef", "series_limit": 501}),
         ("runs_compare", {"run_ids": []}),
         ("runs_compare", {"run_ids": ["0123456789abcdef", "0123456789abcdef"]}),
+        ("boptest_run", {}),
+        ("boptest_run", {"testcase": "not_a_case"}),
+        ("boptest_run", {"testcase": "bestest_air", "step": 1000}),
+        ("boptest_run", {"testcase": "bestest_air", "eval_days": 8}),
+        ("boptest_run", {"testcase": "bestest_air", "start_day": 364}),
+        ("boptest_run", {"testcase": "bestest_air", "gate": "yes"}),
+        ("boptest_run", {"testcase": "bestest_air", "fit_candidate": "invalid"}),
+        ("boptest_run", {"testcase": "bestest_air", "path": "/tmp/x"}),
     ):
         _, _, body = request(mcp, tool_call(name, arguments))
         assert json.loads(body)["result"]["isError"] is True
@@ -223,6 +297,116 @@ def test_identical_real_replays_share_case_key_and_aggregate(mcp):
     )
 
 
+def test_boptest_mcp_run_builds_contract_and_aggregates(mcp, monkeypatch):
+    calls = fake_boptest_process(monkeypatch)
+    arguments = {
+        "testcase": "twozone_apartment_hydronic", "ident_days": 0.5,
+        "eval_days": 0.25, "gate": True, "fit_candidate": "prior",
+    }
+    _, _, first_body = request(mcp, tool_call("boptest_run", arguments))
+    first_result = json.loads(first_body)["result"]
+    assert first_result["isError"] is False, first_result
+    first = first_result["structuredContent"]
+    assert first["report"]["ok"] is True
+    assert first["report"]["gate"]["passed"] is True
+    assert first["contract_steps"] == 6
+    assert first["contract_meta"]["source"] == "boptest"
+    assert first["contract_meta"]["cost_basis"] == "realized_electric"
+    assert first["contract_meta"]["thermal_trajectories"] == "independent"
+    command = calls[0]["command"]
+    assert command[:3] == [sys.executable, "-m", "bench.run_boptest"]
+    assert "--gate" in command and "--no-fit" not in command
+    assert command[command.index("--fit-candidate") + 1] == "prior"
+    assert calls[0]["cwd"] == mcp.data / "runs" / first["run_id"]
+    manifest = json.loads((mcp.data / "runs" / first["run_id"] / "run.json").read_text())
+    assert manifest["status"] == "complete" and manifest["kind"] == "boptest"
+    assert manifest["report_ok"] is True and manifest["case_key"] == first["case_key"]
+    assert manifest["config"]["scenario_spec"]["start_day"] == 350.0
+    assert manifest["config"]["boptest_tag"] == "v0.6.0"
+
+    _, _, second_body = request(mcp, tool_call("boptest_run", arguments))
+    second = json.loads(second_body)["result"]["structuredContent"]
+    assert second["case_key"] == first["case_key"]
+    _, _, compared_body = request(mcp, tool_call("runs_compare", {
+        "run_ids": [first["run_id"], second["run_id"]],
+    }))
+    compared = json.loads(compared_body)["result"]["structuredContent"]
+    assert compared["aggregate"]["run_count"] == 2
+    assert compared["aggregate"]["comfort"]["comparable"] is True
+    assert compared["runs"][0]["report_cost"]["basis"] == "boptest_env_total"
+    assert compared["runs"][0]["contract_cost"]["basis"] == "realized_electric"
+    for body in (first_body, second_body, compared_body):
+        assert mcp.token not in body
+    assert mcp.token not in (mcp.data / "mcp_audit.jsonl").read_text()
+
+
+def test_boptest_gate_failure_is_a_complete_run(mcp, monkeypatch):
+    fake_boptest_process(monkeypatch, returncode=1, gate_passed=False)
+    _, _, body = request(mcp, tool_call("boptest_run", {
+        "testcase": "twozone_apartment_hydronic", "ident_days": 0.5, "eval_days": 0.25,
+    }))
+    result = json.loads(body)["result"]
+    assert result["isError"] is False, result
+    content = result["structuredContent"]
+    assert content["report"]["ok"] is False
+    assert content["report"]["gate"]["passed"] is False
+    manifest = json.loads((mcp.data / "runs" / content["run_id"] / "run.json").read_text())
+    assert manifest["status"] == "complete" and manifest["report_ok"] is False
+
+
+def test_boptest_missing_report_is_a_failed_run(mcp, monkeypatch):
+    class Process:
+        pid = 1234
+        returncode = 1
+
+        def __init__(self, command, **kwargs):
+            pass
+
+        def wait(self, timeout):
+            return self.returncode
+
+    monkeypatch.setattr("bench.mcp_server.subprocess.Popen", Process)
+    _, _, body = request(mcp, tool_call("boptest_run", {"testcase": "bestest_air"}))
+    result = json.loads(body)["result"]
+    assert result["isError"] is True
+    assert "no valid report" in result["content"][0]["text"]
+    listed = mcp.runner.registry.list()
+    assert listed["runs"][0]["status"] == "failed"
+    assert listed["runs"][0]["error_type"] == "ToolError"
+
+
+def test_boptest_gate_defaults_are_normalized():
+    config = validate_boptest_args({"testcase": "bestest_air", "start_day": 350})
+    assert config["start_day"] == 340.0
+    assert config["ident_days"] == 2.5
+    assert config["eval_days"] == 3.0
+    assert config["gate"] is True
+
+
+@pytest.mark.skipif(os.environ.get("MOPRECONT_BOPTEST") != "1", reason="real FMU smoke is opt-in")
+@pytest.mark.parametrize("gate", [False, True])
+def test_real_boptest_run(tmp_path, gate):
+    runner = ReplayRunner(tmp_path)
+    config = validate_boptest_args({
+        "testcase": "twozone_apartment_hydronic", "ident_days": 0.5,
+        "eval_days": 0.25, "gate": gate, "no_fit": True,
+    })
+    result = runner.boptest(config)
+    report = result["report"]
+    if gate:
+        assert isinstance(report["gate"]["passed"], bool)
+        assert report["ok"] is report["gate"]["passed"]
+    else:
+        assert report["ok"] is True
+    assert result["contract_steps"] == 6
+    assert result["contract_meta"]["thermal_trajectories"] == "independent"
+    manifest = json.loads((tmp_path / "runs" / result["run_id"] / "run.json").read_text())
+    assert manifest["status"] == "complete"
+    assert manifest["report_ok"] is report["ok"]
+    compared = runner.registry.compare([result["run_id"]])["runs"][0]
+    assert compared["comfort"]["comparable"] is True
+
+
 def test_rate_limit(mcp):
     mcp.runner.calls = deque([time.monotonic()] * 30)
     _, _, body = request(mcp, tool_call("scenarios_list"))
@@ -231,15 +415,42 @@ def test_rate_limit(mcp):
     assert "rate limit" in result["content"][0]["text"]
 
 
-def test_only_one_replay_at_a_time(mcp):
+def test_only_one_offline_run_at_a_time(mcp):
     assert mcp.runner.run_slot.acquire(blocking=False)
     try:
-        _, _, body = request(mcp, tool_call("replay_run", {"days": 0.05}))
+        _, _, replay_body = request(mcp, tool_call("replay_run", {"days": 0.05}))
+        _, _, boptest_body = request(mcp, tool_call("boptest_run", {"testcase": "bestest_air"}))
     finally:
         mcp.runner.run_slot.release()
-    result = json.loads(body)["result"]
-    assert result["isError"] is True
-    assert "another replay" in result["content"][0]["text"]
+    for body in (replay_body, boptest_body):
+        result = json.loads(body)["result"]
+        assert result["isError"] is True
+        assert "another offline run" in result["content"][0]["text"]
+
+
+def test_client_timeout_covers_bounded_boptest_runs(tmp_path, monkeypatch):
+    ensure_token(tmp_path)
+    captured = {}
+
+    class Response:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            return b'{"jsonrpc":"2.0","id":1,"result":{}}'
+
+    def urlopen(request, timeout):
+        captured["timeout"] = timeout
+        return Response()
+
+    monkeypatch.setattr("bench.mcp_client.urllib.request.urlopen", urlopen)
+    assert client_main(["--data", str(tmp_path), "ping"]) == 0
+    assert captured["timeout"] == 1250
 
 
 def test_client_reports_missing_token_without_traceback(tmp_path):
