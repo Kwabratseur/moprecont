@@ -252,6 +252,15 @@ def test_fit_block_persists_gate_and_tau():
     json.dumps(blk0, allow_nan=False)
 
 
+def test_cost_gate_is_machine_readable_and_rejects_non_finite_deltas():
+    assert rb.cost_gate("twozone_apartment_hydronic", -1.0) == {
+        "limit_delta_cost_pct": 0.0, "passed": True,
+    }
+    assert rb.cost_gate("twozone_apartment_hydronic", 1.0)["passed"] is False
+    assert rb.cost_gate("twozone_apartment_hydronic", float("nan"))["passed"] is False
+    assert rb.cost_gate("unknown", 1.0) == {"limit_delta_cost_pct": None, "passed": None}
+
+
 def test_horizon_stored_j_matches_terminal_term():
     """horizon_stored_j is the mass heat the terminal value prices: Cap @ (T_end - base_T_end)."""
     p = dict(P)

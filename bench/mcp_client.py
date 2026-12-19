@@ -40,7 +40,7 @@ def main(argv=None):
         request = urllib.request.Request(args.url, data=json.dumps(message).encode(),
                                          headers=common, method="POST")
         try:
-            with urllib.request.urlopen(request, timeout=320) as response:
+            with urllib.request.urlopen(request, timeout=1250) as response:
                 if response.status == 202:
                     return None
                 return json.loads(response.read())

@@ -1,4 +1,4 @@
-"""Authenticated, loopback-only MCP server for offline moprecont replay runs."""
+"""Authenticated, loopback-only MCP server for offline moprecont research runs."""
 import argparse
 import hmac
 import json
@@ -17,16 +17,19 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from moprecont import __version__
+from bench.boptest_env import BOPTEST_TAG, TESTCASES
+from bench.boptest_to_contract import convert as convert_boptest_contract
 from bench.mcp_common import DEFAULT_DATA, PROTOCOL_VERSION, ensure_token, token_file
 from bench.replay_to_contract import convert as convert_contract
 from bench.run_registry import (
     RUN_ID_RE, RegistryError, RunRegistry, hash_live_case_sequence, inspect_contract, make_case_key,
 )
-from bench.scenarios import list_scenarios, load_scenarios
+from bench.scenarios import DEFAULT_SCENARIO, get_scenario, list_scenarios, load_scenarios
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MAX_BODY = 1_000_000
 MAX_RUN_SECONDS = 300
+MAX_BOPTEST_SECONDS = 1200
 
 
 class ToolError(Exception):
@@ -61,6 +64,30 @@ def tool_definitions():
             },
             "annotations": {"readOnlyHint": False, "destructiveHint": False,
                             "idempotentHint": False, "openWorldHint": False},
+        },
+        {
+            "name": "boptest_run",
+            "title": "Run a bounded BOPTEST gate or evaluation",
+            "description": "Run identification and independent baseline/MPC BOPTEST trajectories. Requires the bench extra, FMU dependencies and possibly a one-time FMU download. Gate failure is returned as a completed report with report.ok=false. No Home Assistant I/O.",
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["testcase"],
+                "properties": {
+                    "testcase": {"type": "string", "enum": sorted(TESTCASES)},
+                    "scenario": {"type": "string", "enum": scenarios, "default": DEFAULT_SCENARIO},
+                    "start_day": {"type": "number", "minimum": 0, "maximum": 365},
+                    "ident_days": {"type": "number", "minimum": 0.5, "maximum": 3},
+                    "eval_days": {"type": "number", "minimum": 0.25, "maximum": 7},
+                    "step": {"type": "number", "enum": [900, 1800, 2700, 3600], "default": 3600},
+                    "gate": {"type": "boolean", "default": True},
+                    "fit_candidate": {"type": "string", "enum": ["auto", "no_anchor", "cm_target", "prior"], "default": "auto"},
+                    "no_fit": {"type": "boolean", "default": False},
+                    "lumped_fit": {"type": "boolean", "default": False},
+                },
+            },
+            "annotations": {"readOnlyHint": False, "destructiveHint": False,
+                            "idempotentHint": False, "openWorldHint": True},
         },
         {
             "name": "runs_list",
@@ -135,6 +162,13 @@ def _integer(args, key, default, minimum, maximum=None):
     return value
 
 
+def _boolean(args, key, default):
+    value = args.get(key, default)
+    if not isinstance(value, bool):
+        raise ToolError(f"{key} must be a boolean")
+    return value
+
+
 def validate_replay_args(args):
     if not isinstance(args, dict):
         raise ToolError("arguments must be an object")
@@ -161,6 +195,44 @@ def _unknown_args(args, allowed):
     unknown = sorted(set(args) - allowed)
     if unknown:
         raise ToolError(f"unknown arguments: {', '.join(unknown)}")
+
+
+def validate_boptest_args(args):
+    allowed = {"testcase", "scenario", "start_day", "ident_days", "eval_days", "step",
+               "gate", "fit_candidate", "no_fit", "lumped_fit"}
+    _unknown_args(args, allowed)
+    testcase = args.get("testcase")
+    if testcase not in TESTCASES:
+        raise ToolError(f"unknown testcase: {testcase}")
+    scenario = args.get("scenario", DEFAULT_SCENARIO)
+    if scenario not in list_scenarios():
+        raise ToolError(f"unknown scenario: {scenario}")
+    spec = get_scenario(scenario)
+    start_day = _number(args, "start_day", float(spec.get("start_day", 350.0)), 0, 365)
+    ident_days = _number(args, "ident_days", float(spec.get("ident_days", 3.0)), 0.5, 3)
+    eval_days = _number(args, "eval_days", float(spec.get("eval_days", 7.0)), 0.25, 7)
+    step = _number(args, "step", 3600, 900, 3600)
+    if step not in {900, 1800, 2700, 3600}:
+        raise ToolError("step must be one of 900, 1800, 2700 or 3600")
+    gate = _boolean(args, "gate", True)
+    fit_candidate = args.get("fit_candidate", "auto")
+    if fit_candidate not in {"auto", "no_anchor", "cm_target", "prior"}:
+        raise ToolError("invalid fit_candidate")
+    no_fit = _boolean(args, "no_fit", False)
+    lumped_fit = _boolean(args, "lumped_fit", False)
+    if gate:
+        ident_days = min(ident_days, 2.5)
+        eval_days = min(eval_days, 3.0)
+        if testcase == "bestest_air":
+            start_day = 340.0
+    if start_day + ident_days + eval_days > 365:
+        raise ToolError("start_day + ident_days + eval_days must not exceed 365")
+    return {
+        "testcase": testcase, "scenario": scenario, "scenario_spec": spec,
+        "start_day": start_day, "ident_days": ident_days, "eval_days": eval_days,
+        "step": step, "gate": gate, "fit_candidate": fit_candidate,
+        "no_fit": no_fit, "lumped_fit": lumped_fit, "boptest_tag": BOPTEST_TAG,
+    }
 
 
 def validate_runs_list_args(args):
@@ -235,6 +307,8 @@ class ReplayRunner:
                 return {"scenarios": load_scenarios()}
             if name == "replay_run":
                 return self.replay(*validate_replay_args(args))
+            if name == "boptest_run":
+                return self.boptest(validate_boptest_args(args))
             if name == "runs_list":
                 return self.registry.list(*validate_runs_list_args(args))
             if name == "run_get":
@@ -269,7 +343,7 @@ class ReplayRunner:
 
     def replay(self, days, step_s, workers, seed, scenario):
         if not self.run_slot.acquire(blocking=False):
-            raise ToolError("another replay is already running; retry when it finishes")
+            raise ToolError("another offline run is already running; retry when it finishes")
         run_id = uuid.uuid4().hex[:16]
         run_dir = self.runs / run_id
         manifest = None
@@ -338,6 +412,111 @@ class ReplayRunner:
                 "case_name": case_name,
                 "case_key": case_key,
                 "case_sha256": case_sha256,
+                "report": report,
+                "contract_meta": contract_summary["contract_meta"],
+                "contract_steps": contract_summary["contract_steps"],
+                "files": files,
+            }
+        except Exception as exc:
+            if manifest is not None:
+                manifest.update({
+                    "status": "failed",
+                    "completed_at": datetime.now(timezone.utc).isoformat(),
+                    "error_type": type(exc).__name__,
+                })
+                try:
+                    write_manifest(run_dir, manifest)
+                except OSError:
+                    pass
+            raise
+        finally:
+            self.run_slot.release()
+
+    def boptest(self, config):
+        if not self.run_slot.acquire(blocking=False):
+            raise ToolError("another offline run is already running; retry when it finishes")
+        run_id = uuid.uuid4().hex[:16]
+        run_dir = self.runs / run_id
+        manifest = None
+        try:
+            run_dir.mkdir()
+            report_path = run_dir / "report.json"
+            contract = run_dir / "contract.jsonl"
+            log_path = run_dir / "replay.log"
+            artifacts = {
+                "manifest": run_dir / "run.json", "report": report_path,
+                "contract": contract, "log": log_path,
+            }
+            files = {key: path.relative_to(self.data).as_posix() for key, path in artifacts.items()}
+            manifest = {
+                "manifest_version": 1,
+                "run_id": run_id,
+                "kind": "boptest",
+                "status": "running",
+                "case_name": config["testcase"],
+                "engine_version": __version__,
+                "created_at": datetime.now(timezone.utc).isoformat(),
+                "config": config,
+                "files": files,
+            }
+            write_manifest(run_dir, manifest)
+            cmd = [sys.executable, "-m", "bench.run_boptest",
+                   "--testcase", config["testcase"], "--scenario", config["scenario"],
+                   "--start-day", str(config["start_day"]),
+                   "--ident-days", str(config["ident_days"]),
+                   "--eval-days", str(config["eval_days"]),
+                   "--step", str(config["step"]),
+                   "--fit-candidate", config["fit_candidate"],
+                   "--out", str(report_path)]
+            if config["gate"]:
+                cmd.append("--gate")
+            if config["no_fit"]:
+                cmd.append("--no-fit")
+            if config["lumped_fit"]:
+                cmd.append("--lumped-fit")
+            with open(log_path, "w") as log:
+                proc = subprocess.Popen(
+                    cmd, cwd=run_dir, env=self._environment(), stdout=log,
+                    stderr=subprocess.STDOUT, start_new_session=os.name != "nt",
+                    creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) if os.name == "nt" else 0,
+                )
+                try:
+                    proc.wait(timeout=MAX_BOPTEST_SECONDS)
+                except subprocess.TimeoutExpired as exc:
+                    self._stop_process(proc)
+                    raise ToolError(f"boptest {run_id} exceeded {MAX_BOPTEST_SECONDS} seconds") from exc
+            if proc.returncode not in {0, 1} or (proc.returncode == 1 and not config["gate"]):
+                tail = log_path.read_text(errors="replace")[-2000:]
+                raise ToolError(f"boptest {run_id} failed: {tail}")
+            try:
+                report = json.loads(report_path.read_text())
+            except (OSError, ValueError) as exc:
+                tail = log_path.read_text(errors="replace")[-2000:]
+                raise ToolError(f"boptest {run_id} produced no valid report: {tail}") from exc
+            gate = report.get("gate")
+            if config["gate"] and (not isinstance(gate, dict) or "passed" not in gate):
+                raise ToolError(f"boptest {run_id} has no machine-readable gate result")
+            if proc.returncode == 1 and gate.get("passed") is not False:
+                tail = log_path.read_text(errors="replace")[-2000:]
+                raise ToolError(f"boptest {run_id} failed: {tail}")
+            if proc.returncode == 0 and config["gate"] and gate.get("passed") is False:
+                raise ToolError(f"boptest {run_id} returned an inconsistent gate status")
+            convert_boptest_contract(str(report_path), str(contract), case=run_id)
+            contract_summary, _ = inspect_contract(contract)
+            case_key = make_case_key(
+                "boptest", config["testcase"], config, contract_summary["goals_sha256"], __version__,
+            )
+            manifest.update({
+                "status": "complete",
+                "completed_at": datetime.now(timezone.utc).isoformat(),
+                "case_key": case_key,
+                "report_ok": report.get("ok") if isinstance(report.get("ok"), bool) else None,
+            })
+            write_manifest(run_dir, manifest)
+            return {
+                "run_id": run_id,
+                "case_name": config["testcase"],
+                "case_key": case_key,
                 "report": report,
                 "contract_meta": contract_summary["contract_meta"],
                 "contract_steps": contract_summary["contract_steps"],
