@@ -42,6 +42,10 @@
   #c-timeline:focus{filter:drop-shadow(0 0 2px var(--plan))}
   #windowbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;color:var(--dim);font-size:11px;margin-top:4px}
   #windowbar button{background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:3px 9px;cursor:pointer}
+  #playbackbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;color:var(--dim);font-size:11px;margin-top:7px}
+  #playbackbar button,#playbackbar select{background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:3px 9px;cursor:pointer}
+  #playback-scrubber{flex:1;min-width:180px;accent-color:var(--plan);cursor:pointer}
+  #playback-status{color:var(--txt);font-variant-numeric:tabular-nums}
   #time-window-label{color:var(--txt);font-variant-numeric:tabular-nums}
   .chips{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 6px}
   .chip{background:var(--panel2);border:1px solid var(--line);color:var(--txt);border-radius:14px;padding:2px 10px;font-size:12px;cursor:pointer}
@@ -150,9 +154,17 @@
     <div id="modes" style="font-size:12px;margin-bottom:6px;color:var(--txt)">…</div>
     <div id="ctllog" style="font:11px/1.5 ui-monospace,monospace;color:var(--dim);max-height:150px;overflow:auto;white-space:pre-wrap;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:6px 10px"></div>
   </section>
-  <section class="wide" id="time-window"><h2>Time window — drag empty axis to select · drag selection to pan · drag edges to resize</h2>
+  <section class="wide" id="time-window"><h2>Time window & historical playback — select/pan/resize the axis · scrub or play through cycles</h2>
     <canvas id="c-timeline" height="82" tabindex="0" role="group" aria-label="Time window. Arrow keys select and pan; Shift+Arrow resizes the right edge; Alt+Arrow resizes the left edge; Home resets."></canvas>
     <div id="windowbar"><span id="time-window-label" aria-live="polite">full run</span><button id="btn-window-reset" type="button">reset full run</button><span>historical charts/KPIs follow the window; live status/progress and plan horizon stay live</span></div>
+    <div id="playbackbar">
+      <button id="btn-playback" type="button">▶ play history</button>
+      <select id="playback-speed" aria-label="Playback speed in simulated hours per real second"><option value="1">1 h/s</option><option value="6">6 h/s</option><option value="24" selected>24 h/s</option><option value="72">72 h/s</option><option value="168">168 h/s</option></select>
+      <input id="playback-scrubber" type="range" min="0" max="0" value="0" step="1" aria-label="Historical cycle cursor">
+      <button id="btn-playback-live" type="button">go live</button>
+      <span id="playback-status" aria-live="polite">live edge · playback off</span>
+    </div>
+    <div style="color:var(--dim);font-size:11px;margin-top:4px">Playback moves only the synchronized historical base/MPC cursor and KPIs; it never pauses or steers the simulation. The plan horizon stays live.</div>
   </section>
   <section class="wide"><h2>Energy flow W — stacked (base + HP + EV − solar + battery) vs grid & baseline</h2><canvas id="c-power" height="220"></canvas>
     <div class="legend">
@@ -200,6 +212,7 @@ window.addEventListener("error", e => { const b = $("errbar"); b.style.display =
 window.addEventListener("unhandledrejection", e => { const b = $("errbar"); b.style.display = "block"; b.textContent = "unhandled rejection: " + (e.reason && (e.reason.stack || e.reason.message) || e.reason); });
 let data = [], doneRow = null, plan = null, rooms = [], roomSel = 0, lastLen = -1, planK = -1, POLL_MS = 1000, simPaused = false;
 let timeWindow = null, windowDrag = null;
+let playbackIndex = null, playbackPlaying = false, playbackSpeed = 24, playbackLastTick = 0;
 const COLORS = ["#6ea8fe", "#8CCB9B", "#f2994a", "#56ccf2", "#f2c94c", "#eb5757", "#b28dff"];
 const fmtT = t => new Date(t * 1000).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
 const fmtDT = t => new Date(t * 1000).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
@@ -243,6 +256,7 @@ $("btn-restart").onclick = async () => {
   $("simstat").textContent = "restarting with " + w + " workers…";
   try { await fetch("/api/restart?workers=" + w, { method: "POST" }); } catch (e) { $("simstat").textContent = "restart failed: " + e; }
   lastLen = -1; data = []; plan = null; planK = -1; timeWindow = null; windowDrag = null;
+  playbackIndex = null; playbackPlaying = false; updatePlaybackControls([]);
   pollStatus();
 };
 $("sel-speed").onchange = () => { POLL_MS = parseInt($("sel-speed").value, 10); };
@@ -427,12 +441,109 @@ function resizeWindow(win, edge, k, k0, k1) {
 function rowsInWindow(rows, win) {
   return win ? rows.filter(r => r.k >= win.lo && r.k <= win.hi) : rows;
 }
+function clampPlaybackIndex(index, length) {
+  if (!Number.isFinite(index) || !Number.isFinite(length) || length <= 0) return null;
+  return Math.max(0, Math.min(length - 1, Math.round(index)));
+}
+function rowIndexAtTime(rows, targetT) {
+  if (!rows.length) return null;
+  let lo = 0, hi = rows.length - 1, answer = 0;
+  while (lo <= hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (rows[mid].t <= targetT) { answer = mid; lo = mid + 1; }
+    else hi = mid - 1;
+  }
+  return answer;
+}
+function playbackTargetIndex(rows, currentIndex, elapsedSeconds, speed) {
+  const current = clampPlaybackIndex(currentIndex, rows.length);
+  if (current == null) return null;
+  const targetT = rows[current].t + Math.max(0, elapsedSeconds) * speed * 3600;
+  return rowIndexAtTime(rows, targetT);
+}
+function followCursorWindow(win, cursorK, k0, k1) {
+  if (!win || (cursorK >= win.lo && cursorK <= win.hi)) return win;
+  return panWindow(win, cursorK < win.lo ? cursorK - win.lo : cursorK - win.hi, k0, k1);
+}
 function timelineRows() {
   return data.filter(r => r.k != null && r.t != null);
 }
 function timelineScale(rows, w) {
   const k0 = rows[0].k, k1 = rows[rows.length - 1].k, x0 = 48, x1 = Math.max(49, w - 16);
   return { k0, k1, x0, x1, X: k => x0 + (x1 - x0) * (k - k0) / Math.max(1, k1 - k0) };
+}
+function playbackRow(rows) {
+  if (playbackIndex == null) return null;
+  const index = clampPlaybackIndex(playbackIndex, rows.length);
+  playbackIndex = index;
+  return index == null ? null : rows[index];
+}
+function updatePlaybackControls(rows) {
+  const scrubber = $("playback-scrubber");
+  scrubber.max = String(Math.max(0, rows.length - 1));
+  scrubber.value = String(playbackIndex == null ? Math.max(0, rows.length - 1) : playbackIndex);
+  scrubber.disabled = rows.length === 0;
+  const atEnd = playbackIndex != null && playbackIndex >= rows.length - 1;
+  $("btn-playback").textContent = playbackPlaying ? "⏸ pause playback" :
+    atEnd ? "↻ replay from start" : playbackIndex == null ? "▶ play history" : "▶ resume playback";
+  const cursor = playbackRow(rows);
+  $("playback-status").textContent = cursor ?
+    `${playbackPlaying ? "▶ playing" : "❚❚ paused"} · cycle ${cursor.k + 1}/${cursor.n} · ${fmtDT(cursor.t)} · ${playbackSpeed} sim h/s` :
+    `live edge · playback off · ${rows.length} cycles`;
+}
+function pausePlayback() {
+  playbackPlaying = false;
+  updatePlaybackControls(timelineRows());
+}
+function togglePlayback() {
+  const rows = timelineRows();
+  if (!rows.length) return;
+  if (playbackPlaying) { pausePlayback(); render(); return; }
+  if (playbackIndex == null || playbackIndex >= rows.length - 1) playbackIndex = 0;
+  playbackPlaying = true;
+  playbackLastTick = Date.now();
+  updatePlaybackControls(rows);
+  render();
+}
+function playbackTick() {
+  if (!playbackPlaying) return;
+  const rows = timelineRows();
+  if (!rows.length) { pausePlayback(); return; }
+  const now = Date.now(), elapsed = Math.max(0, (now - playbackLastTick) / 1000);
+  playbackLastTick = now;
+  const previous = playbackIndex;
+  if (playbackIndex == null) playbackIndex = 0;
+  const current = clampPlaybackIndex(playbackIndex, rows.length);
+  const targetT = rows[current].t + elapsed * playbackSpeed * 3600;
+  playbackIndex = playbackTargetIndex(rows, current, elapsed, playbackSpeed);
+  const ended = targetT >= rows[rows.length - 1].t;
+  if (ended) pausePlayback();
+  else updatePlaybackControls(rows);
+  if (previous !== playbackIndex || ended) render();
+}
+$("btn-playback").onclick = togglePlayback;
+$("btn-playback-live").onclick = () => { playbackIndex = null; pausePlayback(); render(); };
+$("playback-speed").onchange = () => {
+  playbackSpeed = Number($("playback-speed").value);
+  playbackLastTick = Date.now();
+  updatePlaybackControls(timelineRows());
+};
+$("playback-scrubber").oninput = () => {
+  playbackIndex = clampPlaybackIndex(Number($("playback-scrubber").value), timelineRows().length);
+  pausePlayback();
+  render();
+};
+function drawCursor(x, s, cursor, rows) {
+  if (!s || !cursor || !rows.length || cursor.k < rows[0].k || cursor.k > rows[rows.length - 1].k) return;
+  const X = s.X(cursor.k);
+  if (X < s.x0 || X > s.x1) return;
+  x.strokeStyle = V("--pv"); x.lineWidth = 1.2; x.setLineDash([4, 3]);
+  x.beginPath(); x.moveTo(X, s.y0); x.lineTo(X, s.y1); x.stroke(); x.setLineDash([]);
+  x.fillStyle = V("--pv"); x.fillRect(X - 2, s.y0, 4, 4);
+}
+function drawCursorPoint(x, s, cursor, key, color) {
+  if (!s || !cursor || !Number.isFinite(cursor[key])) return;
+  x.fillStyle = color; x.fillRect(s.X(cursor.k) - 2.5, s.Y(cursor[key]) - 2.5, 5, 5);
 }
 function renderTimeline(rows) {
   const [x, w, h] = canvas("c-timeline", 82), scale = timelineScale(rows, w), R = thin(rows);
@@ -451,6 +562,7 @@ function renderTimeline(rows) {
   x.fillRect(a, y0, Math.max(1, b - a), y1 - y0);
   x.fillStyle = V("--plan");
   x.fillRect(a - 2, y0, 4, y1 - y0); x.fillRect(b - 2, y0, 4, y1 - y0);
+  drawCursor(x, s, playbackRow(rows), rows);
 }
 function pointerPosition(c, e, rows) {
   const scale = timelineScale(rows, c.clientWidth), rect = c.getBoundingClientRect();
@@ -543,14 +655,17 @@ function renderBatteryTelemetry(t) {
 function render() {
   const allRows = timelineRows();
   if (!allRows.length) return;
-  const liveLast = allRows[allRows.length - 1];
+  const liveLast = allRows[allRows.length - 1], cursor = playbackRow(allRows);
   if (timeWindow) timeWindow = makeWindow(timeWindow.lo, timeWindow.hi, allRows[0].k, liveLast.k);
+  if (cursor && timeWindow) timeWindow = followCursorWindow(timeWindow, cursor.k, allRows[0].k, liveLast.k);
   let rows = rowsInWindow(allRows, timeWindow);
   if (!rows.length) { timeWindow = null; rows = allRows; }
-  const last = rows[rows.length - 1];
+  const windowLast = rows[rows.length - 1], last = cursor || windowLast;
   renderTimeline(allRows);
   $("time-window-label").textContent = (timeWindow ? "" : "full run · ") +
-    `${fmtDT(rows[0].t)} — ${fmtDT(last.t)} · ${rows.length} cycles`;
+    `${fmtDT(rows[0].t)} — ${fmtDT(windowLast.t)} · ${rows.length} cycles` +
+    (cursor ? ` · cursor ${fmtDT(cursor.t)} (cycle ${cursor.k + 1})` : "");
+  updatePlaybackControls(allRows);
   if (!rooms.length && last.measured) rooms = Object.keys(last.measured);
   if (roomSel >= rooms.length) roomSel = 0;
   const zoneNames = Object.keys(last.setpoints || {});
@@ -610,7 +725,11 @@ function render() {
       R.forEach(r => { if (r.soc_pct == null) return; x.lineTo(socS.X(r.k), socS.Y(r.soc_pct)); });
       x.stroke();
       x.fillStyle = V("--soc"); x.fillText("SoC%", s.x1 + 4, s.y0 + 8);
-    } }
+    }
+    drawCursor(x, s, cursor, rows);
+    drawCursorPoint(x, s, cursor, "grid_w", V("--grid"));
+    drawCursorPoint(x, s, cursor, "grid_base_w", V("--base"));
+  }
   // ---- weather
   { const [x, w, h] = canvas("c-weather", 150); const s = scales(R, "t_out", w, h, { l: 34, r: 40, t: 8, b: 18 });
     if (s) { axes(x, s, "°C", R);
@@ -618,10 +737,15 @@ function render() {
       const s2 = scales(R, "solar", w, h, { l: 34, r: 40, t: 8, b: 18 });
       x.strokeStyle = V("--pv"); x.globalAlpha = .8; x.beginPath();
       R.forEach(r => { if (r.solar == null) return; x.lineTo(s.X(r.k), s2.Y(r.solar)); });
-      x.stroke(); x.globalAlpha = 1; } }
+      x.stroke(); x.globalAlpha = 1; }
+    drawCursor(x, s, cursor, rows);
+  }
   // ---- price
   { const [x, w, h] = canvas("c-price", 130); const s = scales(R, "price", w, h, { l: 34, r: 8, t: 8, b: 18 });
-    if (s) { axes(x, s, "€/kWh", R); line(x, s, R, "price", V("--price")); } }
+    if (s) { axes(x, s, "€/kWh", R); line(x, s, R, "price", V("--price")); }
+    drawCursor(x, s, cursor, rows);
+    drawCursorPoint(x, s, cursor, "price", V("--price"));
+  }
   // ---- cost plan vs base (+ savings fill)
   { const [x, w, h] = canvas("c-cost", 160); const s = scales(R, "cost_plan", w, h, { l: 44, r: 8, t: 8, b: 18 });
     if (s) { axes(x, s, "€", R);
@@ -630,7 +754,11 @@ function render() {
       [...R].reverse().forEach(r => { if (r.cost_base != null) x.lineTo(s.X(r.k), s.Y(r.cost_base)); });
       x.closePath(); x.fill();
       line(x, s, R, "cost_base", V("--base"), 1.6);
-      line(x, s, R, "cost_plan", V("--plan"), 1.8); } }
+      line(x, s, R, "cost_plan", V("--plan"), 1.8); }
+    drawCursor(x, s, cursor, rows);
+    drawCursorPoint(x, s, cursor, "cost_base", V("--base"));
+    drawCursorPoint(x, s, cursor, "cost_plan", V("--plan"));
+  }
   // ---- rooms
   { const [x, w, h] = canvas("c-rooms", 200);
     const tlo = Math.min(...rows.map(r => Math.min(...Object.values(r.measured || {}).filter(v => v != null))).filter(v => v != null));
@@ -656,7 +784,9 @@ function render() {
       b.setAttribute("aria-pressed", i === roomSel); b.style.borderColor = COLORS[i % COLORS.length];
       b.onclick = () => { roomSel = i; render(); }; ch.append(b); });
     $("roomlegend").innerHTML = rooms.map((r, i) => `<span><i style="background:${COLORS[i % COLORS.length]}"></i>${r}</span>`).join("") +
-      `<span><i style="background:var(--price)"></i>${zn} setpoint</span><span><i style="background:rgba(226,103,90,.5)"></i>comfort band</span>`; }
+      `<span><i style="background:var(--price)"></i>${zn} setpoint</span><span><i style="background:rgba(226,103,90,.5)"></i>comfort band</span>`;
+    drawCursor(x, rs, cursor, rows);
+  }
   // ---- performance section
   { const stats = $("perfstats"); stats.innerHTML =
       `<span class="stat"><span class="l">COP now</span><b>${num(last.cop_now, 2)}</b></span>` +
@@ -671,7 +801,11 @@ function render() {
         line(x, s, R, "hp_th_w", V("--pv"), 1.6);
         line(x, s, R, "hp_el_w", V("--plan"), 1.6);
         line(x, s, R, "hp_base_w", V("--base"), 1.2, [6, 4]);
-        line(x, s, R, "hp_meas_w", V("--price"), 1.2); } }
+        line(x, s, R, "hp_meas_w", V("--price"), 1.2); }
+      drawCursor(x, s, cursor, rows);
+      drawCursorPoint(x, s, cursor, "hp_base_w", V("--base"));
+      drawCursorPoint(x, s, cursor, "hp_el_w", V("--plan"));
+    }
     { const [x, w, h] = canvas("c-cop", 150); const s = scales(R, "cop_now", w, h, { l: 34, r: 40, t: 8, b: 18 });
       if (s) { axes(x, s, "COP", R);
         line(x, s, R, "cop_now", V("--plan"), 1.8);
@@ -683,19 +817,24 @@ function render() {
           x.strokeStyle = V("--water"); x.lineWidth = 1.4; x.beginPath();
           R.forEach(r => { if (r.tw_now == null) return; x.lineTo(twS.X(r.k), twS.Y(r.tw_now)); });
           x.stroke();
-        } } }
+        } }
+      drawCursor(x, s, cursor, rows);
+      drawCursorPoint(x, s, cursor, "cop_now", V("--plan"));
+    }
     { const [x, w, h] = canvas("c-rmse", 150); const rrows = R.filter(r => r.rmse);
       if (rrows.length) { const s = arrScales(rrows, "rmse", 0, w, h, { l: 34, r: 8, t: 8, b: 18 });
         if (s) { axes(x, s, "°C", rrows);
           zoneNames.forEach((zn, i) => lineArr(x, s, rrows, "rmse", i, COLORS[i % COLORS.length], 1.6));
-          $("rmselegend").innerHTML = zoneNames.map((zn, i) => `<span><i style="background:${COLORS[i % COLORS.length]}"></i>${zn}</span>`).join(""); } }
+          $("rmselegend").innerHTML = zoneNames.map((zn, i) => `<span><i style="background:${COLORS[i % COLORS.length]}"></i>${zn}</span>`).join("");
+          drawCursor(x, s, cursor, rrows); } }
       else { x.fillStyle = V("--dim"); x.font = "12px sans-serif"; x.fillText("no residuals yet…", 10, 20); } }
     { const [x, w, h] = canvas("c-res", 150); const rrows = R.filter(r => r.res).slice(-600);
       if (rrows.length > 1) { const s = arrScales(rrows, "res", 0, w, h, { l: 34, r: 8, t: 8, b: 18 });
         if (s) { axes(x, s, "°C", rrows, 4);
           hline(x, s, 0, V("--dim"), [2, 3]);
           zoneNames.forEach((zn, i) => lineArr(x, s, rrows, "res", i, COLORS[i % COLORS.length], 1.2));
-          $("reslegend").innerHTML = zoneNames.map((zn, i) => `<span><i style="background:${COLORS[i % COLORS.length]}"></i>${zn}</span>`).join(""); } }
+          $("reslegend").innerHTML = zoneNames.map((zn, i) => `<span><i style="background:${COLORS[i % COLORS.length]}"></i>${zn}</span>`).join("");
+          drawCursor(x, s, cursor, rrows); } }
       else { x.fillStyle = V("--dim"); x.font = "12px sans-serif"; x.fillText("no residuals yet…", 10, 20); } }
   }
   // ---- plan horizon
@@ -739,6 +878,8 @@ function render() {
     `  ·  incidents: ${last.incidents ?? 0}  ·  cycle ${num(last.cycle_s, 1)} s` +
     (last.done ? `\n\nDONE — ok=${last.report.ok}, cost ${last.report.cost_plan} vs ${last.report.cost_base} EUR (${last.report.delta_cost_pct}%), ${last.report.seconds}s wall, workers=${last.report.workers ?? 1}` : "");
 }
+updatePlaybackControls([]);
+setInterval(playbackTick, 100);
 poll(); pollStatus(); loadGoals();
 </script>
 </body>

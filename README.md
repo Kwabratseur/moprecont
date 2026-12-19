@@ -87,8 +87,11 @@ Open the loopback URL printed by the command. The server only binds to `127.0.0.
 serves an allowlist of UI/API routes and requires same-origin POST requests for control actions.
 The timeline selects the historical chart/KPI window: drag empty space to select, drag the selection
 to pan, drag either edge to resize, or use the keyboard/reset control. Historical charts/KPIs follow
-the window; live status/progress and the plan horizon stay live. Pause/resume uses POSIX process
-signals and is therefore not available on Windows.
+the window; live status/progress and the plan horizon stay live. Separate playback controls provide
+play/pause, simulated-hours-per-second speed, a cycle scrobber and go-live. Playback moves one
+synchronized historical base/MPC cursor and its KPIs without steering or pausing the simulation.
+Pause/resume of the simulation itself uses POSIX process signals and is therefore not available on
+Windows.
 
 Runtime files are written outside the installed package, by default to `~/.moprecont/replay`.
 Use `--data /writable/path` or `MOPRECONT_REPLAY_DIR` to change that location. The directory holds
