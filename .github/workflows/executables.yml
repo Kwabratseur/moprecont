@@ -1,0 +1,61 @@
+name: executables
+
+on:
+  pull_request:
+    paths:
+      - "bench/app.py"
+      - "bench/runtime.py"
+      - "bench/replay.py"
+      - "bench/serve.py"
+      - "bench/replay_live.html"
+      - "bench/data/**"
+      - "src/**"
+      - "tools/build_executable.py"
+      - "tools/smoke_executable.py"
+      - "pyproject.toml"
+      - ".github/workflows/executables.yml"
+  push:
+    branches: [main]
+    paths:
+      - "bench/app.py"
+      - "bench/runtime.py"
+      - "bench/replay.py"
+      - "bench/serve.py"
+      - "bench/replay_live.html"
+      - "bench/data/**"
+      - "src/**"
+      - "tools/build_executable.py"
+      - "tools/smoke_executable.py"
+      - "pyproject.toml"
+      - ".github/workflows/executables.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -e '.[executables]'
+      - run: python tools/build_executable.py
+      - shell: bash
+        run: |
+          executable="dist/executable/moprecont-replay"
+          if [[ "${{ runner.os }}" == "Windows" ]]; then executable="$executable.exe"; fi
+          python tools/smoke_executable.py "$executable"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: moprecont-replay-${{ runner.os }}
+          path: |
+            dist/executable/moprecont-replay
+            dist/executable/moprecont-replay.exe
+          if-no-files-found: error

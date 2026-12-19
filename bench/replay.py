@@ -39,6 +39,7 @@ from contextlib import contextmanager
 
 import numpy as np
 
+from bench.runtime import replay_command
 from moprecont import simcase
 from moprecont.engine import EngineCore
 from moprecont.house import StatesView, effective_config
@@ -347,7 +348,6 @@ def run_parallel(args, n, sc_name=None):
     """
     import os
     import subprocess
-    import sys
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     nw = max(1, min(args.workers, int((os.cpu_count() or 4) * 0.75), n))
     edges = np.linspace(0, n, nw + 1).astype(int)
@@ -362,9 +362,10 @@ def run_parallel(args, n, sc_name=None):
     env["PYTHONPATH"] = os.pathsep.join(pythonpath)
     procs = []
     for w in range(nw):
-        cmd = [sys.executable, "-m", "bench.replay", "--days", str(args.days), "--step-s", str(args.step_s),
-               "--seed", str(args.seed), "--slice", f"{edges[w]}:{edges[w + 1] - edges[w]}",
-               "--live", parts[w], "--out", reps[w]] + (["--outlook"] if args.outlook else []) \
+        cmd = replay_command(["--days", str(args.days), "--step-s", str(args.step_s),
+                              "--seed", str(args.seed), "--slice", f"{edges[w]}:{edges[w + 1] - edges[w]}",
+                              "--live", parts[w], "--out", reps[w]]) \
+              + (["--outlook"] if args.outlook else []) \
               + (["--scenario", args.scenario] if getattr(args, "scenario", None) else [])
         with open(os.path.join(base, f".worker{w}.log"), "w") as log:
             procs.append(subprocess.Popen(cmd, cwd=base, env=env, stdout=log, stderr=subprocess.STDOUT))

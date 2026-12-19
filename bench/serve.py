@@ -18,6 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from bench.runtime import replay_command
 from moprecont import simcase
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -103,9 +104,9 @@ def start_replay(workers):
             os.remove(path)
         except FileNotFoundError:
             pass
-    cmd = [sys.executable, "-m", "bench.replay", "--days", str(CTL.days),
-           "--step-s", str(CTL.step_s), "--workers", str(workers),
-           "--live", LIVE, "--out", OUT]
+    cmd = replay_command(["--days", str(CTL.days),
+                          "--step-s", str(CTL.step_s), "--workers", str(workers),
+                          "--live", LIVE, "--out", OUT])
     if CTL.scenario:
         cmd += ["--scenario", CTL.scenario]
     if CTL.outlook:
