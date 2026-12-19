@@ -123,9 +123,14 @@ def test_initialize_notification_list_and_ping(mcp):
     assert body == ""
     status, _, body = request(mcp)
     tools = json.loads(body)["result"]["tools"]
-    assert [tool["name"] for tool in tools] == ["scenarios_list", "replay_run"]
+    assert [tool["name"] for tool in tools] == [
+        "scenarios_list", "replay_run", "runs_list", "run_get", "runs_compare",
+    ]
     assert tools[1]["inputSchema"]["additionalProperties"] is False
     assert set(tools[1]["inputSchema"]["properties"]) == {"days", "step_s", "workers", "seed", "scenario"}
+    assert set(tools[3]["inputSchema"]["properties"]) == {
+        "run_id", "include_report", "series_offset", "series_limit",
+    }
     status, _, body = request(mcp, rpc("ping"))
     assert status == 200
     assert json.loads(body)["result"] == {}
@@ -142,6 +147,15 @@ def test_tool_validation_and_scenarios(mcp):
         assert result["isError"] is True
     _, _, body = request(mcp, tool_call("scenarios_list", {"unexpected": True}))
     assert json.loads(body)["result"]["isError"] is True
+    for name, arguments in (
+        ("runs_list", {"limit": 0}),
+        ("run_get", {"run_id": "../0123456789abc"}),
+        ("run_get", {"run_id": "0123456789abcdef", "series_limit": 501}),
+        ("runs_compare", {"run_ids": []}),
+        ("runs_compare", {"run_ids": ["0123456789abcdef", "0123456789abcdef"]}),
+    ):
+        _, _, body = request(mcp, tool_call(name, arguments))
+        assert json.loads(body)["result"]["isError"] is True
     _, _, body = request(mcp, tool_call("scenarios_list"))
     result = json.loads(body)["result"]
     assert result["isError"] is False
@@ -168,7 +182,27 @@ def test_real_replay_returns_contract_and_leaks_no_token(mcp):
     contract = [json.loads(line) for line in (run_dir / "contract.jsonl").read_text().splitlines()]
     assert contract[0]["meta"]["case"] == content["run_id"]
     assert len(contract) == 2
+    assert len(content["case_key"]) == 64
+    manifest = json.loads((run_dir / "run.json").read_text())
+    assert manifest["status"] == "complete" and manifest["case_key"] == content["case_key"]
     assert mcp.token not in body
+
+    _, _, listed_body = request(mcp, tool_call("runs_list"))
+    listed = json.loads(listed_body)["result"]["structuredContent"]
+    assert listed["total"] == 1 and listed["runs"][0]["run_id"] == content["run_id"]
+    assert listed["runs"][0]["status"] == "complete"
+    _, _, get_body = request(mcp, tool_call("run_get", {
+        "run_id": content["run_id"], "include_report": False, "series_limit": 1,
+    }))
+    got = json.loads(get_body)["result"]["structuredContent"]
+    assert "report" not in got and got["series"]["total"] == 1
+    assert len(got["series"]["steps"]) == 1
+    _, _, compare_body = request(mcp, tool_call("runs_compare", {"run_ids": [content["run_id"]]}))
+    compared = json.loads(compare_body)["result"]["structuredContent"]
+    assert compared["runs"][0]["contract_cost"]["basis"] == "plan_horizon_kpi"
+    assert compared["runs"][0]["comfort"]["comparable"] is False
+    for response_body in (listed_body, get_body, compare_body):
+        assert mcp.token not in response_body
     assert mcp.token not in (mcp.data / "mcp_audit.jsonl").read_text()
     assert mcp.token not in (run_dir / "replay.log").read_text()
 

@@ -69,6 +69,22 @@ JSONL (UTF-8, één JSON-object per regel):
     kost- en comfortaggregatie is niet toegestaan zolang de replay geen eigen onafhankelijke
     thermische trajecten heeft.
 
+## Runregistry en aggregatie
+
+De MCP-runregistry (`bench/run_registry.py`) leest alleen vaste artefactnamen onder
+`<data>/runs/<16-hex-id>/` en volgt geen symlinks. Nieuwe runs hebben een `run.json`-manifest met
+status, configuratie en een `case_key`: een SHA-256 over source, case-naam, engine-versie,
+configuratie en de hash van de goals-reeks uit het contract. Meerdere runs aggregeert
+`runs_compare` alleen bij een gelijke `case_key` én gelijke contractsemantiek. Oudere runs zonder
+manifest blijven afzonderlijk raadpleegbaar, maar worden niet geaggregeerd.
+
+De kostenvergelijking gebruikt de laatste `cost_cum` per series alleen als base en MPC die op
+hetzelfde tijdstip hebben; ontbrekende of verschoven eindpunten worden geweigerd. Bij replay blijft
+het delta expliciet een `plan_horizon_kpi` en geen gerealiseerde besparing. Comfort wordt alleen
+vergeleken bij `thermal_trajectories: "independent"` én aanwezigheid van de BOPTEST baseline/MPC
+comfort-KPI's in het rapport; uit gedeelde temperatuurreeksen wordt geen tegenfactueel comfort
+afgeleid.
+
 ## Optionele velden (v1-uitbreiding, increment 2a)
 
 Naast de kernvelden uit "Formaat" mag een series extra velden bevatten; de UI negeert
