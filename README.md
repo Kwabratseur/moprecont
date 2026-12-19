@@ -138,9 +138,9 @@ documented below. BOPTEST/FMU dependencies are separate: install `moprecont[benc
 ### Local MCP research server
 
 The replay extra also installs an authenticated MCP 2025-11-25 Streamable HTTP server. It exposes
-`scenarios_list`, `replay_run`, `boptest_run`, `runs_list`, `run_get` and `runs_compare`, and returns
-contract-v1.1 artifacts. `boptest_run` additionally requires the bench extra and FMU runtime
-dependencies. The server does not connect to Home Assistant or expose live household data.
+`scenarios_list`, `replay_run`, `boptest_run`, `boptest_sweep`, `runs_list`, `run_get` and
+`runs_compare`, and returns contract-v1.1 artifacts. Both BOPTEST tools additionally require the
+bench extra and FMU runtime dependencies. The server does not connect to Home Assistant or expose live household data.
 
 ```bash
 moprecont-mcp --data ./mcp-runtime
@@ -150,6 +150,8 @@ moprecont-mcp-client --data ./mcp-runtime tools/call \
   '{"name":"replay_run","arguments":{"days":0.25,"workers":2}}'
 moprecont-mcp-client --data ./mcp-runtime tools/call \
   '{"name":"boptest_run","arguments":{"testcase":"twozone_apartment_hydronic","ident_days":0.5,"eval_days":0.25,"no_fit":true,"gate":false}}'
+moprecont-mcp-client --data ./mcp-runtime tools/call \
+  '{"name":"boptest_sweep","arguments":{"testcase":"twozone_apartment_hydronic","variants":[{"scenario":"custom_cold_week"},{"scenario":"official_constant"}]}}'
 moprecont-mcp-client --data ./mcp-runtime tools/call '{"name":"runs_list","arguments":{}}'
 moprecont-mcp-client --data ./mcp-runtime tools/call \
   '{"name":"run_get","arguments":{"run_id":"0123456789abcdef","series_limit":100}}'
@@ -174,8 +176,10 @@ The server binds only to `127.0.0.1`/`localhost` (default port 8766), validates 
 requires a bearer token. The token is generated in `<data>/mcp_token` with owner-only permissions;
 keep that file private. Runs and a token-free audit log are stored under `<data>`. The default limits
 are one offline run at a time, 30 tool calls per minute, five minutes and two simulated days per
-replay, and twenty minutes and ten simulated days per BOPTEST run. `boptest_run` allowlists the
-existing cases, scenarios and step sizes; its first use may download the pinned FMU. A failed gate
+replay, and twenty minutes and ten simulated days per BOPTEST run. `boptest_sweep` compares one
+to four variants sequentially within that same twenty-minute total deadline and run slot. Both
+BOPTEST tools allowlist the existing cases, scenarios and step sizes; their first use may download
+the pinned FMU. A failed gate
 returns a completed report with `ok: false` and `gate.passed: false`, so its artifacts remain
 inspectable. The bundled client waits up to 1250 seconds for these synchronous calls; other MCP
 clients may need a longer timeout. This is a loopback server for local clients and tests, not a

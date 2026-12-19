@@ -82,7 +82,9 @@ contractsemantiek worden `side_by_side` teruggegeven met `aggregate: null` en no
 opgeteld; incompatibele semantiek wordt geweigerd. Oudere runs zonder manifest blijven afzonderlijk
 raadpleegbaar, maar worden niet geaggregeerd. `boptest_run` accepteert alleen bestaande cases en
 scenario's binnen vaste tijd- en stapgrenzen; een mislukte gate is een compleet rapport met
-`ok: false` en `gate.passed: false`, geen verloren runner-resultaat.
+`ok: false` en `gate.passed: false`, geen verloren runner-resultaat. `boptest_sweep` draait 1..4
+varianten sequentieel onder één gedeelde run-slot en een totaaldeadline van 1200 seconden, en geeft
+de geordende `run_ids` met dezelfde registry-vergelijking terug.
 
 De kostenvergelijking gebruikt de laatste `cost_cum` per series alleen als base en MPC die op
 hetzelfde tijdstip hebben; ontbrekende of verschoven eindpunten worden geweigerd. Bij replay blijft

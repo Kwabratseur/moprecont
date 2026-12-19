@@ -30,10 +30,28 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MAX_BODY = 1_000_000
 MAX_RUN_SECONDS = 300
 MAX_BOPTEST_SECONDS = 1200
+MAX_SWEEP_SECONDS = 1200
 
 
 class ToolError(Exception):
     pass
+
+
+def _boptest_properties(scenarios, include_testcase=True):
+    properties = {
+        "scenario": {"type": "string", "enum": scenarios, "default": DEFAULT_SCENARIO},
+        "start_day": {"type": "number", "minimum": 0, "maximum": 365},
+        "ident_days": {"type": "number", "minimum": 0.5, "maximum": 3},
+        "eval_days": {"type": "number", "minimum": 0.25, "maximum": 7},
+        "step": {"type": "number", "enum": [900, 1800, 2700, 3600], "default": 3600},
+        "gate": {"type": "boolean", "default": True},
+        "fit_candidate": {"type": "string", "enum": ["auto", "no_anchor", "cm_target", "prior"], "default": "auto"},
+        "no_fit": {"type": "boolean", "default": False},
+        "lumped_fit": {"type": "boolean", "default": False},
+    }
+    if include_testcase:
+        return {"testcase": {"type": "string", "enum": sorted(TESTCASES)}, **properties}
+    return properties
 
 
 def tool_definitions():
@@ -73,17 +91,29 @@ def tool_definitions():
                 "type": "object",
                 "additionalProperties": False,
                 "required": ["testcase"],
+                "properties": _boptest_properties(scenarios),
+            },
+            "annotations": {"readOnlyHint": False, "destructiveHint": False,
+                            "idempotentHint": False, "openWorldHint": True},
+        },
+        {
+            "name": "boptest_sweep",
+            "title": "Run a bounded BOPTEST variant matrix",
+            "description": "Run 1..4 variants sequentially with one shared 1200 second deadline and one run slot. Returns ordered variants/run_ids and the registry comparison; identical cases aggregate, distinct cases remain side-by-side. Requires the bench extra and FMU runtime. No Home Assistant I/O.",
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["testcase", "variants"],
                 "properties": {
                     "testcase": {"type": "string", "enum": sorted(TESTCASES)},
-                    "scenario": {"type": "string", "enum": scenarios, "default": DEFAULT_SCENARIO},
-                    "start_day": {"type": "number", "minimum": 0, "maximum": 365},
-                    "ident_days": {"type": "number", "minimum": 0.5, "maximum": 3},
-                    "eval_days": {"type": "number", "minimum": 0.25, "maximum": 7},
-                    "step": {"type": "number", "enum": [900, 1800, 2700, 3600], "default": 3600},
-                    "gate": {"type": "boolean", "default": True},
-                    "fit_candidate": {"type": "string", "enum": ["auto", "no_anchor", "cm_target", "prior"], "default": "auto"},
-                    "no_fit": {"type": "boolean", "default": False},
-                    "lumped_fit": {"type": "boolean", "default": False},
+                    "variants": {
+                        "type": "array", "minItems": 1, "maxItems": 4,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "properties": _boptest_properties(scenarios, include_testcase=False),
+                        },
+                    },
                 },
             },
             "annotations": {"readOnlyHint": False, "destructiveHint": False,
@@ -235,6 +265,22 @@ def validate_boptest_args(args):
     }
 
 
+def validate_boptest_sweep_args(args):
+    _unknown_args(args, {"testcase", "variants"})
+    testcase = args.get("testcase")
+    if testcase not in TESTCASES:
+        raise ToolError(f"unknown testcase: {testcase}")
+    variants = args.get("variants")
+    if not isinstance(variants, list) or not 1 <= len(variants) <= 4:
+        raise ToolError("variants must contain between 1 and 4 objects")
+    configs = []
+    for variant in variants:
+        if not isinstance(variant, dict) or "testcase" in variant:
+            raise ToolError("each variant must be an object without its own testcase")
+        configs.append(validate_boptest_args({"testcase": testcase, **variant}))
+    return configs
+
+
 def validate_runs_list_args(args):
     _unknown_args(args, {"offset", "limit"})
     return (_integer(args, "offset", 0, 0, 1_000_000),
@@ -309,6 +355,8 @@ class ReplayRunner:
                 return self.replay(*validate_replay_args(args))
             if name == "boptest_run":
                 return self.boptest(validate_boptest_args(args))
+            if name == "boptest_sweep":
+                return self.boptest_sweep(validate_boptest_sweep_args(args))
             if name == "runs_list":
                 return self.registry.list(*validate_runs_list_args(args))
             if name == "run_get":
@@ -433,7 +481,10 @@ class ReplayRunner:
             self.run_slot.release()
 
     def boptest(self, config):
-        if not self.run_slot.acquire(blocking=False):
+        return self._boptest(config, MAX_BOPTEST_SECONDS, locked=False)
+
+    def _boptest(self, config, timeout, locked):
+        if not locked and not self.run_slot.acquire(blocking=False):
             raise ToolError("another offline run is already running; retry when it finishes")
         run_id = uuid.uuid4().hex[:16]
         run_dir = self.runs / run_id
@@ -481,10 +532,10 @@ class ReplayRunner:
                     creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) if os.name == "nt" else 0,
                 )
                 try:
-                    proc.wait(timeout=MAX_BOPTEST_SECONDS)
+                    proc.wait(timeout=timeout)
                 except subprocess.TimeoutExpired as exc:
                     self._stop_process(proc)
-                    raise ToolError(f"boptest {run_id} exceeded {MAX_BOPTEST_SECONDS} seconds") from exc
+                    raise ToolError(f"boptest {run_id} exceeded {round(timeout)} seconds") from exc
             if proc.returncode not in {0, 1} or (proc.returncode == 1 and not config["gate"]):
                 tail = log_path.read_text(errors="replace")[-2000:]
                 raise ToolError(f"boptest {run_id} failed: {tail}")
@@ -534,6 +585,27 @@ class ReplayRunner:
                 except OSError:
                     pass
             raise
+        finally:
+            if not locked:
+                self.run_slot.release()
+
+    def boptest_sweep(self, configs):
+        if not self.run_slot.acquire(blocking=False):
+            raise ToolError("another offline run is already running; retry when it finishes")
+        deadline = time.monotonic() + MAX_SWEEP_SECONDS
+        run_ids = []
+        try:
+            for config in configs:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise ToolError(f"boptest sweep exceeded {MAX_SWEEP_SECONDS} seconds")
+                result = self._boptest(config, remaining, locked=True)
+                run_ids.append(result["run_id"])
+            return {
+                "variants": configs,
+                "run_ids": run_ids,
+                "comparison": self.registry.compare(run_ids),
+            }
         finally:
             self.run_slot.release()
 
