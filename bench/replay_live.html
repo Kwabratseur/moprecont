@@ -93,7 +93,8 @@
   #goals .inline-l input[type=checkbox]{width:auto}
   #battery-readback,#ev-readback,#device-readback{font:11px/1.55 ui-monospace,monospace;color:var(--dim);max-height:190px;overflow:auto;white-space:pre-wrap;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:6px 10px;margin:4px 0 8px}
   #outlook-status{color:var(--dim);font-size:12px;margin:4px 0}
-  #outlook-daily{font:11px/1.55 ui-monospace,monospace;color:var(--dim);white-space:pre-wrap;margin-top:6px}
+  #outlook-daily,.outlook-text{font:11px/1.55 ui-monospace,monospace;color:var(--dim);white-space:pre-wrap;margin-top:6px}
+  .outlook-scroll{max-height:220px;overflow:auto;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:6px 10px}
 </style>
 </head>
 <body>
@@ -319,6 +320,19 @@
     <canvas id="c-outlook" height="220"></canvas>
     <div class="legend"><span><i class="sw" style="background:rgba(110,168,254,.25)"></i>load p10–p90</span><span><i style="background:var(--plan)"></i>load p50</span></div>
     <div id="outlook-daily"></div>
+    <div class="grid2">
+      <div class="cell"><h3>Battery — planned SoC & reserve floor</h3>
+        <canvas id="c-outlook-battery" height="180"></canvas>
+        <div class="legend"><span><i style="background:var(--soc)"></i>SoC kWh</span><span><i style="background:var(--bad)"></i>reserve floor kWh</span></div>
+        <div id="outlook-battery" class="outlook-text"></div>
+        <div id="outlook-battery-reasons" class="outlook-text outlook-scroll"></div>
+      </div>
+      <div class="cell"><h3>Strategy — planned profile comparison</h3>
+        <div id="outlook-pareto" class="outlook-text outlook-scroll"></div>
+        <div id="outlook-tradeoff" class="outlook-text outlook-scroll"></div>
+      </div>
+    </div>
+    <div id="outlook-risks" class="outlook-text outlook-scroll"></div>
   </section>
   <section class="wide"><h2>Invariants & incidents</h2><div id="viol">waiting for data…</div></section>
 </main>
@@ -1058,8 +1072,65 @@ function renderBatteryTelemetry(t) {
   target.textContent = lines.join("\n");
 }
 
+function renderOutlookDetails(o) {
+  const b = o?.battery || null;
+  const [x, w, h] = canvas("c-outlook-battery", 180);
+  const soc = b?.soc_kwh || [], floor = b?.floor_kwh || [], reasons = b?.reasons || [], power = b?.plan_w || [];
+  const n = Math.max(0, Math.min(soc.length, floor.length, o?.n ?? soc.length));
+  const t0 = o?.t0 ?? o?.t ?? 0, step = o?.step_s || 3600;
+  const rows = Array.from({length:n}, (_, i) => ({k:i, t:t0 + i * step, soc:soc[i], floor:floor[i]}));
+  $("outlook-battery").textContent = b ? [
+    `mode ${b.mode ?? "–"} · capacity ${num(b.cap_kwh, 1)} kWh · end SoC ${num(b.end_soc_kwh, 1)} kWh · planned saving ${num(b.week_saving_eur, 2)} €`,
+    `cost without / with ${num(b.cost_without_eur, 2)} / ${num(b.cost_with_eur, 2)} € · backup ${num(b.backup_hours, 1)} h · EV reserve ${num(b.reserve_ev_kwh, 1)} kWh · flex reserve ${num(b.reserve_flex_kwh, 1)} kWh · grid cap ${num(b.grid_cap_w, 0)} W`,
+    "planned battery economics; not realized savings or measured SoC",
+  ].join("\n") : "no battery plan in this outlook";
+  $("outlook-battery-reasons").textContent = reasons.length ?
+    `first ${Math.min(24, reasons.length)} h · time · planned power · reason\n` + reasons.slice(0, 24).map((r, i) =>
+      `${fmtDT(t0 + i * step)} · ${num(power[i], 0)} W · ${r || "–"}`).join("\n") :
+    b ? "no hourly reasons in this outlook" : "";
+  const pareto = o?.pareto || {}, profiles = pareto.rows || [];
+  $("outlook-pareto").textContent = profiles.length ?
+    `planned ${o?.plan_h ?? "?"} h · active marked * · plan terms, not realized savings or comfort\n` +
+    `profile · kWh · € · under / preference / over K·h · starts · CO₂ max\n` + profiles.map(r =>
+      `${r.profile}${r.active ? " *" : ""} · ${num(r.kwh, 2)} · ${num(r.energie, 2)} · ${num(r.kh_onder, 2)} / ${num(r.kh_voorkeur, 2)} / ${num(r.kh_boven, 2)} · ${num(r.starts, 0)} · ${r.co2_max == null ? "–" : num(r.co2_max, 0)}`
+    ).join("\n") : pareto.error ? `profile comparison error: ${pareto.error}` : "no profile comparison in this outlook";
+  const tradeoff = b?.tradeoff || {}, points = tradeoff.points || [];
+  $("outlook-tradeoff").textContent = points.length ?
+    `battery trade-off · planned economic result\ncurrent trading ${num(tradeoff.current?.trading, 2)} · safety ${num(tradeoff.current?.safety_pct, 1)} %\n` +
+    points.map(p => `trading ${num(p.trading, 2)} · safety ${num(p.safety_pct, 0)}% · saving ${num(p.saving_eur, 2)} € · kept ${num(p.kept_kwh, 1)} kWh · backup ${num(p.backup_h, 1)} h · cycles ${num(p.cycles, 1)}`).join("\n") :
+    tradeoff.error ? `battery trade-off error: ${tradeoff.error}` : "";
+  const cold = o?.cold_snap, alerts = o?.comfort_alerts || o?.alerts || [], autonomy = o?.autonomy, island = o?.island || [];
+  const riskLines = [];
+  if (cold) riskLines.push(`cold snap · strength ${num(cold.strength, 2)} · min p10 ${num(cold.min_p10, 1)} °C · at +${num(cold.at_h, 0)} h · drop ${num(cold.drop_k, 1)} K`);
+  else riskLines.push("cold snap · no data");
+  riskLines.push(`comfort alerts · p10 planned minimum below setpoint · ${alerts.length} zone-days`);
+  alerts.slice(0, 12).forEach(a => riskLines.push(`  ${a.name ?? a.zone ?? "?"} · ${a.date ?? "?"} · min p10 ${num(a.min_p10, 1)} °C · setpoint ${num(a.sp, 1)} °C`));
+  if (alerts.length > 12) riskLines.push(`  … ${alerts.length - 12} more`);
+  if (autonomy) riskLines.push(`autonomy now · coast ${num(autonomy.coast_h, 1)} h · battery ${num(autonomy.hours, 1)} h · no-heat ${num(autonomy.hours_noheat, 1)} h · Tmin ${num(autonomy.t_min, 1)} °C · battery energy ${num(autonomy.battery_kwh, 1)} kWh`);
+  if (island.length) {
+    riskLines.push("grid failure at day start · date · coast p50 / p10 h · powered p50 / p10 h");
+    island.forEach(r => riskLines.push(`  ${r.date ?? "?"} · ${num(r.coast_h_p50, 1)} / ${num(r.coast_h_p10, 1)} · ${num(r.hours_p50, 1)} / ${num(r.hours_p10, 1)}`));
+  }
+  riskLines.push("planned ensemble estimates; not measured comfort, realized savings or an autonomy guarantee");
+  $("outlook-risks").textContent = o ? riskLines.join("\n") : "";
+  if (!n) {
+    x.fillStyle = V("--dim"); x.font = "12px sans-serif"; x.fillText(b ? "no SoC/floor series…" : "no battery plan…", 10, 20);
+    return;
+  }
+  const values = rows.flatMap(r => [r.soc, r.floor]).filter(v => Number.isFinite(v));
+  if (!values.length) return;
+  const lo = Math.min(0, ...values), hi = Math.max(...values, Number(b.cap_kwh) || 0), span = (hi - lo) || 1;
+  const s = {lo:lo - span * .05, hi:hi + span * .05,
+             X:k => 48 + (w - 60) * k / Math.max(1, n - 1), Y:v => h - 20 - (h - 28) * (v - lo + span * .05) / (span * 1.1),
+             x0:48, x1:w - 12, y0:8, y1:h - 20, w, h};
+  axes(x, s, "kWh", rows, 7);
+  line(x, s, rows, "floor", V("--bad"), 1.3, [5, 4]);
+  line(x, s, rows, "soc", V("--soc"), 1.8);
+}
+
 function renderOutlook() {
   const o = plan?.outlook, [x, w, h] = canvas("c-outlook", 220);
+  renderOutlookDetails(o);
   if (!o) {
     $("outlook-status").textContent = "no outlook yet; enable the outlook run control";
     $("outlook-daily").textContent = "";

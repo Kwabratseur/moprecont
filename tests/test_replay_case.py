@@ -269,11 +269,16 @@ def test_ui_exposes_run_controls():
 def test_ui_exposes_outlook_panel():
     with open(os.path.join(ROOT, "bench", "replay_live.html")) as f:
         html = f.read()
-    for element in ("outlook-status", "c-outlook", "outlook-daily"):
+    for element in ("outlook-status", "c-outlook", "outlook-daily", "c-outlook-battery",
+                    "outlook-battery", "outlook-battery-reasons", "outlook-pareto",
+                    "outlook-tradeoff", "outlook-risks"):
         assert f'id="{element}"' in html
     assert "7-day outlook — hourly ensemble plan, not realized savings" in html
     assert "renderOutlook();" in html
     assert 'o.load?.p50?.length ?? 0' in html
+    assert "planned battery economics; not realized savings or measured SoC" in html
+    assert "plan terms, not realized savings or comfort" in html
+    assert "not measured comfort, realized savings or an autonomy guarantee" in html
 
 
 def test_ui_labels_thermal_realized_semantics_and_base_trajectory():
