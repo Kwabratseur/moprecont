@@ -79,6 +79,11 @@ TESTCASES = {
         "p_hp": None,
         "p_pump": "reaPPum_y",
         "q_energy": "reaQHea_y",          # gas-boiler case: thermal kWh count as energy
+        "thermal_plan": True,             # MPC plans on the gas price per delivered kWh
+        # issue #55: light building — the gas-price terminal value over-values stored heat
+        # (it leaks away before use), so scale it by the measured cooldown tau below this
+        # threshold. Without the scale the plan preheats and delta_cost goes negative.
+        "term_scale_tau_h": 24.0,
         "t_sup": "oveTSetSup_y",
         "t_out": "weaSta_reaWeaTDryBul_y",
         "solar": "weaSta_reaWeaHGloHor_y",

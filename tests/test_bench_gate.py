@@ -20,7 +20,7 @@ _spec = _ilu.spec_from_file_location(
 mc = _ilu.module_from_spec(_spec)
 _spec.loader.exec_module(mc)
 
-from bench.run_boptest import excitation_setpoint, fit_with_gate  # noqa: E402
+from bench.run_boptest import _term_scale, excitation_setpoint, fit_with_gate  # noqa: E402
 from bench import run_boptest as rb  # noqa: E402  (module alias: new helpers fail as attribute access on old code)
 import moprecont.core.mpc_core as shared_mc  # noqa: E402
 
@@ -261,3 +261,41 @@ def test_horizon_stored_j_matches_terminal_term():
     want = float(cap @ (opt["res"]["T"][-1] - opt["base_res"]["T"][-1]))
     assert want != 0.0
     assert rb.horizon_stored_j(p, opt) == want
+
+
+# --------------------------------------------------------------------------- issue #55: term_scale
+def test_term_scale_none_without_spec_flag():
+    """Cases without a term_scale_tau_h spec flag are never scaled (multizone, bestest_air)."""
+    assert _term_scale(4.0, {}) is None
+    assert _term_scale(4.0, {"thermal_plan": True}) is None
+    assert _term_scale(None, {"term_scale_tau_h": 24.0}) is None
+
+
+def test_term_scale_none_at_or_above_threshold():
+    """A measured tau at or above the spec threshold keeps the full terminal value."""
+    spec = {"term_scale_tau_h": 24.0}
+    assert _term_scale(24.0, spec) is None
+    assert _term_scale(48.0, spec) is None
+    assert _term_scale(100.0, spec) is None
+
+
+def test_term_scale_linear_below_threshold_with_floor():
+    """Below the threshold the terminal value scales linearly with the measured tau (floor 0.2):
+    a light building's stored heat leaks away before use, so it is worth less (issue #55)."""
+    spec = {"term_scale_tau_h": 24.0}
+    assert _term_scale(12.0, spec) == 0.5        # half the tau -> half the terminal value
+    assert abs(_term_scale(6.0, spec) - 0.25) < 1e-12
+    assert _term_scale(4.0, spec) == max(0.2, 4.0 / 24.0)   # ~0.167 -> floored to 0.2
+    assert _term_scale(1.0, spec) == 0.2          # very light: floor
+    assert _term_scale(0.1, spec) == 0.2          # floor holds
+
+
+def test_bestest_hydronic_spec_has_thermal_plan_and_term_scale():
+    """Issue #55: bestest_hydronic opts into gas-price planning with a term_scale threshold."""
+    from bench.boptest_env import TESTCASES
+    spec = TESTCASES["bestest_hydronic"]
+    assert spec.get("thermal_plan") is True
+    assert spec.get("term_scale_tau_h") == 24.0
+    # the cases that already perform well with gas pricing must NOT be scaled
+    assert "term_scale_tau_h" not in TESTCASES["multizone_residential_hydronic"]
+    assert "term_scale_tau_h" not in TESTCASES["bestest_air"]
