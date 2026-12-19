@@ -156,11 +156,13 @@ moprecont-mcp --data ./mcp-runtime
 moprecont-replay --mcp-data ./mcp-runtime --data ./replay-runtime --days 7 --workers 2
 ```
 
-The panel reads its case/scenario form from MCP `tools/list` and `scenarios_list`, starts only the
-allowlisted `boptest_run` tool, lists recent runs with `runs_list`, and fetches KPIs, fit/gate/tau
-diagnostics and baseline/MPC logs with `run_get`. The replay backend reads `mcp_token` and
-authenticates to the loopback MCP server; the token is never returned to the browser. `--mcp-url`
-accepts only an HTTP loopback `/mcp` URL, and browser starts still require same-origin POST requests.
+The panel reads its case/scenario form from MCP `tools/list` and `scenarios_list`, starts the
+allowlisted `boptest_run` tool or a one-to-four-scenario `boptest_sweep` with shared form settings,
+lists recent runs with `runs_list`, and fetches KPIs, fit/gate/tau diagnostics and baseline/MPC logs
+with `run_get`. Sweep completion opens the same registry comparison as manually selected runs. The
+replay backend reads `mcp_token` and authenticates to the loopback MCP server; the token is never
+returned to the browser. `--mcp-url` accepts only an HTTP loopback `/mcp` URL, and browser starts
+still require same-origin POST requests.
 One UI job can run at a time. Job metadata is in memory, while the MCP registry retains recent runs;
 there is no cancel button. Log responses contain at most the last 200 entries per trajectory by
 default (`tail=1..500`) and identify truncation explicitly. A missing MCP connection returns a clear
@@ -180,13 +182,18 @@ MVP, not a full Home Assistant UI emulator. Replay exposes room setpoints, prese
 EV targets, battery mode, safety/reserves/backup/grid/power limits, generic battery driver profiles
 and a Deye slot-command preview, heat-pump supply, opt-in DHW/ventilation/cooling/blinds controls with
 read-back, price-scenario selection and run controls (days, step, seed, workers, outlook and independent
-thermal mode). BOPTEST exposes case/scenario/windows/step/fit/gate controls, recent runs, KPIs, log
-tails, multi-run comparison and PNG/JSON export. A changed replay scenario is applied on the next
-restart; goal changes still apply on the next cycle. Full HA control parity—including zone schedules,
-controller weights/profiles, thermal-plan and cold-snap controls, learning/fit actions and real device
+thermal mode). BOPTEST exposes case/scenario/windows/step/fit/gate controls, shared-setting scenario
+sweeps, recent runs, KPIs, log tails, multi-run comparison and PNG/JSON export. A changed replay
+scenario is applied on the next restart; goal changes still apply on the next cycle. Full HA control
+parity—including zone schedules, controller weights/profiles, thermal-plan and cold-snap controls,
+learning/fit actions and real device
 follow-up—plus broader case management remain roadmap items in
-[issue #97](https://github.com/Kwabratseur/moprecont/issues/97). Native loopback executables are
-documented below. BOPTEST/FMU dependencies are separate: install `moprecont[bench]` for those benchmarks.
+[issue #97](https://github.com/Kwabratseur/moprecont/issues/97) and
+[#122](https://github.com/Kwabratseur/moprecont/issues/122). Calibration/predicted-versus-measured
+history, PV decomposition and model/RC/health/Sankey panels are tracked in
+[#121](https://github.com/Kwabratseur/moprecont/issues/121); requested commands are not real device
+follow-up. Native loopback executables are documented below. BOPTEST/FMU dependencies are separate:
+install `moprecont[bench]` for those benchmarks.
 
 ### Local MCP research server
 
@@ -240,9 +247,15 @@ public tunnel or a hosted Studio connector.
 
 ## Releasing
 
-A release is a change of `__version__` in `src/moprecont/__init__.py` on `main`: the publish
-workflow then tests, builds, tags `vX.Y.Z`, creates a GitHub release and publishes to PyPI.
-Pull requests labelled `automerge` merge themselves once they are out of draft and the tests pass.
+A release is a change of `__version__` in `src/moprecont/__init__.py` on `main`. After merge, run the
+publish workflow manually (or push the matching `vX.Y.Z` tag); it tests, builds, tags, creates a
+GitHub release and publishes to PyPI. A version-bump PR does not tag or publish anything. Pull requests
+labelled `automerge` merge themselves once they are out of draft and the tests pass.
+
+For the 1.18 research-workbench MVP, release only when the stacked research PRs are on `main`, the
+Python tests, five BOPTEST gates and battery gate are green, and all six executable jobs pass. The MCP
+executable jobs must also pass the frozen replay-UI → frozen-MCP options/comparison smoke. After
+publication, repeat the clean wheel/entry-point/replay/MCP smoke from PyPI before announcing the release.
 
 ## Home battery (1.3, 1.4)
 
@@ -556,16 +569,19 @@ pip install -e ".[executables,bench]"
 python tools/build_executable.py
 python tools/build_executable.py --kind mcp
 python tools/smoke_executable.py dist/executable/moprecont-replay
-python -m tools.smoke_mcp_executable dist/executable/moprecont-mcp
+python -m tools.smoke_mcp_executable dist/executable/moprecont-mcp --replay dist/executable/moprecont-replay
 # Windows: append .exe to both executable paths
 ```
 
 The replay smoke runs three cycles with two workers and checks the UI, status and case APIs on loopback.
 The MCP smoke starts without `PYTHONPATH`, checks authenticated initialization and the tool list, then runs
-a replay through the frozen internal worker. With `MOPRECONT_BOPTEST=1` it also runs a short BOPTEST through
-the frozen MCP server; set `MOPRECONT_BOPTEST_LIBDIR` when the FMU needs an external `libgfortran`.
-`.github/workflows/executables.yml` builds and smoke-tests both apps on Ubuntu, Windows and macOS. Runtime cases, tokens, logs and reports remain in the external data
-directory; both servers bind only to loopback. These artifacts are not a PyPI release.
+a replay through the frozen internal worker. With `--replay` it also starts the frozen UI against that MCP
+server and verifies options plus a real run comparison without exposing the token. With
+`MOPRECONT_BOPTEST=1` it also runs a short BOPTEST through the frozen MCP server; set
+`MOPRECONT_BOPTEST_LIBDIR` when the FMU needs an external `libgfortran`.
+`.github/workflows/executables.yml` builds and smoke-tests both apps on Ubuntu, Windows and macOS; every
+MCP job includes the integrated frozen UI → frozen MCP check. Runtime cases, tokens, logs and reports
+remain in the external data directory; both servers bind only to loopback. These artifacts are not a PyPI release.
 
 ### Regenerating the benchmark cards
 

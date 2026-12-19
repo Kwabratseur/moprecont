@@ -60,7 +60,7 @@ jobs:
         env:
           MOPRECONT_BOPTEST: "1"
           MOPRECONT_BOPTEST_LIBDIR: /tmp/gflib
-        run: python -m pytest tests/test_mcp_server.py -q -k real_boptest
+        run: python -m pytest tests/test_mcp_server.py tests/test_boptest_ui.py -q -k real_boptest
       - uses: actions/upload-artifact@v4
         if: always()
         with:

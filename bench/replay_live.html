@@ -147,6 +147,8 @@
       <label>no fit<input id="b-no-fit" type="checkbox"></label>
       <label>lumped fit<input id="b-lumped-fit" type="checkbox"></label>
       <button id="b-run" type="button" disabled>▶ start BOPTEST</button>
+      <label>sweep scenarios (shared settings)<select id="b-sweep-scenarios" multiple size="4" aria-label="Select one to four scenarios for a sweep with the shared form settings"></select></label>
+      <button id="b-sweep" type="button" disabled>▶ start scenario sweep</button>
     </form>
     <div class="bform">
       <button id="b-refresh" type="button">↻ refresh runs</button>
@@ -345,7 +347,7 @@
   </section>
   <section class="wide"><h2>Invariants & incidents</h2><div id="viol">waiting for data…</div></section>
 </main>
-<div class="foot">polls <code>live.jsonl</code> + <code>live.jsonl.plan</code> · control API: <code>GET /api/status · POST /api/pause /api/resume /api/restart?days=D&amp;step_s=S&amp;seed=N&amp;workers=W&amp;outlook=B&amp;thermal=B /api/case</code> · BOPTEST API: <code>GET /api/boptest/options|runs|run|job|compare · POST /api/boptest/run</code> · report: <code>replay_year.json</code> in the runtime data directory</div>
+<div class="foot">polls <code>live.jsonl</code> + <code>live.jsonl.plan</code> · control API: <code>GET /api/status · POST /api/pause /api/resume /api/restart?days=D&amp;step_s=S&amp;seed=N&amp;workers=W&amp;outlook=B&amp;thermal=B /api/case</code> · BOPTEST API: <code>GET /api/boptest/options|runs|run|job|compare · POST /api/boptest/run|sweep</code> · report: <code>replay_year.json</code> in the runtime data directory</div>
 <script>
 "use strict";
 const _css = getComputedStyle(document.documentElement);
@@ -573,7 +575,7 @@ $("btn-apply").onclick = async () => {
   } catch (e) { $("goalstat").textContent = "fout: " + e; }
 };
 
-let boptestSchema = null, boptestScenarios = {}, boptestConnected = false;
+let boptestSchema = null, boptestScenarios = {}, boptestConnected = false, boptestSweepConnected = false;
 let boptestJob = null, boptestStarting = false, boptestPollCount = 0;
 let boptestComparison = null;
 const BOPTEST_COMPARE_LIMIT = 10;
@@ -584,7 +586,9 @@ async function boptestRequest(path, options = {}) {
   return result;
 }
 function updateBoptestButton() {
-  $("b-run").disabled = !boptestConnected || boptestStarting || boptestJob !== null;
+  const busy = boptestStarting || boptestJob !== null;
+  $("b-run").disabled = !boptestConnected || busy;
+  $("b-sweep").disabled = !boptestConnected || !boptestSweepConnected || busy;
   $("b-run").textContent = boptestJob ? "● BOPTEST running…" : boptestStarting ? "starting…" : "▶ start BOPTEST";
 }
 function fillBoptestSelect(id, values, selected) {
@@ -608,9 +612,11 @@ async function loadBoptestOptions() {
     const data = await boptestRequest("/api/boptest/options");
     boptestSchema = data.schema || {};
     boptestScenarios = data.scenarios || {};
+    boptestSweepConnected = data.sweep === true;
     const p = boptestSchema.properties || {};
     fillBoptestSelect("b-testcase", p.testcase?.enum || [], null);
     fillBoptestSelect("b-scenario", Object.keys(boptestScenarios).sort(), p.scenario?.default);
+    fillBoptestSelect("b-sweep-scenarios", Object.keys(boptestScenarios).sort(), p.scenario?.default);
     fillBoptestSelect("b-step", p.step?.enum || [900, 1800, 2700, 3600], p.step?.default || 3600);
     fillBoptestSelect("b-fit-candidate", p.fit_candidate?.enum || ["auto", "no_anchor", "cm_target", "prior"], p.fit_candidate?.default || "auto");
     $("b-gate").checked = p.gate?.default ?? true;
@@ -625,7 +631,7 @@ async function loadBoptestOptions() {
     boptestConnected = true;
     $("b-connection").textContent = `MCP connected · ${$("b-testcase").options.length} cases · ${Object.keys(boptestScenarios).length} scenarios`;
   } catch (e) {
-    boptestConnected = false;
+    boptestConnected = false; boptestSweepConnected = false;
     $("b-connection").textContent = `MCP unavailable: ${e.message}`;
   }
   updateBoptestButton();
@@ -820,7 +826,8 @@ async function pollBoptestJob() {
     const data = await boptestRequest(`/api/boptest/job?id=${encodeURIComponent(boptestJob)}`);
     const job = data.job, config = job.config || {};
     const elapsed = job.created_at ? Math.max(0, (Date.now() - Date.parse(job.created_at)) / 1000).toFixed(0) : "–";
-    $("b-status").textContent = `job ${job.job_id} · ${job.status} · ${config.testcase || "–"} / ${config.scenario || "–"} · ${elapsed}s`;
+    const variant = Array.isArray(config.variants) ? `${config.variants.length} scenarios` : config.scenario || "–";
+    $("b-status").textContent = `job ${job.job_id} · ${job.status} · ${config.testcase || "–"} / ${variant} · ${elapsed}s`;
     if (job.status === "running") {
       if (++boptestPollCount % 5 === 0) refreshBoptestRuns();
       setTimeout(pollBoptestJob, 1000);
@@ -828,7 +835,11 @@ async function pollBoptestJob() {
     }
     boptestJob = null;
     updateBoptestButton();
-    if (job.status === "complete" && job.run_id) {
+    if (job.status === "complete" && job.comparison && Array.isArray(job.run_ids)) {
+      renderBoptestComparison(job.comparison);
+      $("b-status").textContent = `sweep ${job.job_id} · complete · ${job.run_ids.length} runs`;
+      refreshBoptestRuns();
+    } else if (job.status === "complete" && job.run_id) {
       await loadBoptestRun(job.run_id);
       refreshBoptestRuns();
     } else $("b-status").textContent = `BOPTEST job failed: ${job.error || "unknown error"}`;
@@ -844,35 +855,54 @@ $("b-runs").onchange = () => { if ($("b-runs").value) loadBoptestRun($("b-runs")
 $("b-compare").onclick = compareBoptestRuns;
 $("b-export-json").onclick = exportBoptestComparisonJson;
 $("b-export-png").onclick = exportBoptestComparisonPng;
-$("b-run").onclick = async () => {
-  if (!$("b-form").reportValidity()) return;
-  const payload = {
+function boptestPayload() {
+  return {
     testcase: $("b-testcase").value, scenario: $("b-scenario").value,
     start_day: Number($("b-start-day").value), ident_days: Number($("b-ident-days").value),
     eval_days: Number($("b-eval-days").value), step: Number($("b-step").value),
     fit_candidate: $("b-fit-candidate").value, gate: $("b-gate").checked,
     no_fit: $("b-no-fit").checked, lumped_fit: $("b-lumped-fit").checked,
   };
+}
+async function startBoptestJob(path, payload) {
   boptestStarting = true; boptestPollCount = 0;
   $("b-status").textContent = "starting authenticated BOPTEST job…";
   updateBoptestButton();
   try {
-    const data = await boptestRequest("/api/boptest/run", {
+    const data = await boptestRequest(path, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
     });
     boptestJob = data.job.job_id;
     const accepted = data.job.config || {};
+    const variant = Array.isArray(accepted.variants) ? accepted.variants[0] || {} : accepted;
     [["b-start-day", "start_day"], ["b-ident-days", "ident_days"], ["b-eval-days", "eval_days"],
      ["b-step", "step"], ["b-fit-candidate", "fit_candidate"]].forEach(([id, key]) => {
-      if (accepted[key] != null) $(id).value = accepted[key];
+      if (variant[key] != null) $(id).value = variant[key];
     });
     ["gate", "no_fit", "lumped_fit"].forEach(key => {
-      if (accepted[key] != null) $("b-" + key.replaceAll("_", "-")).checked = accepted[key];
+      if (variant[key] != null) $("b-" + key.replaceAll("_", "-")).checked = variant[key];
     });
   } catch (e) { $("b-status").textContent = `could not start BOPTEST: ${e.message}`; }
   boptestStarting = false;
   updateBoptestButton();
   if (boptestJob) pollBoptestJob();
+}
+$("b-run").onclick = () => {
+  if ($("b-form").reportValidity()) startBoptestJob("/api/boptest/run", boptestPayload());
+};
+$("b-sweep").onclick = () => {
+  if (!$("b-form").reportValidity()) return;
+  const scenarios = Array.from($("b-sweep-scenarios").selectedOptions).map(option => option.value);
+  if (!scenarios.length || scenarios.length > 4) {
+    $("b-status").textContent = "select 1–4 scenarios for the sweep";
+    return;
+  }
+  const variant = boptestPayload();
+  delete variant.testcase;
+  startBoptestJob("/api/boptest/sweep", {
+    testcase: $("b-testcase").value,
+    variants: scenarios.map(scenario => ({...variant, scenario})),
+  });
 };
 
 function canvas(id, h) {

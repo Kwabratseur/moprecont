@@ -41,6 +41,8 @@ class FakeClient:
                 "testcase": {"enum": ["twozone_apartment_hydronic"]},
                 "scenario": {"default": "custom_cold_week"},
             }},
+        }, {
+            "name": "boptest_sweep", "inputSchema": {"type": "object"},
         }]}
 
     def tool(self, name, arguments=None, timeout=None):
@@ -70,6 +72,14 @@ class FakeClient:
                     "logs": {"baseline": [{"i": i} for i in range(205)], "mpc": [{"i": 1}]},
                 },
             }
+        if name == "boptest_sweep":
+            if self.block is not None:
+                assert self.block.wait(timeout=3)
+            ids = [RUN_ID, "b" * 16, "c" * 16, "d" * 16][:len(arguments["variants"])]
+            return {"run_ids": ids, "comparison": {
+                "runs": [{"run_id": run_id} for run_id in ids],
+                "aggregate": None, "aggregation": {"status": "side_by_side"},
+            }}
         if name == "boptest_run":
             if self.block is not None:
                 assert self.block.wait(timeout=3)
@@ -110,6 +120,7 @@ def test_options_start_job_and_bounded_run_log_tail(fake_client):
     options = jobs.options()
     assert options["schema"]["properties"]["testcase"]["enum"] == ["twozone_apartment_hydronic"]
     assert options["scenarios"]["custom_cold_week"]["start_day"] == 350
+    assert options["sweep"] is True
     assert jobs.runs(20)["total"] == 0
 
     started = jobs.start(VALID)["job"]
@@ -142,6 +153,39 @@ def test_compare_validates_ids_and_uses_existing_mcp_tool(fake_client):
         with pytest.raises(BoptestUIError) as invalid:
             jobs.compare(ids)
         assert invalid.value.status == 400
+
+
+def test_sweep_validates_variants_and_shares_the_single_job_slot(fake_client):
+    jobs = BoptestJobs("http://127.0.0.1:8766/mcp", "unused")
+    variant = {key: value for key, value in VALID.items() if key != "testcase"}
+    other = {**variant, "scenario": "official_constant"}
+    raw = {"testcase": VALID["testcase"], "variants": [variant, other]}
+    fake_client.block = threading.Event()
+    started = jobs.start_sweep(raw)["job"]
+    for start in (lambda: jobs.start(VALID), lambda: jobs.start_sweep(raw)):
+        with pytest.raises(BoptestUIError) as conflict:
+            start()
+        assert conflict.value.status == 409
+    fake_client.block.set()
+    finished = wait_for_job(jobs, started["job_id"])
+    assert finished["status"] == "complete"
+    assert finished["run_ids"] == [RUN_ID, "b" * 16]
+    assert finished["comparison"]["aggregation"]["status"] == "side_by_side"
+    name, arguments, timeout = next(call for call in fake_client.calls if call[0] == "boptest_sweep")
+    assert name == "boptest_sweep" and timeout == 1250
+    assert arguments["testcase"] == VALID["testcase"]
+    assert [item["scenario"] for item in arguments["variants"]] == ["custom_cold_week", "official_constant"]
+    assert all("testcase" not in item and "scenario_spec" not in item and "boptest_tag" not in item
+               for item in arguments["variants"])
+
+    for invalid in ([], {}, {"testcase": VALID["testcase"], "variants": []},
+                    {"testcase": VALID["testcase"], "variants": [variant] * 5},
+                    {"testcase": VALID["testcase"], "variants": [{"testcase": VALID["testcase"]}]},
+                    {"testcase": VALID["testcase"], "variants": [{**variant, "scenario": "bad"}]}):
+        with pytest.raises(BoptestUIError) as error:
+            jobs.start_sweep(invalid)
+        assert error.value.status == 400
+    assert jobs.active is None
 
 
 def test_only_one_ui_job_and_validated_arguments(fake_client):
@@ -181,6 +225,12 @@ def test_http_ui_job_and_report_over_real_authenticated_mcp(tmp_path, monkeypatc
     def fake_call(name, args):
         if name == "boptest_run":
             return {"run_id": RUN_ID, "report": {"ok": True}}
+        if name == "boptest_sweep":
+            ids = [RUN_ID, "b" * 16][:len(args["variants"])]
+            return {"run_ids": ids, "comparison": {
+                "runs": [{"run_id": run_id} for run_id in ids],
+                "aggregate": None, "aggregation": {"status": "side_by_side"},
+            }}
         if name == "runs_compare":
             return {"runs": [{"run_id": run_id, "case_name": "twozone_apartment_hydronic"}
                              for run_id in args["run_ids"]],
@@ -226,6 +276,19 @@ def test_http_ui_job_and_report_over_real_authenticated_mcp(tmp_path, monkeypatc
         job_id = started["job"]["job_id"]
         finished = wait_for_job(serve.BOPTEST, job_id)
         assert finished["status"] == "complete" and finished["run_id"] == RUN_ID
+        variant = {key: value for key, value in VALID.items() if key != "testcase"}
+        code, swept = request("/api/boptest/sweep", "POST", {
+            "testcase": VALID["testcase"],
+            "variants": [variant, {**variant, "scenario": "official_constant"}],
+        }, base)
+        assert code == 202 and swept["ok"] is True
+        sweep_finished = wait_for_job(serve.BOPTEST, swept["job"]["job_id"])
+        assert sweep_finished["status"] == "complete" and len(sweep_finished["run_ids"]) == 2
+        assert sweep_finished["comparison"]["aggregation"]["status"] == "side_by_side"
+        code, invalid_sweep = request("/api/boptest/sweep", "POST", {
+            "testcase": VALID["testcase"], "variants": [],
+        }, base)
+        assert code == 400 and invalid_sweep["ok"] is False
         code, detail = request("/api/boptest/run?id=" + RUN_ID)
         assert code == 200 and detail["run"]["report"]["mpc"]["cost_eur"] == 8
         code, compared = request("/api/boptest/compare?ids=" + RUN_ID)
@@ -234,7 +297,69 @@ def test_http_ui_job_and_report_over_real_authenticated_mcp(tmp_path, monkeypatc
         assert code == 400 and invalid["ok"] is False
         code, denied = request("/api/boptest/run", "POST", VALID, "http://evil.example")
         assert code == 403 and "error" in denied
-        assert token not in json.dumps(options) + json.dumps(started) + json.dumps(detail) + json.dumps(compared)
+        assert token not in (json.dumps(options) + json.dumps(started) + json.dumps(swept)
+                             + json.dumps(detail) + json.dumps(compared))
+    finally:
+        ui.shutdown()
+        ui.server_close()
+        mcp.shutdown()
+        mcp.server_close()
+        ui_thread.join(timeout=5)
+        mcp_thread.join(timeout=5)
+
+
+@pytest.mark.skipif(os.environ.get("MOPRECONT_BOPTEST") != "1", reason="real FMU smoke is opt-in")
+def test_real_boptest_http_sweep_over_authenticated_mcp(tmp_path, monkeypatch):
+    data = tmp_path / "mcp"
+    token = ensure_token(data)
+    mcp = MCPServer(("127.0.0.1", 0), Handler, ReplayRunner(data), token)
+    mcp_thread = threading.Thread(target=mcp.serve_forever, daemon=True)
+    mcp_thread.start()
+    monkeypatch.setattr(serve, "CLOG", str(tmp_path / "control.log"))
+    monkeypatch.setattr(serve, "BOPTEST", BoptestJobs(
+        f"http://127.0.0.1:{mcp.server_address[1]}/mcp", data))
+    ui = ThreadingHTTPServer(("127.0.0.1", 0), serve.H)
+    ui_thread = threading.Thread(target=ui.serve_forever, daemon=True)
+    ui_thread.start()
+    base = f"http://127.0.0.1:{ui.server_address[1]}"
+
+    def request(path, method="GET", payload=None):
+        body = json.dumps(payload).encode() if payload is not None else None
+        headers = {"Content-Type": "application/json", "Origin": base} if body is not None else {}
+        connection = http.client.HTTPConnection("127.0.0.1", ui.server_address[1], timeout=30)
+        connection.request(method, path, body=body, headers=headers)
+        response = connection.getresponse()
+        result = response.status, json.loads(response.read())
+        connection.close()
+        return result
+
+    try:
+        variant = {key: value for key, value in VALID.items() if key != "testcase"}
+        code, started = request("/api/boptest/sweep", "POST", {
+            "testcase": VALID["testcase"],
+            "variants": [variant, {**variant, "scenario": "official_constant"}],
+        })
+        assert code == 202 and started["ok"] is True, started
+        job_id = started["job"]["job_id"]
+        deadline = time.monotonic() + 1250
+        while True:
+            code, result = request("/api/boptest/job?id=" + job_id)
+            assert code == 200 and result["ok"] is True, result
+            job = result["job"]
+            if job["status"] != "running":
+                break
+            if time.monotonic() >= deadline:
+                raise AssertionError("real UI sweep did not finish within 1250 seconds")
+            time.sleep(0.25)
+        assert job["status"] == "complete", job
+        assert len(job["run_ids"]) == 2 and len(set(job["run_ids"])) == 2, job
+        comparison = job["comparison"]
+        assert comparison["aggregation"]["status"] == "side_by_side", comparison
+        assert [run["run_id"] for run in comparison["runs"]] == job["run_ids"]
+        for run in comparison["runs"]:
+            assert run["contract_meta"]["cost_basis"] == "realized_electric"
+            assert run["contract_meta"]["thermal_trajectories"] == "independent"
+        assert token not in json.dumps(started) + json.dumps(job)
     finally:
         ui.shutdown()
         ui.server_close()

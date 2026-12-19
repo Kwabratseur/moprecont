@@ -5,8 +5,15 @@ from datetime import datetime, timezone
 from urllib.parse import urlparse
 
 from bench.mcp_client import MCPClient
-from bench.mcp_server import ToolError, validate_boptest_args, validate_runs_compare_args
+from bench.mcp_server import (
+    ToolError, validate_boptest_args, validate_boptest_sweep_args, validate_runs_compare_args,
+)
 from bench.run_registry import RUN_ID_RE
+
+BOPTEST_ARGUMENT_KEYS = (
+    "testcase", "scenario", "start_day", "ident_days", "eval_days", "step",
+    "gate", "fit_candidate", "no_fit", "lumped_fit",
+)
 
 
 class BoptestUIError(RuntimeError):
@@ -60,10 +67,13 @@ class BoptestJobs:
                          and item.get("name") == "boptest_run"), None)
             if tool is None or not isinstance(tool.get("inputSchema"), dict):
                 raise BoptestUIError("MCP server does not expose boptest_run", 503)
+            sweep = next((item for item in tools or [] if isinstance(item, dict)
+                          and item.get("name") == "boptest_sweep"), None)
             scenarios = client.tool("scenarios_list", {}, timeout=10).get("scenarios")
             if not isinstance(scenarios, dict):
                 raise BoptestUIError("MCP server returned invalid scenarios", 503)
-            return {"schema": tool["inputSchema"], "scenarios": scenarios}
+            return {"schema": tool["inputSchema"], "scenarios": scenarios,
+                    "sweep": isinstance(sweep, dict) and isinstance(sweep.get("inputSchema"), dict)}
         return self._read(read)
 
     def runs(self, limit=20):
@@ -122,39 +132,68 @@ class BoptestJobs:
             config = validate_boptest_args(raw)
         except (ToolError, ValueError, TypeError, KeyError) as exc:
             raise BoptestUIError(str(exc), 400) from None
-        keys = ("testcase", "scenario", "start_day", "ident_days", "eval_days", "step",
-                "gate", "fit_candidate", "no_fit", "lumped_fit")
-        arguments = {key: config[key] for key in keys}
+        arguments = {key: config[key] for key in BOPTEST_ARGUMENT_KEYS}
+        return self._start("boptest_run", arguments)
+
+    def start_sweep(self, raw):
+        if not isinstance(raw, dict):
+            raise BoptestUIError("body must be a JSON object")
+        try:
+            configs = validate_boptest_sweep_args(raw)
+        except (ToolError, ValueError, TypeError, KeyError) as exc:
+            raise BoptestUIError(str(exc), 400) from None
+        arguments = {
+            "testcase": configs[0]["testcase"],
+            "variants": [{key: config[key] for key in BOPTEST_ARGUMENT_KEYS if key != "testcase"}
+                         for config in configs],
+        }
+        return self._start("boptest_sweep", arguments)
+
+    def _start(self, tool, arguments):
         with self.lock:
             if self.active is not None:
                 raise BoptestUIError("another BOPTEST UI job is already running", 409)
             job_id = uuid.uuid4().hex[:16]
             job = {
-                "job_id": job_id, "status": "running", "run_id": None, "error": None,
-                "created_at": datetime.now(timezone.utc).isoformat(), "config": arguments,
+                "job_id": job_id, "status": "running", "run_id": None, "run_ids": None,
+                "comparison": None, "error": None, "created_at": datetime.now(timezone.utc).isoformat(),
+                "config": arguments,
             }
             self.jobs[job_id] = job
             self.active = job_id
-            threading.Thread(target=self._run, args=(job_id, arguments), daemon=True).start()
+            threading.Thread(target=self._run, args=(job_id, tool, arguments), daemon=True).start()
             return {"job": copy.deepcopy(job)}
 
-    def _run(self, job_id, arguments):
+    def _run(self, job_id, tool, arguments):
         run_id = None
+        run_ids = None
+        comparison = None
         error = None
         status = "complete"
         try:
-            result = self._client(timeout=1250).tool("boptest_run", arguments, timeout=1250)
-            run_id = result.get("run_id")
-            if not isinstance(run_id, str) or not RUN_ID_RE.fullmatch(run_id):
-                raise RuntimeError("MCP boptest_run returned no valid run_id")
+            result = self._client(timeout=1250).tool(tool, arguments, timeout=1250)
+            if tool == "boptest_sweep":
+                run_ids = result.get("run_ids")
+                if (not isinstance(run_ids, list) or len(run_ids) != len(arguments["variants"])
+                        or any(not isinstance(run_id, str) or not RUN_ID_RE.fullmatch(run_id)
+                               for run_id in run_ids)
+                        or len(set(run_ids)) != len(run_ids)):
+                    raise RuntimeError("MCP boptest_sweep returned invalid run_ids")
+                comparison = result.get("comparison")
+                if not isinstance(comparison, dict):
+                    raise RuntimeError("MCP boptest_sweep returned no comparison")
+            else:
+                run_id = result.get("run_id")
+                if not isinstance(run_id, str) or not RUN_ID_RE.fullmatch(run_id):
+                    raise RuntimeError("MCP boptest_run returned no valid run_id")
         except Exception as exc:
             status = "failed"
             error = str(exc)[:1000]
         with self.lock:
             job = self.jobs[job_id]
             job.update({
-                "status": status, "run_id": run_id, "error": error,
-                "completed_at": datetime.now(timezone.utc).isoformat(),
+                "status": status, "run_id": run_id, "run_ids": run_ids, "comparison": comparison,
+                "error": error, "completed_at": datetime.now(timezone.utc).isoformat(),
             })
             self.active = None
             while len(self.jobs) > 20:
