@@ -473,6 +473,25 @@ The server exposes the UI, the replay feed/report and a small control API:
 cycle). Control actions require same-origin POST requests. Process-control events are appended to
 `control.log` in the runtime directory; the server does not expose the source tree or package files.
 
+### Standalone replay executables
+
+One frozen executable per operating system contains the engine, synthetic scenarios and replay UI. Normal
+startup serves the same loopback-only UI; an internal flag dispatches replay workers inside the same binary,
+so nested `--workers` processes also work without a separate Python installation.
+
+```bash
+pip install -e ".[executables]"
+python tools/build_executable.py
+python tools/smoke_executable.py dist/executable/moprecont-replay
+# Windows: python tools/smoke_executable.py dist/executable/moprecont-replay.exe
+```
+
+The smoke test runs three cycles with two workers and checks the UI, status and case APIs on loopback.
+`.github/workflows/executables.yml` builds and smoke-tests Ubuntu, Windows and macOS artifacts on relevant
+pull requests, pushes to `main` and manual dispatches. Runtime cases, logs and reports remain in the external
+data directory; the executable never binds a public interface. These artifacts are not a PyPI release, and the
+MCP server is not included in this executable yet.
+
 ### Regenerating the benchmark cards
 
 ```bash
