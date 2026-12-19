@@ -120,9 +120,18 @@ function row(k) {
 }
 data = [row(0), row(1), row(2)]; lastLen = 3; doneRow = null; rooms = [];
 plan = {k:2, t:1767225600 + 2 * 3600, outlook:{t:1767225600 + 2 * 3600, t0:1767225600 + 2 * 3600,
-  step_s:3600, n:2, members:4, seconds:1.2, week_loaded:true, alerts:[],
+  step_s:3600, n:2, members:4, seconds:1.2, week_loaded:true, alerts:[], plan_h:36,
   load:{p10:[80, 90], p50:[100, 110], p90:[120, 130]},
-  daily:[{date:"2026-01-01", partial:false, p10:2, p50:2.4, p90:3, cost:1.23}]}};
+  daily:[{date:"2026-01-01", partial:false, p10:2, p50:2.4, p90:3, cost:1.23}],
+  battery:{soc_kwh:[4, 4.5], floor_kwh:[1, 1.2], plan_w:[500, -250], reasons:["charge: test", "discharge: test"],
+    cap_kwh:10, end_soc_kwh:4.5, week_saving_eur:1.23, cost_without_eur:5, cost_with_eur:3.77,
+    mode:"bill", backup_hours:2, reserve_ev_kwh:1, reserve_flex_kwh:.5, grid_cap_w:4000,
+    tradeoff:{current:{trading:.5, safety_pct:10}, points:[{trading:.5, safety_pct:10, saving_eur:1.23, kept_kwh:1, backup_h:2, cycles:.4}]}},
+  pareto:{rows:[{profile:"Balans", active:true, kwh:16.49, energie:2.48, kh_onder:0, kh_voorkeur:1.11, kh_boven:0, starts:1, co2_max:null}]},
+  cold_snap:{strength:.5, min_p10:-3.2, at_h:24, drop_k:4.2},
+  comfort_alerts:[{name:"Living room", date:"2026-01-01", min_p10:17.9, sp:19}],
+  autonomy:{coast_h:8.2, hours:3.5, hours_noheat:2, t_min:17, battery_kwh:4},
+  island:[{date:"2026-01-01", coast_h_p50:8.2, coast_h_p10:7.5, hours_p50:3.5, hours_p10:2}]}};
 roomCardsBuilt = false; timeWindow = null; playbackIndex = null; playbackPlaying = false;
 render();
 assert.strictEqual(timelineRows().length, 3);
@@ -130,6 +139,19 @@ assert($("outlook-status").textContent.includes("2 h"));
 assert($("outlook-status").textContent.includes("4 members"));
 assert($("outlook-daily").textContent.includes("2.4"));
 assert($("outlook-daily").textContent.includes("€1.23"));
+assert($("outlook-battery").textContent.includes("planned saving 1.23"));
+assert($("outlook-battery-reasons").textContent.includes("charge: test"));
+assert($("outlook-pareto").textContent.includes("Balans *"));
+assert($("outlook-pareto").textContent.includes("not realized savings or comfort"));
+assert($("outlook-tradeoff").textContent.includes("kept 1.0 kWh"));
+assert($("outlook-risks").textContent.includes("cold snap"));
+assert($("outlook-risks").textContent.includes("Living room"));
+assert($("outlook-risks").textContent.includes("autonomy now"));
+assert($("outlook-risks").textContent.includes("grid failure at day start"));
+plan.outlook.load = null;
+renderOutlook();
+assert($("outlook-battery-reasons").textContent.includes("discharge: test"));
+assert($("outlook-pareto").textContent.includes("Balans *"));
 data[0].ev_telemetry = {case_id:"dom", schema_version:1,
   settings:{enabled:true, mode:"now", connected:true, target_pct:80, min_pct:30, ready:"07:30", days:[true,true,true,true,true,true,true]},
   engine:{control:true, connected:true, soc:34.8, amps_cmd:16, amps_set:10.43, power_w:7200, fuse_limited:false, cmd:{entity:"number.ev_charger_current", amps:16}},
