@@ -16,8 +16,12 @@ import os
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
+
+from bench import replay  # noqa: E402
 
 
 def _run(extra, tag, case=None):
@@ -42,12 +46,79 @@ def _run(extra, tag, case=None):
     return rep, lines, r.stdout
 
 
+def test_chronological_prefix_buffers_future_cycles():
+    records = {2: "c", 0: "a", 1: "b", 4: "e"}
+    assert replay.chronological_prefix(records) == 3
+    records[3] = "d"
+    assert replay.chronological_prefix(records) == 5
+    assert replay.chronological_prefix({1: "b"}) == 0
+
+
+def test_parallel_publishes_only_chronological_prefix(monkeypatch, tmp_path):
+    live = tmp_path / "live.jsonl"
+    snapshots = []
+
+    class FakeProcess:
+        def __init__(self, cmd, cwd, env, stdout, stderr):
+            self.live = cmd[cmd.index("--live") + 1]
+            self.out = cmd[cmd.index("--out") + 1]
+            self.worker = 0 if ".part0." in self.live else 1
+            self.calls = 0
+
+        def write(self, cycles, plan_k):
+            with open(self.live, "a") as f:
+                for k in cycles:
+                    f.write(json.dumps({"k": k}) + "\n")
+            with open(self.live + ".plan", "w") as f:
+                f.write(json.dumps({"k": plan_k}) + "\n")
+            with open(self.out, "w") as f:
+                json.dump({"ok": True, "violations": {}, "cost_plan": 0, "cost_base": 0, "under_kh": 0}, f)
+
+        def poll(self):
+            self.calls += 1
+            if self.worker == 0:
+                if self.calls == 1:
+                    self.write([0, 1], 1)
+                    return None
+                return 0
+            if self.calls == 1:
+                self.write([3], 3)
+                return None
+            if self.calls == 2:
+                self.write([2], 2)
+                return None
+            return 0
+
+        def wait(self):
+            return 0
+
+    def snapshot(_seconds):
+        records = [json.loads(line) for line in live.read_text().splitlines() if line]
+        cycles = [r["k"] for r in records if not r.get("done")]
+        plan_path = tmp_path / "live.jsonl.plan"
+        plan_k = json.loads(plan_path.read_text())["k"] if plan_path.exists() else None
+        snapshots.append((cycles, plan_k))
+
+    monkeypatch.setattr(subprocess, "Popen", FakeProcess)
+    monkeypatch.setattr(replay.time, "sleep", snapshot)
+    monkeypatch.setattr(replay.os, "cpu_count", lambda: 4)
+    args = SimpleNamespace(workers=2, days=1, step_s=3600, seed=1, live=str(live),
+                           out=str(tmp_path / "report.json"), outlook=False, scenario=None)
+    assert replay.run_parallel(args, 4) == 0
+    assert snapshots == [([0, 1], 1), ([0, 1], 1), ([0, 1, 2, 3], 3)]
+    records = [json.loads(line) for line in live.read_text().splitlines()]
+    assert [r["k"] for r in records if not r.get("done")] == [0, 1, 2, 3]
+    assert records[-1]["done"] is True
+
+
 def test_parallel_workers_finish_with_report():
     rep, lines, _ = _run([], "plain")
     assert rep.get("cycles") == 24, rep.get("cycles")
     assert rep.get("workers") == 2
     assert rep.get("ok") is True
-    assert any('"done"' in ln or '"report"' in ln for ln in lines[-3:]) or lines, "live feed empty"
+    records = [json.loads(line) for line in lines]
+    assert [r["k"] for r in records if not r.get("done")] == list(range(24))
+    assert records[-1]["done"] is True
 
 
 def test_parallel_scenario_label_propagates():

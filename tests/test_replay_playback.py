@@ -52,6 +52,11 @@ assert.strictEqual(playbackTargetIndex(rows, 0, 1, 24), 2);
 assert.deepStrictEqual(followCursorWindow({lo:2,hi:5}, 4, 0, 10), {lo:2,hi:5});
 assert.deepStrictEqual(followCursorWindow({lo:2,hi:5}, 0, 0, 10), {lo:0,hi:3});
 assert.deepStrictEqual(followCursorWindow({lo:2,hi:5}, 8, 0, 10), {lo:5,hi:8});
+const yearRows = Array.from({length:201}, (_, k) => ({k, t:k * 3600}));
+assert.deepStrictEqual(followLiveWindow(yearRows, 24), {lo:176, hi:200});
+assert.deepStrictEqual(followLiveWindow(yearRows, 168), {lo:32, hi:200});
+assert.deepStrictEqual(followLiveWindow(yearRows.slice(0, 10), 24), {lo:0, hi:9});
+assert.strictEqual(followLiveWindow([], 24), null);
 """
     result = _node(["-e", utils + checks])
     assert result.returncode == 0, result.stderr
@@ -113,10 +118,18 @@ function row(k) {
     cost_base:2 + k, price:.3, t_out:5, cop_now:3, tw_now:35, rmse_all:.1, rmse:[.1], res:[0],
     kpi:{}, viol:{}, elapsed_s:k + 1, lower:[19], upper:[23], battery_telemetry:null};
 }
-data = [row(0), row(1), row(2)]; lastLen = 3; doneRow = null; plan = null; rooms = [];
+data = [row(0), row(1), row(2)]; lastLen = 3; doneRow = null; rooms = [];
+plan = {k:2, t:1767225600 + 2 * 3600, outlook:{t:1767225600 + 2 * 3600, t0:1767225600 + 2 * 3600,
+  step_s:3600, n:2, members:4, seconds:1.2, week_loaded:true, alerts:[],
+  load:{p10:[80, 90], p50:[100, 110], p90:[120, 130]},
+  daily:[{date:"2026-01-01", partial:false, p10:2, p50:2.4, p90:3, cost:1.23}]}};
 roomCardsBuilt = false; timeWindow = null; playbackIndex = null; playbackPlaying = false;
 render();
 assert.strictEqual(timelineRows().length, 3);
+assert($("outlook-status").textContent.includes("2 h"));
+assert($("outlook-status").textContent.includes("4 members"));
+assert($("outlook-daily").textContent.includes("2.4"));
+assert($("outlook-daily").textContent.includes("€1.23"));
 playbackIndex = 1; render();
 assert.strictEqual($("k-cycle").textContent, "2 / 3");
 assert($("time-window-label").textContent.includes("cursor"));
@@ -132,6 +145,16 @@ assert.strictEqual(playbackIndex, null);
 $("playback-scrubber").value = "1"; $("playback-scrubber").oninput();
 assert.strictEqual(playbackIndex, 1);
 assert.strictEqual(playbackPlaying, false);
+data = Array.from({length:30}, (_, k) => ({...row(k), n:30})); lastLen = 30;
+playbackIndex = null; timeWindow = null;
+$("follow-window").value = "24"; $("follow-window").onchange();
+assert.strictEqual(followHours, 24);
+assert.deepStrictEqual(timeWindow, {lo:5, hi:29});
+data.push({...row(30), n:30}); lastLen = 31; render();
+assert.deepStrictEqual(timeWindow, {lo:6, hi:30});
+$("btn-window-reset").onclick();
+assert.strictEqual(followHours, 0);
+assert.strictEqual(timeWindow, null);
 assert(calls.every(call => call.method !== "POST"));
 console.log("playback DOM smoke ok");
 """

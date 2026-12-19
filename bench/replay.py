@@ -349,9 +349,16 @@ def states_at(eng, now, Y, i, step_s, goals, case=None):
     eng.set_states(eng.table)
 
 
+def chronological_prefix(records, start=0):
+    while start in records:
+        start += 1
+    return start
+
+
 def run_parallel(args, n, sc_name=None):
     """Split the year over --workers independent worker processes (each its own engine instance),
     merge their live JSONL fragments into args.live and sum the per-slice reports into args.out.
+    Only the contiguous chronological prefix is published; future cycles and plans stay buffered.
     ``sc_name`` is the scenario label resolved in main() (workers are subprocesses, so it must be
     passed in explicitly; without it the report build raised NameError after all workers finished).
     """
@@ -379,7 +386,7 @@ def run_parallel(args, n, sc_name=None):
         with open(os.path.join(base, f".worker{w}.log"), "w") as log:
             procs.append(subprocess.Popen(cmd, cwd=base, env=env, stdout=log, stderr=subprocess.STDOUT))
         print(f"[parallel] worker {w}: cycles {edges[w]}..{edges[w + 1] - 1}")
-    merged, plan_best = {}, None
+    merged, plan_best, published = {}, None, 0
     t_start = time.time()
 
     def absorb():
@@ -409,19 +416,22 @@ def run_parallel(args, n, sc_name=None):
                 pass
 
     def flush():
+        nonlocal published
+        published = chronological_prefix(merged, published)
         tmp = live_path + ".tmp"
         with open(tmp, "w") as f:
-            for k in sorted(merged):
+            for k in range(published):
                 f.write(merged[k] + "\n")
         os.replace(tmp, live_path)
-        if plan_best is not None:
+        if plan_best is not None and plan_best[0] < published:
             with open(live_path + ".plan", "w") as f:
                 f.write(plan_best[1])
 
     while any(p.poll() is None for p in procs):
         absorb()
         flush()
-        print(f"[parallel] {len(merged)}/{n} cycles merged, {time.time() - t_start:.0f}s elapsed")
+        print(f"[parallel] {published}/{n} cycles published, {len(merged) - published} buffered, "
+              f"{time.time() - t_start:.0f}s elapsed")
         time.sleep(2)
     absorb()
     flush()
@@ -617,6 +627,8 @@ def main():
                     if sparr is not None:
                         plan["sp_series"] = [[round(float(v), 2) for v in sparr[i, :]]
                                              for i in range(min(nz, sparr.shape[0]))]
+                    if out.get("outlook") is not None:
+                        plan["outlook"] = out["outlook"]
                     with open(args.live + ".plan", "w") as pf:
                         pf.write(json.dumps(plan) + "\n")
                 except Exception:

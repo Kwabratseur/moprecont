@@ -214,6 +214,7 @@ def optimise(buy, sell, load, pv, s, soc_kwh=None, ev_h=None, flex_h=None, snap_
     Vs[H] = V
     best = np.zeros((H, n), dtype=np.int32)
     evw = np.zeros(H) if ev_h is None else np.resize(np.maximum(np.asarray(ev_h, float), 0.0), H)
+    js = np.arange(n)[None, :]
     for h in range(H - 1, -1, -1):
         Vn = np.full(n, INF)
         bn = np.zeros(n, dtype=np.int32)
@@ -221,15 +222,16 @@ def optimise(buy, sell, load, pv, s, soc_kwh=None, ev_h=None, flex_h=None, snap_
         need_kwh = max(0.0, net[h]) / 1000.0 * dt_h
         if not s.get("ev_from_battery", True):
             need_kwh = max(0.0, net[h] - evw[h]) / 1000.0 * dt_h      # the battery does not feed the car
-        for i in range(n):
-            lo = max(0, i - int(lim_d[i]))
-            hi = min(n - 1, i + int(lim_c[i]))
-            js = np.arange(lo, hi + 1)
-            d = (js - i) * STEP_KWH                      # change of stored energy (kWh)
-            ch = np.maximum(d, 0.0) / eta                # drawn to charge
-            dis = np.maximum(-d, 0.0) * eta              # delivered by discharge
+        for i0 in range(0, n, 128):
+            i1 = min(n, i0 + 128)
+            i = np.arange(i0, i1)[:, None]
+            d = (js - i) * STEP_KWH
+            ch = np.maximum(d, 0.0) / eta
+            dis = np.maximum(-d, 0.0) * eta
+            reachable = ((js >= i - lim_d[i0:i1, None])
+                         & (js <= i + lim_c[i0:i1, None]))
             ok = levels[js] >= fl[h] - 1e-9
-            g = net[h] / 1000.0 * dt_h + ch - dis        # grid kWh (+ import)
+            g = net[h] / 1000.0 * dt_h + ch - dis
             cost = np.where(g > 0, g * buy[h], g * sell[h]) + dis / eta * wear
             # trading slider: charging from the grid and exporting from the battery get a hurdle
             # that falls to zero as trading rises (0..0.5 opens grid charging, 0.5..1 exporting)
@@ -242,9 +244,14 @@ def optimise(buy, sell, load, pv, s, soc_kwh=None, ev_h=None, flex_h=None, snap_
                 # forbidden, but a house that alone is over the fuse still gets a plan)
                 over = np.maximum(g - s["fuse_w"] / 1000.0 * dt_h, 0.0) - max(net[h] / 1000.0 * dt_h - s["fuse_w"] / 1000.0 * dt_h, 0.0)
                 cost = cost + np.maximum(over, 0.0) * 10.0
-            tot = np.where(ok, cost + V[js], INF)
-            k = int(np.argmin(tot))
-            Vn[i], bn[i] = tot[k], js[k]
+            tot = np.where(ok, cost + V[None, :], INF)
+            tot = np.where(reachable, tot, np.inf)
+            rows = np.arange(i1 - i0)
+            choice = np.argmin(tot, axis=1)
+            first = np.argmax(reachable, axis=1)
+            choice = np.where(reachable[rows, choice], choice, first)
+            Vn[i0:i1] = tot[rows, choice]
+            bn[i0:i1] = choice
         V = Vn
         Vs[h] = Vn
         best[h] = bn
