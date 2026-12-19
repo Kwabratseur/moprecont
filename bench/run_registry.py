@@ -173,7 +173,7 @@ def inspect_contract(path, offset=0, limit=0):
 
 
 def hash_live_case_sequence(path):
-    """Hash schema-v1 case metadata from replay live records, excluding done/error rows."""
+    """Hash schema-v1 case metadata and full-case digests, excluding done/error rows."""
     digest = hashlib.sha256()
     seen = False
     try:
@@ -195,6 +195,10 @@ def hash_live_case_sequence(path):
             if row.get("done") or "error" in row or "t" not in row:
                 continue
             case = row.get("case")
+            case_digest = row.get("case_sha256")
+            if case_digest is not None and (case is None or not isinstance(case_digest, str)
+                                            or not CASE_KEY_RE.fullmatch(case_digest)):
+                raise RegistryError(f"invalid live case digest on line {line_number}")
             if case is not None:
                 if (not isinstance(case, dict) or set(case) != {"schema_version", "case_id", "scenario"}
                         or type(case["schema_version"]) is not int
@@ -208,6 +212,10 @@ def hash_live_case_sequence(path):
                 raise RegistryError("invalid live case metadata") from exc
             digest.update(len(encoded).to_bytes(8, "big"))
             digest.update(encoded)
+            if case_digest is not None:
+                encoded_digest = case_digest.encode()
+                digest.update(len(encoded_digest).to_bytes(8, "big"))
+                digest.update(encoded_digest)
     return digest.hexdigest() if seen else None
 
 

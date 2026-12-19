@@ -125,18 +125,25 @@ a synthetic counterfactual harness, not a calibrated digital twin or a guarantee
 `GET /api/case` returns the canonical schema-v1 case, available device profiles and price scenarios;
 `POST /api/case` validates and atomically persists a full or partial update. `/api/goals` remains as a
 flat legacy adapter. Existing flat `goals.json` files are accepted and migrated to the canonical
-nested format on the next write. Schema v1 currently supports one battery with `generic_power`, `generic_slots`,
-`generic_reserve` and `deye_sun` profiles. The Deye profile compiles every slot with its `Grid` /
+nested format on the next write. Schema v1 supports one battery with `generic_power`, `generic_slots`,
+`generic_reserve` and `deye_sun` profiles, EV charging, and opt-in DHW/boiler, ventilation/CO₂/RV,
+cooling/dew-point and blinds capabilities. The Deye profile compiles every slot with its `Grid` /
 `Disabled` option and `Sell First` / `Zero Export To CT` work mode through the shared battery driver.
+The four newer capabilities default to off, preserving the original replay when they are not explicitly
+enabled. Their canonical case settings map to the existing engine decision cores and synthetic entities;
+no Home Assistant I/O is involved.
 
 The synthetic plant has a fixed 10 kWh battery, so `capacity_kwh` is read-only in schema v1. Battery
 `max_charge_w` and `max_discharge_w` are AC inverter limits; the optimizer includes AC/DC efficiency
-when converting them to stored-energy steps. Each live record contains `case` metadata and
-`battery_telemetry`: actual engine read-back beside the simulated
-device command. The command is not presented as measured inverter follow-up. Slot/reserve commands
-require the compute-intensive 7-day outlook; start with `moprecont-replay --outlook` or the feed shows
-`no_schedule` instead of inventing a command. Full device entity mapping and independent battery/EV
-dispatch feedback remain roadmap work; opt-in `--thermal` adds independent thermal plant feedback.
+when converting them to stored-energy steps. Each live record contains `case` metadata, a `case_sha256`
+over the full canonical case, and `battery_telemetry`/`ev_telemetry`: actual engine read-back beside the
+simulated device command. Enabled capabilities add bounded `device_telemetry` with settings, requested
+commands, reasons and synthetic measured state; long plan and tank-prediction arrays are excluded.
+Requested commands are not presented as measured device follow-up. Slot/reserve commands require the
+compute-intensive 7-day outlook; start with `moprecont-replay --outlook` or the feed shows `no_schedule`
+instead of inventing a command. Independent battery/EV dispatch feedback remains roadmap work; opt-in
+`--thermal` adds independent thermal plant feedback. The run registry includes the full-case digest in
+`case_key`, so changed capability settings cannot be aggregated as identical runs.
 
 ### BOPTEST panel over authenticated MCP
 
@@ -168,12 +175,13 @@ semantics as directly comparable savings or comfort runs.
 **Current scope:** replay is a synthetic invariant/robustness harness and the BOPTEST panel is an
 MVP, not a full Home Assistant UI emulator. Replay exposes room setpoints, presence/preheat/precool,
 EV targets, battery mode, safety/reserves/backup/grid/power limits, generic battery driver profiles
-and a Deye slot-command preview, heat-pump supply, price-scenario selection and run controls (days,
-step, seed, workers, outlook and independent thermal mode). BOPTEST exposes case/scenario/windows/step/fit/gate controls,
-recent runs, KPIs and log tails. A changed replay scenario is applied on the next restart; goal
-changes still apply on the next cycle. Full HA control parity—including cooling, ventilation, blinds,
-DHW, learning/fit controls and device entity mapping—plus broader case management and multi-case
-result views/card export remain roadmap items in
+and a Deye slot-command preview, heat-pump supply, opt-in DHW/ventilation/cooling/blinds controls with
+read-back, price-scenario selection and run controls (days, step, seed, workers, outlook and independent
+thermal mode). BOPTEST exposes case/scenario/windows/step/fit/gate controls, recent runs, KPIs and log
+tails. A changed replay scenario is applied on the next restart; goal changes still apply on the next
+cycle. Full HA control parity—including zone schedules, controller weights/profiles, thermal-plan and
+cold-snap controls, learning/fit actions and real device follow-up—plus broader case management and
+multi-case result views/card export remain roadmap items in
 [issue #97](https://github.com/Kwabratseur/moprecont/issues/97). Native loopback executables are
 documented below. BOPTEST/FMU dependencies are separate: install `moprecont[bench]` for those benchmarks.
 

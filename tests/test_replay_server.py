@@ -181,16 +181,26 @@ def test_case_api_validation_persistence_and_legacy_adapter(tmp_path):
         assert code == 400 and result["ok"] is False
         _code, unchanged = _json_call(base + "/api/case")
         assert unchanged["case"]["devices"]["battery"]["safety_pct"] == 10.0
+        code, result = _json_call(base + "/api/case", "POST", {
+            "devices": {"cooling": {"supply_min": 21}},
+        }, base)
+        assert code == 400 and result["ok"] is False
 
         code, result = _json_call(base + "/api/case", "POST", {
             "case_id": "research.a",
             "scenario": "custom_cold_week",
             "goals": {"setpoints": {"Living room": 22.5}},
-            "devices": {"battery": {
-                "profile": "deye_sun", "mode": "arbitrage", "safety_pct": 25,
-                "reserve_ev_kwh": 1.5, "reserve_flex_kwh": 0.5,
-                "backup_hours": 2, "grid_cap_w": 7000,
-            }},
+            "devices": {
+                "battery": {
+                    "profile": "deye_sun", "mode": "arbitrage", "safety_pct": 25,
+                    "reserve_ev_kwh": 1.5, "reserve_flex_kwh": 0.5,
+                    "backup_hours": 2, "grid_cap_w": 7000,
+                },
+                "dhw": {"enabled": True, "ready_by": "19:00"},
+                "ventilation": {"enabled": True, "co2_guard_ppm": 900},
+                "cooling": {"enabled": True, "cv_mode": "Koelen"},
+                "blinds": {"enabled": True, "zone": "bedroom"},
+            },
         }, base)
         assert code == 200 and result["ok"] is True, result
         assert result["case"]["case_id"] == "research.a"
@@ -198,6 +208,10 @@ def test_case_api_validation_persistence_and_legacy_adapter(tmp_path):
         stored = json.loads((tmp_path / "goals.json").read_text())
         assert stored["schema_version"] == 1
         assert stored["devices"]["battery"]["profile"] == "deye_sun"
+        assert stored["devices"]["dhw"]["ready_by"] == "19:00"
+        assert stored["devices"]["ventilation"]["co2_guard_ppm"] == 900.0
+        assert stored["devices"]["cooling"]["cv_mode"] == "Koelen"
+        assert stored["devices"]["blinds"]["zone"] == "bedroom"
 
         _code, goals = _json_call(base + "/api/goals")
         assert goals["battery_mode"] == "arbitrage"

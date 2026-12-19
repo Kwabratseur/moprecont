@@ -80,6 +80,62 @@ def test_replay_ev_control_off_and_disconnected_stop_the_command():
     assert ev["charge"]["reason"] == "not connected"
 
 
+def _capability_case():
+    return simcase.normalize_case({"devices": {
+        "dhw": {"enabled": True, "plan_enabled": True, "ready_by": "18:30", "until": "21:30"},
+        "ventilation": {"enabled": True, "co2_guard_ppm": 650, "rh_guard_delta": 2},
+        "cooling": {"enabled": True, "cv_mode": "Koelen"},
+        "blinds": {"enabled": True, "zone": "living_room"},
+    }})
+
+
+def test_replay_applies_generic_device_capabilities_and_bounded_readback():
+    case = _capability_case()
+    eng, outs, _Y = replay.replay(1 / 24, 3600, goals=case)
+    out = outs[0]
+    assert "error" not in out
+    extras = out["extras"]
+    assert extras["fan"]["level"] == 100.0
+    assert "badkamer vochtig" in extras["fan"]["reason"]
+    assert extras["cooling"]["active"] is True
+    assert extras["cooling"]["cv_mode"] == "Koelen"
+    assert extras["cooling"]["dp"] is not None
+    assert extras["boiler"]["deadline"]["why"]
+    assert extras["boiler"]["showers"]["manual"] == {"n": 2.0, "min": 8.0}
+    assert extras["blinds"]["current"] == 100.0
+    assert eng.cfg["extras"]["fan"]["entity"] == "fan.synthetic_ventilation"
+    assert eng.cfg["extras"]["cooling"]["climate"] == "climate.synthetic_hp"
+    telemetry = simcase.capability_telemetry(case, extras)
+    assert set(telemetry) == {"dhw", "ventilation", "cooling", "blinds"}
+    assert len(telemetry["ventilation"]["engine"]["plan_head"]) == 24
+    assert "tank_pred" not in telemetry["dhw"]["engine"]
+    assert "sp_series" not in telemetry["dhw"]["engine"]
+
+
+def test_replay_capabilities_are_opt_in_and_cooling_runs_in_synthetic_summer():
+    _eng, outs, _Y = replay.replay(1 / 24, 3600)
+    assert not {"fan", "boiler", "cooling", "blinds"} & set(outs[0].get("extras") or {})
+    case = _capability_case()
+    eng = replay.ReplayEngine()
+    eng.t0 = replay.START
+    Y = replay.synthetic_year(181, 3600)
+    i = 180 * 24 + 12
+    now = replay.START + i * 3600
+    with replay.sim_clock() as clk:
+        clk["t"] = now
+        replay.states_at(eng, now, Y, i, 3600, simcase.legacy_goals(case), case)
+        out = eng.run_cycle()
+    assert "error" not in out
+    cooling = out["extras"]["cooling"]
+    assert Y["indoor_temp"][i] > 25
+    assert cooling["running"] is True
+    assert cooling["hvac"] == "cool"
+    assert cooling["blocked"] is False
+    case["devices"]["blinds"]["zone"] = "unknown"
+    with pytest.raises(ValueError, match="unknown blinds.zone"):
+        replay.replay(1 / 24, 3600, goals=case)
+
+
 def test_replay_applies_case_scenario_to_synthetic_prices():
     case = _case()
     case["scenario"] = "official_constant"
@@ -131,6 +187,28 @@ def test_live_feed_contains_canonical_case_and_telemetry(tmp_path):
     assert "steps" not in ev_telemetry["engine"]
 
 
+def test_live_feed_contains_case_digest_and_bounded_capability_telemetry(tmp_path):
+    case = _capability_case()
+    goals = tmp_path / "goals.json"
+    goals.write_text(json.dumps(case))
+    live = tmp_path / "live.jsonl"
+    out = tmp_path / "report.json"
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join([os.path.join(ROOT, "src"), ROOT])
+    env["MOPRECONT_REPLAY_GOALS"] = str(goals)
+    result = subprocess.run(
+        [sys.executable, "-m", "bench.replay", "--days", "0.0416666666667",
+         "--step-s", "3600", "--live", str(live), "--out", str(out)],
+        cwd=ROOT, env=env, capture_output=True, text=True, timeout=90,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    rec = json.loads(live.read_text().splitlines()[0])
+    assert rec["case_sha256"] == simcase.case_digest(case)
+    assert set(rec["device_telemetry"]) == {"dhw", "ventilation", "cooling", "blinds"}
+    assert len(rec["device_telemetry"]["ventilation"]["engine"]["plan_head"]) == 24
+    assert "tank_pred" not in rec["device_telemetry"]["dhw"]["engine"]
+
+
 def test_invalid_runtime_case_is_not_silently_accepted(tmp_path, monkeypatch):
     path = tmp_path / "goals.json"
     path.write_text(json.dumps({"devices": {"battery": {"safety_pct": 101}}}))
@@ -155,7 +233,22 @@ def test_ui_exposes_case_controls_and_device_readback():
     assert "renderEvTelemetry(last.ev_telemetry)" in html
     assert "charging=${s.charging}" in html
     assert "requested vs synthetic measured; no real charger I/O or guaranteed follow-up" in html
-    assert "devices: { ...currentCase.devices, battery, ev }" in html
+    assert "devices: { ...currentCase.devices, battery, ev, ...deviceControlsPayload() }" in html
+
+
+def test_ui_exposes_generic_capability_controls_and_readback():
+    with open(os.path.join(ROOT, "bench", "replay_live.html")) as f:
+        html = f.read()
+    for element in ("g-dhw_enabled", "g-dhw_plan_enabled", "g-dhw_ready_by", "g-dhw_showers",
+                    "g-ventilation_enabled", "g-ventilation_air_mode", "g-ventilation_co2_guard_ppm",
+                    "g-ventilation_rh_guard_delta", "g-cooling_enabled", "g-cooling_cv_mode",
+                    "g-cooling_dew_margin_k", "g-blinds_enabled", "g-blinds_zone",
+                    "g-blinds_night_closed", "device-readback"):
+        assert f'id="{element}"' in html
+    assert "const DEVICE_FIELDS = {" in html
+    assert "loadDeviceControls();" in html
+    assert "renderDeviceTelemetry(last.device_telemetry)" in html
+    assert "requested vs synthetic measured; no real device I/O or guaranteed follow-up" in html
 
 
 def test_ui_exposes_run_controls():

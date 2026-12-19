@@ -90,6 +90,26 @@ def test_live_case_sequence_hash_captures_schema_v1_identity(tmp_path):
     assert make_case_key(*common, case_sha256=first) != make_case_key(*common, case_sha256=second)
 
 
+def test_live_case_sequence_hash_covers_full_case_digest(tmp_path):
+    path = tmp_path / "live.jsonl"
+    case = {"schema_version": 1, "case_id": "research-a", "scenario": None}
+    rows = [{"t": 0, "case": case}, {"t": 3600, "case": case}]
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    metadata_only = hash_live_case_sequence(path)
+    for row in rows:
+        row["case_sha256"] = "a" * 64
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    with_digest = hash_live_case_sequence(path)
+    assert with_digest != metadata_only
+    rows[1]["case_sha256"] = "b" * 64
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    assert hash_live_case_sequence(path) != with_digest
+    rows[1]["case_sha256"] = "invalid"
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    with pytest.raises(RegistryError, match="case digest"):
+        hash_live_case_sequence(path)
+
+
 def test_contract_rejects_unknown_version_and_nonmonotonic_time(tmp_path):
     run_dir = _write_run(tmp_path, "0123456789abcdef")
     path = run_dir / "contract.jsonl"

@@ -15,6 +15,8 @@ def test_default_case_and_legacy_roundtrip():
     assert case["schema_version"] == 1
     assert case["devices"]["battery"]["profile"] == "generic_power"
     assert case["devices"]["ev"]["mode"] == "cheapest"
+    assert all(not case["devices"][name]["enabled"]
+               for name in ("dhw", "ventilation", "cooling", "blinds"))
     assert "battery_mode" not in case["goals"]
     assert "ev_mode" not in case["goals"]
     legacy = simcase.legacy_goals(case)
@@ -61,14 +63,24 @@ def test_canonical_case_preserves_goal_defaults_and_maps_legacy_battery_fields()
     ({"devices": {"ev": {"connected": "yes"}}}, "ev.connected"),
     ({"devices": {"ev": {"price_cap": "high"}}}, "finite number"),
     ({"devices": {"ev": {"typo": 1}}}, "unknown ev fields"),
-    ({"devices": {"typo": {}}}, "only battery and ev"),
+    ({"devices": {"dhw": {"min_c": 61}}}, "min_c exceeds"),
+    ({"devices": {"dhw": {"ready_by": "25:00"}}}, "dhw.ready_by"),
+    ({"devices": {"dhw": {"typo": 1}}}, "unknown dhw fields"),
+    ({"devices": {"ventilation": {"levels": [20, 20]}}}, "strictly increasing"),
+    ({"devices": {"cooling": {"supply_min": 21}}}, "supply_min exceeds"),
+    ({"devices": {"blinds": {"zone": "Living Room"}}}, "blinds.zone"),
+    ({"devices": {"typo": {}}}, "only battery, ev, dhw"),
     ({"unexpected": 1, "goals": {}}, "unknown case fields"),
 ])
 def test_invalid_cases_are_rejected(patch, message):
     raw = simcase.default_case()
     for key, value in patch.items():
-        if key == "devices" and isinstance(value, dict) and "battery" in value:
-            raw["devices"]["battery"].update(value["battery"])
+        if key == "devices" and isinstance(value, dict):
+            for device, settings in value.items():
+                if device in raw["devices"] and isinstance(settings, dict):
+                    raw["devices"][device].update(settings)
+                else:
+                    raw["devices"][device] = settings
         else:
             raw[key] = value
     with pytest.raises(ValueError, match=message):
@@ -133,6 +145,54 @@ def test_ev_case_legacy_roundtrip_engine_config_and_bounded_telemetry():
     assert result["charge"]["reason"] == "not connected"
     assert "plan" not in result["engine"]
     assert "steps" not in result["engine"]
+
+
+def test_capability_mapping_digest_and_bounded_telemetry():
+    case = simcase.normalize_case({"devices": {
+        "dhw": {"enabled": True, "min_c": 46, "ready_by": "19:00", "showers": 3},
+        "ventilation": {"enabled": True, "air_mode": "Ruim", "co2_guard_ppm": 900},
+        "cooling": {"enabled": True, "cv_mode": "Koelen", "dew_margin_k": 2.5},
+        "blinds": {"enabled": True, "zone": "bedroom", "shade_tout": 17},
+    }})
+    entities = {
+        "dhw": {"entity": "number.dhw", "toggle": "switch.dhw", "tank": "sensor.tank"},
+        "ventilation": {"entity": "fan.vent", "co2": "sensor.co2",
+                        "co2_guard": ["sensor.co2"], "rh_guard": "sensor.rh"},
+        "cooling": {"climate": "climate.hp", "t_indoor": "sensor.indoor",
+                    "rh_indoor": "sensor.rh", "cv_modus": "select.cv"},
+        "blinds": {"entity": "cover.blinds", "toggle": "switch.blinds"},
+    }
+    cfg = simcase.engine_config(case, entities)
+    assert cfg["extras"]["boiler"]["min"] == 46.0
+    assert cfg["extras"]["boiler"]["ready_by"] == "19:00"
+    assert cfg["extras"]["boiler"]["tank"] == "sensor.tank"
+    assert cfg["extras"]["fan"]["co2_guard_ppm"] == 900.0
+    assert cfg["extras"]["fan"]["co2_guard"] == ["sensor.co2"]
+    assert cfg["extras"]["cooling"]["enabled"] is True
+    assert cfg["extras"]["cooling"]["cv_modus"] == "select.cv"
+    assert cfg["extras"]["blinds"]["zone"] == "bedroom"
+    changed = simcase.normalize_case(case)
+    changed["devices"]["blinds"]["shade_tout"] = 18
+    assert simcase.case_digest(case) != simcase.case_digest(changed)
+    telemetry = simcase.capability_telemetry(case, {
+        "fan": {"level": 100, "current": 35, "reason": "CO2", "plan": list(range(96))},
+        "boiler": {
+            "sp": 55, "current": 50, "reason": "price", "sp_series": [55] * 96,
+            "tank_pred": [50] * 96, "plan": [{"sp": 55}] * 8,
+            "showers": {"kwh": 2.2, "events": [1, 2, 3]},
+            "deadline": {"why": "ready", "tank_pred": [50] * 96, "target": 45},
+        },
+    })
+    assert set(telemetry) == {"dhw", "ventilation", "cooling", "blinds"}
+    assert telemetry["ventilation"]["engine"]["plan_len"] == 96
+    assert len(telemetry["ventilation"]["engine"]["plan_head"]) == 24
+    boiler = telemetry["dhw"]["engine"]
+    assert "sp_series" not in boiler and "tank_pred" not in boiler
+    assert "tank_pred" not in boiler["deadline"]
+    assert boiler["deadline"]["target"] == 45
+    assert telemetry["cooling"]["engine"] is None
+    with pytest.raises(ValueError, match="entities.dhw.entity"):
+        simcase.engine_config(case)
 
 
 def _schedule(now, rows):
