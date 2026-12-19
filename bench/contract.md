@@ -230,14 +230,18 @@ Parte updates mergen met de actuele case. Het canonieke formaat is:
 {"schema_version": 1, "case_id": "synthetic-replay", "scenario": null,
  "goals": {"setpoints": {"Living room": 21.0, "kitchen": 21.0, "bedroom": 21.0, "study": 20.8},
            "presence": "home", "away_k": 2.0, "away_hours": 8,
-           "preheat": false, "precool": false,
-           "ev_target": 90, "ev_min": 35, "ev_ready": "07:30:00", "hp_supply": 35},
+           "preheat": false, "precool": false, "hp_supply": 35},
  "devices": {"battery": {"profile": "generic_power", "enabled": true,
               "capacity_kwh": 10.0, "mode": "bill", "safety_pct": 10.0,
               "reserve_ev_kwh": 0.0, "reserve_flex_kwh": 0.0, "backup_hours": 0.0,
               "grid_cap_w": 0.0, "ev_from_battery": true,
               "max_charge_w": 5000.0, "max_discharge_w": 5000.0,
-              "slot_count": 6, "charge_positive": true}}}
+              "slot_count": 6, "charge_positive": true},
+             "ev": {"enabled": true, "mode": "cheapest", "target_pct": 90.0,
+                    "min_pct": 35.0, "ready": "07:30:00",
+                    "days": [true, true, true, true, true, true, true],
+                    "opportunistic_pct": 70.0, "cheap_price": 0.16,
+                    "price_cap": null, "connected": true}}}
 ```
 
 Profielen zijn `generic_power`, `generic_slots`, `generic_reserve` en `deye_sun`; de driver volgt uit
@@ -245,13 +249,19 @@ het profiel. Deye gebruikt maximaal zes slots met `Grid`/`Disabled` en
 `Sell First`/`Zero Export To CT`. De synthetische plant is vast 10 kWh; `capacity_kwh` is daarom
 read-only in schema v1. `max_charge_w` en `max_discharge_w` zijn AC-omvormerlimieten; de optimizer
 rekent de AC/DC-efficiëntie mee naar stappen in opgeslagen energie. `GET /api/case` levert ook de
-profiel- en scenariometadata; `/api/goals` blijft de platte legacy-adapter.
+profiel- en scenariometadata; `/api/goals` blijft de platte legacy-adapter. Bestaande cases zonder
+`devices.ev` krijgen bij het lezen de EV-defaults. EV-modi zijn `cheapest`, `solar`, `now` en `off`;
+`days` bevat zeven booleans van maandag tot en met zondag. `connected` is een synthetische sensorwaarde,
+geen echte voertuigkoppeling. De vaste synthetische lader is 75 kWh, 3×230 V en 6–16 A.
 
 De actieve platte goals staan in `rec.goals` en daarmee als optioneel veld `goals` in de mpc-series
-van contract v1.1. `rec.case` en `rec.battery_telemetry` zijn additionele live-diagnostiek en worden
-niet stilletjes aan het contract toegevoegd. Telemetry toont de **engine-read-back** naast het
-**gesimuleerde apparaatcommando**; dat commando is geen gemeten inverter-follow-up. Slot- en
-reserve-commando's vereisen `--outlook`; zonder de 7-day outlook rapporteert de feed `no_schedule`.
+van contract v1.1. `rec.case`, `rec.battery_telemetry` en `rec.ev_telemetry` zijn additionele
+live-diagnostiek en worden niet stilletjes aan het contract toegevoegd. Telemetry toont de
+**engine-read-back** naast het **gesimuleerde apparaatcommando**; dat commando is geen gemeten
+inverter-follow-up. Bij EV staan de gevraagde stroom en de synthetisch gemeten stroom/het synthetisch
+gemeten vermogen expliciet naast elkaar; er is geen echte laadpaal-I/O en geen
+gegarandeerde follow-up. Slot- en reserve-commando's vereisen `--outlook`; zonder de 7-day outlook
+rapporteert de feed `no_schedule`.
 
 ## Adapter-keuzes (bench/boptest_to_contract.py)
 

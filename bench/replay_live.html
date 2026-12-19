@@ -91,7 +91,7 @@
   #goals .inline-l{display:inline-flex;flex-direction:row;align-items:center;font-size:11px;color:var(--dim);text-transform:none;letter-spacing:0;margin:0 10px 0 0}
   #goals .inline-l input{display:inline-block;width:70px;margin:0 0 0 4px}
   #goals .inline-l input[type=checkbox]{width:auto}
-  #battery-readback{font:11px/1.55 ui-monospace,monospace;color:var(--dim);max-height:190px;overflow:auto;white-space:pre-wrap;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:6px 10px;margin:4px 0 8px}
+  #battery-readback,#ev-readback{font:11px/1.55 ui-monospace,monospace;color:var(--dim);max-height:190px;overflow:auto;white-space:pre-wrap;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:6px 10px;margin:4px 0 8px}
 </style>
 </head>
 <body>
@@ -175,9 +175,16 @@
       <div id="roomcards" style="display:flex;gap:8px;flex-wrap:wrap"></div>
     </fieldset>
     <fieldset><legend>Electric — EV, battery & heat pump</legend>
-      <label>EV target %<input id="g-ev_target" type="number" value="90"></label>
-      <label>EV min %<input id="g-ev_min" type="number" value="35"></label>
+      <label>EV target %<input id="g-ev_target" type="number" min="0" max="100" value="90"></label>
+      <label>EV min %<input id="g-ev_min" type="number" min="0" max="100" value="35"></label>
       <label>EV ready<input id="g-ev_ready" type="text" value="07:30:00"></label>
+      <span class="inline-l"><input id="g-ev_enabled" type="checkbox" checked> EV control</span>
+      <label>EV mode<select id="g-ev_mode"><option value="cheapest">cheapest</option><option value="solar">solar</option><option value="now">now</option><option value="off">off</option></select></label>
+      <span class="inline-l"><input id="g-ev_connected" type="checkbox" checked> connected (synthetic)</span>
+      <label>EV opportunistic %<input id="g-ev_opportunistic" type="number" min="0" max="100" value="70"></label>
+      <label>EV cheap €/kWh<input id="g-ev_cheap_price" type="number" step="0.01" value="0.16"></label>
+      <label>EV price cap €/kWh<input id="g-ev_price_cap" type="number" step="0.01" placeholder="off"></label>
+      <span>EV days</span><span class="inline-l">Mon<input id="g-ev_day_0" type="checkbox" checked> Tue<input id="g-ev_day_1" type="checkbox" checked> Wed<input id="g-ev_day_2" type="checkbox" checked> Thu<input id="g-ev_day_3" type="checkbox" checked> Fri<input id="g-ev_day_4" type="checkbox" checked> Sat<input id="g-ev_day_5" type="checkbox" checked> Sun<input id="g-ev_day_6" type="checkbox" checked></span>
       <label>battery profile<select id="g-battery_profile">
         <option value="generic_power">generic power</option>
         <option value="generic_slots">generic slots</option>
@@ -201,6 +208,7 @@
       <label>HP supply °C<input id="g-hp_supply" type="number" value="35"></label>
     </fieldset>
     <div id="battery-readback">battery telemetry: waiting for the first cycle…</div>
+    <div id="ev-readback">EV telemetry: waiting for the first cycle…</div>
     <button id="btn-apply" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:4px 12px;cursor:pointer">✓ apply (next cycle)</button>
     <span id="goalstat" style="color:var(--dim);font-size:12px;margin-left:10px"></span>
   </section>
@@ -386,12 +394,15 @@ async function loadGoals() {
   const g = r.goals || {};
   const sp = g.setpoints || {};
   Object.keys(MODE_BASE).forEach(r => { if (sp[r] != null) { const inp = $("g-" + r); if (inp) inp.value = sp[r]; } });
-  ["ev_target", "ev_min", "ev_ready", "battery_profile", "battery_mode", "battery_safety",
-   "battery_reserve_ev", "battery_reserve_flex", "battery_backup_hours", "battery_grid_cap_w",
-   "battery_max_w", "battery_max_discharge_w", "battery_slot_count", "hp_supply", "away_k"]
+  ["ev_target", "ev_min", "ev_ready", "ev_mode", "ev_opportunistic", "ev_cheap_price",
+   "battery_profile", "battery_mode", "battery_safety", "battery_reserve_ev", "battery_reserve_flex",
+   "battery_backup_hours", "battery_grid_cap_w", "battery_max_w", "battery_max_discharge_w",
+   "battery_slot_count", "hp_supply", "away_k"]
     .forEach(k => { const el = $("g-" + k); if (el && g[k] != null) el.value = g[k]; });
-  ["preheat", "precool", "battery_enabled", "battery_ev_from_battery", "battery_charge_positive"]
+  $("g-ev_price_cap").value = g.ev_price_cap ?? "";
+  ["preheat", "precool", "ev_enabled", "ev_connected", "battery_enabled", "battery_ev_from_battery", "battery_charge_positive"]
     .forEach(k => { const el = $("g-" + k); if (el && g[k] != null) el.checked = !!g[k]; });
+  (g.ev_days || []).forEach((enabled, i) => { $("g-ev_day_" + i).checked = enabled; });
   if (g.presence) $("g-presence").value = g.presence;
   updateSlotLimit();
   if (g.mode && MODE_OFF[g.mode] != null) setMode(g.mode);
@@ -403,8 +414,7 @@ $("btn-apply").onclick = async () => {
   const goals = { ...currentCase.goals, mode: currentMode, setpoints: {},
               presence: $("g-presence").value, away_k: +$("g-away_k").value,
               preheat: $("g-preheat").checked, precool: $("g-precool").checked,
-              ev_target: +$("g-ev_target").value, ev_min: +$("g-ev_min").value,
-              ev_ready: $("g-ev_ready").value, hp_supply: +$("g-hp_supply").value };
+              hp_supply: +$("g-hp_supply").value };
   Object.keys(MODE_BASE).forEach(r => { goals.setpoints[r] = +$("g-" + r).value; });
   const battery = { ...currentCase.devices.battery,
     enabled: $("g-battery_enabled").checked, profile: $("g-battery_profile").value,
@@ -419,7 +429,17 @@ $("btn-apply").onclick = async () => {
     ev_from_battery: $("g-battery_ev_from_battery").checked,
     charge_positive: $("g-battery_charge_positive").checked,
   };
-  const payload = { ...currentCase, scenario, goals, devices: { ...currentCase.devices, battery } };
+  const ev = { ...(currentCase.devices.ev || {}),
+    enabled: $("g-ev_enabled").checked, mode: $("g-ev_mode").value,
+    target_pct: +$("g-ev_target").value, min_pct: +$("g-ev_min").value,
+    ready: $("g-ev_ready").value,
+    days: Array.from({length:7}, (_, i) => $("g-ev_day_" + i).checked),
+    opportunistic_pct: +$("g-ev_opportunistic").value,
+    cheap_price: +$("g-ev_cheap_price").value,
+    price_cap: $("g-ev_price_cap").value === "" ? null : +$("g-ev_price_cap").value,
+    connected: $("g-ev_connected").checked,
+  };
+  const payload = { ...currentCase, scenario, goals, devices: { ...currentCase.devices, battery, ev } };
   try {
     const r = await (await fetch("/api/case", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) })).json();
     if (r.ok) currentCase = r.case;
@@ -913,6 +933,22 @@ function renderBatteryTelemetry(t) {
   target.textContent = lines.join("\n");
 }
 
+function renderEvTelemetry(t) {
+  const target = $("ev-readback");
+  if (!t) { target.textContent = "EV telemetry: waiting for the first cycle…"; return; }
+  const s = t.settings || {}, e = t.engine || {}, c = t.charge || {};
+  const show = v => v == null ? "–" : String(v);
+  const days = (s.days || []).map((on, i) => on ? "MTWTFSS"[i] : "-").join("");
+  const lines = [
+    `case ${show(t.case_id)} · schema v${show(t.schema_version)} · control ${show(s.enabled)} · mode ${show(s.mode)} · connected ${show(s.connected)} · target ${show(s.target_pct)}% · min ${show(s.min_pct)}% · ready ${show(s.ready)}`,
+    `engine read-back: control ${show(e.control)} · connected ${show(e.connected)} · SoC ${show(e.soc)}% · requested ${show(e.amps_cmd)} A · measured ${show(e.amps_set)} A / ${show(e.power_w)} W · fuse limited ${show(e.fuse_limited)}`,
+    `reason: ${show(c.reason)} · ready ${c.ready_t ? fmtDT(c.ready_t) : "–"} · need ${show(c.need_kwh)} kWh · days ${days}`,
+    e.cmd ? `device command: ${show(e.cmd.entity)} = ${show(e.cmd.amps)} A` : "device command: none (control off)",
+    "requested vs synthetic measured; no real charger I/O or guaranteed follow-up",
+  ];
+  target.textContent = lines.join("\n");
+}
+
 function render() {
   const allRows = timelineRows();
   if (!allRows.length) return;
@@ -1130,7 +1166,8 @@ function render() {
       `<br>electric: EV target ${g.ev_target ?? "–"}% / min ${g.ev_min ?? "–"}% / ready ${g.ev_ready ?? "–"}` +
       ` · battery mode <b>${g.battery_mode ?? "–"}</b> (safety ${g.battery_safety ?? "–"}%) · HP supply ${g.hp_supply ?? "–"}°C` +
       `<br>engine: gate_veto=${last.gate_veto ?? "–"} · no_reading=${last.no_reading ?? "–"} · hp_off=${last.hp_off ?? "–"} · incidents=${last.incidents ?? 0} · plan supply=${num(last.sup_plan, 1)}°C`;
-    renderBatteryTelemetry(last.battery_telemetry); }
+    renderBatteryTelemetry(last.battery_telemetry);
+    renderEvTelemetry(last.ev_telemetry); }
   // ---- violations
   const v = last.viol || {};
   const names = { fuse: "main-fuse clamp", backup: "backup/power cut", comfort_lo: "setpoint below band", comfort_hi: "setpoint > pref+0.9", errors: "cycle errors" };
