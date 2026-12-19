@@ -15,6 +15,20 @@ def fetch(url):
         return response.status, response.read()
 
 
+def stop_process(process):
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       timeout=10, check=False)
+    else:
+        process.terminate()
+    try:
+        process.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=10)
+
+
 def main():
     if len(sys.argv) != 2:
         raise SystemExit("usage: python tools/smoke_executable.py /path/to/moprecont-replay")
@@ -74,12 +88,7 @@ def main():
                 assert case["schema_version"] == 1
                 assert case["case_id"] == "synthetic-replay"
             finally:
-                process.terminate()
-                try:
-                    process.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(timeout=10)
+                stop_process(process)
     print(f"Executable smoke passed: {executable}")
     return 0
 
