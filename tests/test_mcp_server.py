@@ -310,6 +310,17 @@ def test_identical_real_replays_share_case_key_and_aggregate(mcp):
     )
 
 
+def test_replay_case_scenario_is_recorded_in_mcp_manifest(mcp):
+    (mcp.data / "goals.json").write_text(json.dumps({"scenario": "official_constant"}))
+    result = mcp.runner.replay(0.0416666666667, 3600, 1, 7, None)
+    assert result["case_name"] == "official_constant"
+    assert result["report"]["scenario"]["name"] == "official_constant"
+    manifest = json.loads((mcp.data / "runs" / result["run_id"] / "run.json").read_text())
+    assert manifest["case_name"] == "official_constant"
+    assert manifest["config"]["scenario"] == "official_constant"
+    assert manifest["case_key"] == result["case_key"]
+
+
 def test_different_real_replay_cases_are_side_by_side_over_mcp(mcp):
     first = mcp.runner.replay(0.0416666666667, 3600, 1, 7, None)
     second = mcp.runner.replay(0.0416666666667, 3600, 1, 8, None)

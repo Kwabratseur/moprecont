@@ -20,13 +20,18 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def _run(extra, tag):
+def _run(extra, tag, case=None):
     tmp = tempfile.mkdtemp(prefix=f"replay_par_{tag}_")
     live = os.path.join(tmp, "live.jsonl")
     out = os.path.join(tmp, "report.json")
     cmd = [sys.executable, "-m", "bench.replay", "--days", "1", "--step-s", "3600",
            "--workers", "2", "--live", live, "--out", out] + extra
     env = dict(os.environ, PYTHONPATH=os.pathsep.join([os.path.join(ROOT, "src"), ROOT]))
+    if case is not None:
+        goals = os.path.join(tmp, "goals.json")
+        with open(goals, "w") as f:
+            json.dump(case, f)
+        env["MOPRECONT_REPLAY_GOALS"] = goals
     r = subprocess.run(cmd, cwd=ROOT, env=env, capture_output=True, text=True, timeout=600)
     assert r.returncode == 0, (r.stdout[-2000:], r.stderr[-2000:])
     assert os.path.exists(out), "no report written"
@@ -50,6 +55,15 @@ def test_parallel_scenario_label_propagates():
     sc = rep.get("scenario") or {}
     assert sc.get("name") == "official_winter_peak", sc
     assert "peak" in (sc.get("tags") or []), sc
+
+
+def test_parallel_case_scenario_drives_workers_and_prices():
+    rep, lines, _ = _run([], "case-scen", {"scenario": "official_constant"})
+    assert (rep.get("scenario") or {}).get("name") == "official_constant", rep
+    assert all((part.get("scenario") or {}).get("name") == "official_constant" for part in rep["parts"])
+    records = [json.loads(line) for line in lines if line.strip()]
+    prices = [record["price"] for record in records if not record.get("done")]
+    assert prices and all(abs(price - 0.3) < 1e-9 for price in prices), prices
 
 
 if __name__ == "__main__":

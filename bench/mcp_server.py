@@ -441,6 +441,10 @@ class ReplayRunner:
                 tail = log_path.read_text(errors="replace")[-2000:]
                 raise ToolError(f"replay {run_id} failed: {tail}")
             report = json.loads(report_path.read_text())
+            effective_scenario = (report.get("scenario") or {}).get("name") or scenario
+            case_name = effective_scenario or "synthetic_year"
+            manifest["case_name"] = case_name
+            manifest["config"]["scenario"] = effective_scenario
             convert_contract(str(live), str(contract), case=run_id)
             contract_summary, _ = inspect_contract(contract)
             case_sha256 = hash_live_case_sequence(live)

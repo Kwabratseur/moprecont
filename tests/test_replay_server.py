@@ -151,6 +151,7 @@ def test_case_api_validation_persistence_and_legacy_adapter(tmp_path):
         assert code == 200 and result["ok"] is True
         assert result["case"]["schema_version"] == 1
         assert result["profiles"]["deye_sun"]["driver"] == "slots"
+        assert "official_constant" in result["scenarios"]
 
         code, result = _json_call(base + "/api/case", "POST", {
             "devices": {"battery": {"safety_pct": 101}},

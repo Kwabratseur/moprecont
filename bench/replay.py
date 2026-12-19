@@ -129,6 +129,14 @@ def load_goals():
     return simcase.legacy_goals(load_case())
 
 
+def scenario_settings(name):
+    if not name:
+        return None, None
+    from bench.scenarios import get_scenario, price_profile
+    scenario = get_scenario(name)
+    return price_profile(scenario), {"name": name, "tags": scenario.get("tags", [])}
+
+
 def synthetic_year(days, step_s, seed=20261213, price_profile=None):
     """Seeded synthetic series for a full year: seasonal weather (cold winters, warm summers),
     dynamic tariffs with a daily peak, 3.9 kWp solar by season, base load with peaks, and
@@ -263,8 +271,9 @@ def check(out):
 def replay(days, step_s, seed=20261213, outlook=False, progress=None, goals=None):
     """Replay ``days`` of synthetic history on a simulated clock with fixed goals (default
     DEFAULT_GOALS, not the configured goals file); returns (engine, outputs, series)."""
-    Y = synthetic_year(days, step_s, seed)
     case = simcase.normalize_case(goals)
+    profile, _ = scenario_settings(case.get("scenario"))
+    Y = synthetic_year(days, step_s, seed, price_profile=profile)
     g = simcase.legacy_goals(case)
     eng = ReplayEngine(outlook=outlook)
     eng.t0 = START
@@ -473,14 +482,11 @@ def main():
                          "synthetic tariff (weather/solar/load stay synthetic). Default: synthetic tariff")
     args = ap.parse_args()
 
-    prof = None
-    sc_name = None
+    case = load_case()
+    args.scenario = args.scenario or case.get("scenario")
+    prof, sc_name = scenario_settings(args.scenario)
     if args.scenario:
-        from bench.scenarios import get_scenario, price_profile
-        sc = get_scenario(args.scenario)
-        prof = price_profile(sc)
-        sc_name = {"name": args.scenario, "tags": sc.get("tags", [])}
-        print(f"scenario {args.scenario} tags={sc.get('tags', [])} price: "
+        print(f"scenario {args.scenario} tags={sc_name['tags']} price: "
               f"min={prof.min():.3f} max={prof.max():.3f} mean={prof.mean():.3f} EUR/kWh")
 
     Y = synthetic_year(args.days, args.step_s, args.seed, price_profile=prof)
