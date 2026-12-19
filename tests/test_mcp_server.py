@@ -15,7 +15,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 
-from bench.mcp_client import main as client_main
+from bench.mcp_client import MCPClient, MCPError, main as client_main
 from bench.mcp_common import PROTOCOL_VERSION, ensure_token, load_token
 from bench.mcp_server import (
     Handler, MCPServer, ReplayRunner, ToolError, validate_boptest_args, validate_boptest_sweep_args,
@@ -207,6 +207,16 @@ def test_initialize_notification_list_and_ping(mcp):
     status, _, body = request(mcp, rpc("ping"))
     assert status == 200
     assert json.loads(body)["result"] == {}
+
+
+def test_reusable_client_uses_authenticated_mcp_boundary(mcp):
+    client = MCPClient(f"http://127.0.0.1:{mcp.port}/mcp", mcp.data, timeout=10)
+    listed = client.result("tools/list", {})
+    assert "boptest_run" in {tool["name"] for tool in listed["tools"]}
+    scenarios = client.tool("scenarios_list", {})
+    assert "custom_cold_week" in scenarios["scenarios"]
+    with pytest.raises(MCPError, match="days"):
+        client.tool("replay_run", {"days": 0})
 
 
 def test_tool_validation_and_scenarios(mcp):

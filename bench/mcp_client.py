@@ -1,11 +1,87 @@
-"""Minimal authenticated Streamable HTTP client for the local moprecont MCP server."""
 import argparse
 import json
 import sys
+import threading
 import urllib.error
 import urllib.request
 
 from bench.mcp_common import DEFAULT_DATA, PROTOCOL_VERSION, load_token
+
+
+class MCPError(RuntimeError):
+    pass
+
+
+class MCPClient:
+    def __init__(self, url, data_dir, timeout=1250):
+        self.url = url
+        self.timeout = timeout
+        self.token = load_token(data_dir)
+        self._request_id = 0
+        self._lock = threading.Lock()
+
+    def call(self, method, params=None, request_id=None, timeout=None, notify=False):
+        message = {"jsonrpc": "2.0", "method": method, "params": params or {}}
+        if not notify:
+            if request_id is None:
+                with self._lock:
+                    self._request_id += 1
+                    request_id = self._request_id
+            message["id"] = request_id
+        request = urllib.request.Request(
+            self.url, data=json.dumps(message).encode(),
+            headers={
+                "Accept": "application/json, text/event-stream",
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {self.token}",
+                "MCP-Protocol-Version": PROTOCOL_VERSION,
+            }, method="POST",
+        )
+        try:
+            with urllib.request.urlopen(
+                    request, timeout=self.timeout if timeout is None else timeout) as response:
+                if response.status == 202:
+                    return None
+                payload = json.loads(response.read())
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode(errors="replace")[:500]
+            raise MCPError(f"MCP HTTP {exc.code}: {body}") from None
+        except urllib.error.URLError as exc:
+            raise MCPError(f"MCP server is not reachable: {exc.reason}") from None
+        except (OSError, ValueError) as exc:
+            raise MCPError(f"MCP returned an invalid response: {exc}") from None
+        if not isinstance(payload, dict):
+            raise MCPError("MCP returned a non-object response")
+        return payload
+
+    def result(self, method, params=None, timeout=None):
+        payload = self.call(method, params, timeout=timeout)
+        if payload is None:
+            raise MCPError("MCP returned no result")
+        error = payload.get("error")
+        if error is not None:
+            message = error.get("message", str(error)) if isinstance(error, dict) else str(error)
+            raise MCPError(message)
+        if "result" not in payload:
+            raise MCPError("MCP response has no result")
+        return payload["result"]
+
+    def tool(self, name, arguments=None, timeout=None):
+        result = self.result("tools/call", {
+            "name": name, "arguments": arguments or {},
+        }, timeout=timeout)
+        if not isinstance(result, dict):
+            raise MCPError("MCP tool returned an invalid result")
+        if result.get("isError"):
+            content = result.get("content")
+            text = None
+            if isinstance(content, list) and content and isinstance(content[0], dict):
+                text = content[0].get("text")
+            raise MCPError(text or "MCP tool failed")
+        structured = result.get("structuredContent")
+        if not isinstance(structured, dict):
+            raise MCPError("MCP tool returned no structured content")
+        return structured
 
 
 def main(argv=None):
@@ -23,29 +99,15 @@ def main(argv=None):
     except ValueError as exc:
         parser.error(str(exc))
     try:
-        token = load_token(args.data)
+        client = MCPClient(args.url, args.data)
     except RuntimeError as exc:
         parser.error(str(exc))
-    common = {
-        "Accept": "application/json, text/event-stream",
-        "Content-Type": "application/json",
-        "Authorization": f"Bearer {token}",
-        "MCP-Protocol-Version": PROTOCOL_VERSION,
-    }
 
     def call(method, params, request_id=None):
-        message = {"jsonrpc": "2.0", "method": method, "params": params}
-        if request_id is not None:
-            message["id"] = request_id
-        request = urllib.request.Request(args.url, data=json.dumps(message).encode(),
-                                         headers=common, method="POST")
         try:
-            with urllib.request.urlopen(request, timeout=1250) as response:
-                if response.status == 202:
-                    return None
-                return json.loads(response.read())
-        except urllib.error.HTTPError as exc:
-            return {"transportError": exc.code, "body": exc.read().decode(errors="replace")}
+            return client.call(method, params, request_id=request_id, notify=request_id is None)
+        except MCPError as exc:
+            return {"transportError": str(exc)}
 
     if args.method == "initialize":
         result = call("initialize", {
