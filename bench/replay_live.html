@@ -106,6 +106,8 @@
 </div>
 <main>
   <section class="wide" id="goals"><h2>House goals — switchable during the run (bench/goals.json)</h2>
+    <label>price scenario <select id="g-scenario"><option value="">synthetic tariff</option></select></label>
+    <span style="color:var(--dim);font-size:11px">apply the case, then restart to use a changed scenario</span>
     <fieldset><legend>Thermal — rooms, comfort & presence</legend>
       <div style="margin:2px 0 8px;display:flex;gap:6px;align-items:center;flex-wrap:wrap">
         <span style="font-size:11px;color:var(--dim)">mode:</span>
@@ -299,6 +301,15 @@ async function loadGoals() {
   let r = {};
   try { r = await (await fetch("/api/case?x=" + Date.now())).json(); } catch (e) {}
   currentCase = r.case || null;
+  const scenarioSelect = $("g-scenario");
+  scenarioSelect.innerHTML = "";
+  ["", ...(r.scenarios || [])].forEach(name => {
+    const option = document.createElement("option");
+    option.value = name;
+    option.textContent = name || "synthetic tariff";
+    scenarioSelect.append(option);
+  });
+  scenarioSelect.value = currentCase?.scenario || "";
   const g = r.goals || {};
   const sp = g.setpoints || {};
   Object.keys(MODE_BASE).forEach(r => { if (sp[r] != null) { const inp = $("g-" + r); if (inp) inp.value = sp[r]; } });
@@ -314,6 +325,8 @@ async function loadGoals() {
 }
 $("btn-apply").onclick = async () => {
   if (!currentCase) { $("goalstat").textContent = "case is not loaded"; return; }
+  const scenario = $("g-scenario").value || null;
+  const scenarioChanged = currentCase.scenario !== scenario;
   const goals = { ...currentCase.goals, mode: currentMode, setpoints: {},
               presence: $("g-presence").value, away_k: +$("g-away_k").value,
               preheat: $("g-preheat").checked, precool: $("g-precool").checked,
@@ -333,11 +346,11 @@ $("btn-apply").onclick = async () => {
     ev_from_battery: $("g-battery_ev_from_battery").checked,
     charge_positive: $("g-battery_charge_positive").checked,
   };
-  const payload = { ...currentCase, goals, devices: { ...currentCase.devices, battery } };
+  const payload = { ...currentCase, scenario, goals, devices: { ...currentCase.devices, battery } };
   try {
     const r = await (await fetch("/api/case", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) })).json();
     if (r.ok) currentCase = r.case;
-    $("goalstat").textContent = r.ok ? "applied — active from the next cycle ✓" : (r.error || "failed");
+    $("goalstat").textContent = r.ok ? (scenarioChanged ? "applied — restart to use the new scenario ✓" : "applied — active from the next cycle ✓") : (r.error || "failed");
   } catch (e) { $("goalstat").textContent = "fout: " + e; }
 };
 

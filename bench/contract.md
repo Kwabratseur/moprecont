@@ -219,7 +219,10 @@ mapping-voorstel:
 De replay leest **elke cyclus** het case-bestand opnieuw in via `load_case()` en valideert het als
 **simulation case schema v1** (`moprecont.simcase`). De server zet `MOPRECONT_REPLAY_GOALS` naar
 `goals.json` in de runtime-map (`--data`); zonder die variabele blijft `bench/goals.json` de default.
-Een ontbrekend bestand geeft de defaults. Oude platte goals worden bij het lezen geaccepteerd;
+Een ontbrekend bestand geeft de defaults. Het case-veld `scenario` wordt bij de start van de run
+omgezet naar het prijsprofiel en gaat door naar parallelle workers; een expliciete `--scenario` heeft
+voorrang. Een scenario-wijziging vereist een restart, terwijl goals elke cyclus opnieuw worden
+gelezen. Oude platte goals worden bij het lezen geaccepteerd;
 `POST /api/case` en `POST /api/goals` schrijven dezelfde canonieke, geneste case atomair terug.
 Parte updates mergen met de actuele case. Het canonieke formaat is:
 
@@ -242,7 +245,7 @@ het profiel. Deye gebruikt maximaal zes slots met `Grid`/`Disabled` en
 `Sell First`/`Zero Export To CT`. De synthetische plant is vast 10 kWh; `capacity_kwh` is daarom
 read-only in schema v1. `max_charge_w` en `max_discharge_w` zijn AC-omvormerlimieten; de optimizer
 rekent de AC/DC-efficiëntie mee naar stappen in opgeslagen energie. `GET /api/case` levert ook de
-profielmetadata; `/api/goals` blijft de platte legacy-adapter.
+profiel- en scenariometadata; `/api/goals` blijft de platte legacy-adapter.
 
 De actieve platte goals staan in `rec.goals` en daarmee als optioneel veld `goals` in de mpc-series
 van contract v1.1. `rec.case` en `rec.battery_telemetry` zijn additionele live-diagnostiek en worden

@@ -105,10 +105,10 @@ python -m bench.replay_to_contract replay-runtime/live.jsonl replay-runtime/repl
 
 ### Versioned simulation case
 
-`GET /api/case` returns the canonical schema-v1 case and available device profiles; `POST /api/case`
-validates and atomically persists a full or partial update. `/api/goals` remains as a flat legacy
-adapter. Existing flat `goals.json` files are accepted and migrated to the canonical nested format on
-the next write. Schema v1 currently supports one battery with `generic_power`, `generic_slots`,
+`GET /api/case` returns the canonical schema-v1 case, available device profiles and price scenarios;
+`POST /api/case` validates and atomically persists a full or partial update. `/api/goals` remains as a
+flat legacy adapter. Existing flat `goals.json` files are accepted and migrated to the canonical
+nested format on the next write. Schema v1 currently supports one battery with `generic_power`, `generic_slots`,
 `generic_reserve` and `deye_sun` profiles. The Deye profile compiles every slot with its `Grid` /
 `Disabled` option and `Sell First` / `Zero Export To CT` work mode through the shared battery driver.
 
@@ -129,8 +129,9 @@ distinctions instead of presenting the two backends as directly comparable savin
 **Current scope:** this is a synthetic invariant/robustness harness, not a full Home Assistant UI
 emulator. It currently exposes room setpoints, presence/preheat/precool, EV targets, battery mode,
 safety/reserves/backup/grid/power limits, generic battery driver profiles and a Deye slot-command
-preview, heat-pump supply, and replay worker controls. Full HA control parity—including cooling,
-ventilation, blinds, DHW, learning/fit controls and device entity mapping—plus broader case
+preview, heat-pump supply, price-scenario selection and replay worker controls. A changed scenario is
+applied on the next restart; goal changes still apply on the next cycle. Full HA control parity—including
+cooling, ventilation, blinds, DHW, learning/fit controls and device entity mapping—plus broader case
 management and multi-case result views/card export remain roadmap items in
 [issue #97](https://github.com/Kwabratseur/moprecont/issues/97). Native loopback executables are
 documented below. BOPTEST/FMU dependencies are separate: install `moprecont[bench]` for those benchmarks.
@@ -468,8 +469,9 @@ PYTHONPATH=src python -m bench.replay --days 365 --step-s 3600 --workers 24 \
 Options: `--days`, `--step-s`, `--out` (summed report: per-cycle invariants + window KPIs — cost plan
 vs baseline, comfort Kh, fuse headroom, backup incidents), `--workers N`, `--live FILE.jsonl`
 (per-cycle fragments for the dashboard), `--outlook` (also run the hourly 7-day outlook), `--seed`,
-`--scenario` (named price profile from `bench/data/days.json`).
-Room temperatures are fed back as fixed readings (no thermal simulation).
+`--scenario` (named price profile from `bench/data/days.json`). Without that flag, the canonical case's
+`scenario` is used; an explicit flag takes precedence. Room temperatures are fed back as fixed readings
+(no thermal simulation).
 
 ### Live replay dashboard
 

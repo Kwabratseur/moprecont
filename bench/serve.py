@@ -19,6 +19,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from bench.runtime import replay_command
+from bench.scenarios import list_scenarios
 from moprecont import simcase
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -62,7 +63,7 @@ def write_case(case):
 
 def case_response(case):
     return {"ok": True, "case": case, "goals": simcase.legacy_goals(case),
-            "profiles": simcase.profiles()}
+            "profiles": simcase.profiles(), "scenarios": list_scenarios()}
 
 
 def log_ctl(action, **details):

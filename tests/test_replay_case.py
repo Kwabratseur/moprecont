@@ -45,6 +45,13 @@ def test_replay_applies_case_to_engine_and_readback():
     assert telemetry["device"]["reason"] == "control_off"
 
 
+def test_replay_applies_case_scenario_to_synthetic_prices():
+    case = _case()
+    case["scenario"] = "official_constant"
+    _eng, _outs, series = replay.replay(0.0416666666667, 3600, goals=case)
+    assert all(abs(float(value) - 0.3) < 1e-9 for value in series["price"])
+
+
 def test_live_feed_contains_canonical_case_and_telemetry(tmp_path):
     case = _case()
     case["devices"]["battery"]["enabled"] = True
@@ -87,11 +94,13 @@ def test_invalid_runtime_case_is_not_silently_accepted(tmp_path, monkeypatch):
 def test_ui_exposes_case_controls_and_device_readback():
     with open(os.path.join(ROOT, "bench", "replay_live.html")) as f:
         html = f.read()
-    for element in ("g-battery_profile", "g-battery_enabled", "g-battery_reserve_ev",
+    for element in ("g-scenario", "g-battery_profile", "g-battery_enabled", "g-battery_reserve_ev",
                     "g-battery_reserve_flex", "g-battery_backup_hours", "g-battery_slot_count",
                     "battery-readback"):
         assert f'id="{element}"' in html
     assert 'fetch("/api/case' in html
+    assert 'const scenario = $("g-scenario").value || null;' in html
+    assert "r.scenarios" in html
     assert "renderBatteryTelemetry(last.battery_telemetry)" in html
     assert "charging=${s.charging}" in html
 
