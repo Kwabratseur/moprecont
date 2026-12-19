@@ -234,3 +234,32 @@ def test_unreachable_backup_floor_still_gives_a_sane_plan():
     assert min(o["plan_w"][:12]) >= 0
     assert all(x2 >= x1 - 1e-9 for x1, x2 in zip(o["soc_kwh"][:12], o["soc_kwh"][1:12]))
     assert o["soc_kwh"][0] > 2.88
+
+
+def test_vectorised_dp_preserves_reference_outputs():
+    cases = [
+        (
+            {"battery_capacity_kwh": 20, "battery_max_w": 5000, "battery_safety_pct": 10, "battery_trading": 0.5},
+            [0.3] * 4, [0.2] * 4, [500.0] * 4, [0.0, 2500.0, 0.0, 0.0], 10.0,
+            {
+                "plan_w": [-475, 2000, -285, 0], "soc_kwh": [9.5, 11.4, 11.1, 11.1],
+                "grid_w": [25, 0, 215, 500], "floor_kwh": [2.0] * 4,
+                "shadow_eur_kwh": [0.265] * 4, "heat_price_h": [0.299, 0.252, 0.299, 0.299],
+                "cost_with_eur": -0.05, "week_saving_eur": 0.1, "end_soc_kwh": 11.1,
+            },
+        ),
+        (
+            {"battery_capacity_kwh": 20, "battery_max_w": 1000, "battery_max_discharge_w": 1000,
+             "battery_safety_pct": 100, "battery_trading": 0.5},
+            [0.1, 0.2, 0.3, 0.4], [0.05, 0.1, 0.15, 0.2], [500.0] * 4, [0.0] * 4, 0.0,
+            {
+                "plan_w": [947] * 4, "soc_kwh": [0.9, 1.8, 2.7, 3.6], "grid_w": [1447] * 4,
+                "floor_kwh": [0.9, 1.8, 2.7, 3.6], "shadow_eur_kwh": [0.1, 0.2, 0.3, 0.4],
+                "heat_price_h": [0.1, 0.2, 0.3, 0.4],
+                "cost_with_eur": 0.66, "week_saving_eur": -0.16, "end_soc_kwh": 3.6,
+            },
+        ),
+    ]
+    for cfg, buy, sell, load, pv, soc, expected in cases:
+        result = b.optimise(buy, sell, load, pv, b.settings(cfg), soc_kwh=soc, reasons=False)
+        assert {key: result[key] for key in expected} == expected

@@ -70,6 +70,12 @@ def test_live_feed_contains_canonical_case_and_telemetry(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
     records = [json.loads(line) for line in live.read_text().splitlines()]
     rec = records[0]
+    assert "outlook" not in rec
+    plan = json.loads((tmp_path / "live.jsonl.plan").read_text())
+    assert plan["k"] == 0 and plan["outlook"]["t0"] == replay.START
+    assert plan["outlook"]["n"] == 168
+    assert len(plan["outlook"]["load"]["p50"]) == 168
+    assert len(plan["outlook"]["daily"]) == 7
     assert rec["case"] == {"schema_version": 1, "case_id": "integration", "scenario": None}
     assert rec["goals"]["battery_profile"] == "deye_sun"
     assert rec["goals"]["battery_reserve_ev"] == 1.5
@@ -118,6 +124,16 @@ def test_ui_exposes_run_controls():
     assert '$("in-seed").value = s.seed_text ?? s.seed;' in html
 
 
+def test_ui_exposes_outlook_panel():
+    with open(os.path.join(ROOT, "bench", "replay_live.html")) as f:
+        html = f.read()
+    for element in ("outlook-status", "c-outlook", "outlook-daily"):
+        assert f'id="{element}"' in html
+    assert "7-day outlook — hourly ensemble plan, not realized savings" in html
+    assert "renderOutlook();" in html
+    assert 'o.load?.p50?.length ?? 0' in html
+
+
 def test_ui_exposes_boptest_mcp_controls_without_browser_token():
     with open(os.path.join(ROOT, "bench", "replay_live.html")) as f:
         html = f.read()
@@ -136,8 +152,8 @@ def test_ui_exposes_boptest_mcp_controls_without_browser_token():
 def test_ui_exposes_time_window_controls():
     with open(os.path.join(ROOT, "bench", "replay_live.html")) as f:
         html = f.read()
-    for token in ('id="c-timeline"', 'id="btn-window-reset"', 'id="time-window-label"',
-                  'pointerdown', 'pointermove', 'setPointerCapture', 'resizeWindow',
+    for token in ('id="c-timeline"', 'id="btn-window-reset"', 'id="time-window-label"', 'id="follow-window"',
+                  'pointerdown', 'pointermove', 'setPointerCapture', 'resizeWindow', 'followLiveWindow',
                   'rowsInWindow(allRows, timeWindow)', 'renderTimeline(allRows)', 'Shift+Arrow'):
         assert token in html
 
