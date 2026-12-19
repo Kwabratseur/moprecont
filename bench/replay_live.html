@@ -62,6 +62,19 @@
   #viol .bad{color:var(--bad)} #viol .ok{color:var(--ok)}
   .foot{color:var(--dim);font-size:11px;padding:8px 16px}
   a{color:var(--water)}
+  #boptest .bnote{color:var(--dim);font-size:11px;margin-bottom:8px}
+  #boptest .bform{display:flex;gap:8px;align-items:end;flex-wrap:wrap;margin:6px 0}
+  #boptest label{display:inline-flex;flex-direction:column;font-size:10px;color:var(--dim);text-transform:uppercase;letter-spacing:.04em}
+  #boptest input,#boptest select,#boptest button{background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:4px 8px;font-size:12px;margin-top:2px}
+  #boptest input{width:104px} #boptest select{max-width:260px}
+  #boptest input[type=checkbox]{width:auto}
+  #boptest button{cursor:pointer;margin-top:0} #boptest button:disabled{opacity:.45;cursor:wait}
+  #b-connection,#b-status{color:var(--dim);font-size:12px;margin:5px 0}
+  #b-kpis{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0}
+  #b-logs{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  #boptest pre{white-space:pre-wrap;overflow:auto;max-height:260px;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:7px;font:10px/1.45 ui-monospace,monospace;color:var(--dim)}
+  #b-report{max-height:360px}
+  @media(max-width:900px){#b-logs{grid-template-columns:1fr}}
   #goals label{display:inline-flex;flex-direction:column;font-size:10px;color:var(--dim);text-transform:uppercase;letter-spacing:.05em;margin:0 10px 6px 0}
   #goals input,#goals select{display:block;background:var(--panel2);border:1px solid var(--line);color:var(--txt);border-radius:6px;padding:3px 8px;font-size:13px;width:110px;margin-top:2px}
   #goals fieldset{border:1px solid var(--line);border-radius:8px;margin:0 0 8px;padding:6px 10px 2px}
@@ -115,6 +128,35 @@
   <span id="simstat">…</span>
 </div>
 <main>
+  <section class="wide" id="boptest"><h2>BOPTEST — authenticated local MCP runner</h2>
+    <div class="bnote">Start <code>moprecont-mcp</code> separately and pass its <code>--data</code> directory to this server with <code>--mcp-data</code>. The bearer token stays on the local backend. Cost/energy are BOPTEST environment totals, electric kWh is realized electricity, and comfort uses independent baseline/MPC thermal trajectories. No Home Assistant I/O. UI jobs are in memory; recent MCP runs remain selectable. Cancellation is not exposed.</div>
+    <form id="b-form" class="bform">
+      <label>testcase<select id="b-testcase" required></select></label>
+      <label>scenario<select id="b-scenario" required></select></label>
+      <label>start day<input id="b-start-day" type="number" min="0" max="365" step="0.25" value="350" required></label>
+      <label>ident days<input id="b-ident-days" type="number" min="0.5" max="3" step="0.25" value="3" required></label>
+      <label>eval days<input id="b-eval-days" type="number" min="0.25" max="7" step="0.25" value="7" required></label>
+      <label>step s<select id="b-step" required><option>900</option><option>1800</option><option>2700</option><option selected>3600</option></select></label>
+      <label>fit candidate<select id="b-fit-candidate"><option>auto</option><option>no_anchor</option><option>cm_target</option><option>prior</option></select></label>
+      <label>gate<input id="b-gate" type="checkbox" checked></label>
+      <label>no fit<input id="b-no-fit" type="checkbox"></label>
+      <label>lumped fit<input id="b-lumped-fit" type="checkbox"></label>
+      <button id="b-run" type="button" disabled>▶ start BOPTEST</button>
+    </form>
+    <div class="bform">
+      <button id="b-refresh" type="button">↻ refresh runs</button>
+      <label>recent MCP runs<select id="b-runs"><option value="">select a run…</option></select></label>
+      <span id="b-connection" role="status">connecting to MCP…</span>
+    </div>
+    <div id="b-status" aria-live="polite">No BOPTEST job selected.</div>
+    <div id="b-kpis"></div>
+    <div id="b-gate-result"></div>
+    <div id="b-logs">
+      <div><h3>baseline log tail</h3><pre id="b-log-base">no run selected</pre></div>
+      <div><h3>MPC log tail</h3><pre id="b-log-mpc">no run selected</pre></div>
+    </div>
+    <details><summary>report JSON (bounded log tails)</summary><pre id="b-report"></pre></details>
+  </section>
   <section class="wide" id="goals"><h2>House goals — switchable during the run (bench/goals.json)</h2>
     <label>price scenario <select id="g-scenario"><option value="">synthetic tariff</option></select></label>
     <span style="color:var(--dim);font-size:11px">apply the case, then restart to use a changed scenario</span>
@@ -214,7 +256,7 @@
     <div class="legend"><span><i style="background:var(--plan)"></i>predicted T</span><span><i style="background:var(--price)"></i>planned setpoint</span><span><i style="background:var(--bad)"></i>comfort band</span></div></section>
   <section class="wide"><h2>Invariants & incidents</h2><div id="viol">waiting for data…</div></section>
 </main>
-<div class="foot">polls <code>live.jsonl</code> + <code>live.jsonl.plan</code> · control API: <code>GET /api/status · POST /api/pause /api/resume /api/restart?days=D&amp;step_s=S&amp;seed=N&amp;workers=W&amp;outlook=B /api/case</code> · report: <code>replay_year.json</code> in the runtime data directory</div>
+<div class="foot">polls <code>live.jsonl</code> + <code>live.jsonl.plan</code> · control API: <code>GET /api/status · POST /api/pause /api/resume /api/restart?days=D&amp;step_s=S&amp;seed=N&amp;workers=W&amp;outlook=B /api/case</code> · BOPTEST API: <code>GET /api/boptest/options|runs|run|job · POST /api/boptest/run</code> · report: <code>replay_year.json</code> in the runtime data directory</div>
 <script>
 "use strict";
 const _css = getComputedStyle(document.documentElement);
@@ -383,6 +425,181 @@ $("btn-apply").onclick = async () => {
     if (r.ok) currentCase = r.case;
     $("goalstat").textContent = r.ok ? (scenarioChanged ? "applied — restart to use the new scenario ✓" : "applied — active from the next cycle ✓") : (r.error || "failed");
   } catch (e) { $("goalstat").textContent = "fout: " + e; }
+};
+
+let boptestSchema = null, boptestScenarios = {}, boptestConnected = false;
+let boptestJob = null, boptestStarting = false, boptestPollCount = 0;
+async function boptestRequest(path, options = {}) {
+  const response = await fetch(path, options);
+  const result = await response.json();
+  if (!response.ok || !result.ok) throw new Error(result.error || `HTTP ${response.status}`);
+  return result;
+}
+function updateBoptestButton() {
+  $("b-run").disabled = !boptestConnected || boptestStarting || boptestJob !== null;
+  $("b-run").textContent = boptestJob ? "● BOPTEST running…" : boptestStarting ? "starting…" : "▶ start BOPTEST";
+}
+function fillBoptestSelect(id, values, selected) {
+  const select = $(id), previous = select.value;
+  select.innerHTML = "";
+  values.map(String).forEach(value => {
+    const option = document.createElement("option");
+    option.value = value; option.textContent = value; select.append(option);
+  });
+  if (values.map(String).includes(previous)) select.value = previous;
+  else if (selected != null && values.map(String).includes(String(selected))) select.value = String(selected);
+}
+function applyBoptestScenario() {
+  const spec = boptestScenarios[$("b-scenario").value] || {};
+  [["b-start-day", "start_day"], ["b-ident-days", "ident_days"], ["b-eval-days", "eval_days"]]
+    .forEach(([id, key]) => { if (spec[key] != null) $(id).value = spec[key]; });
+}
+async function loadBoptestOptions() {
+  $("b-connection").textContent = "connecting to MCP…";
+  try {
+    const data = await boptestRequest("/api/boptest/options");
+    boptestSchema = data.schema || {};
+    boptestScenarios = data.scenarios || {};
+    const p = boptestSchema.properties || {};
+    fillBoptestSelect("b-testcase", p.testcase?.enum || [], null);
+    fillBoptestSelect("b-scenario", Object.keys(boptestScenarios).sort(), p.scenario?.default);
+    fillBoptestSelect("b-step", p.step?.enum || [900, 1800, 2700, 3600], p.step?.default || 3600);
+    fillBoptestSelect("b-fit-candidate", p.fit_candidate?.enum || ["auto", "no_anchor", "cm_target", "prior"], p.fit_candidate?.default || "auto");
+    $("b-gate").checked = p.gate?.default ?? true;
+    $("b-no-fit").checked = p.no_fit?.default ?? false;
+    $("b-lumped-fit").checked = p.lumped_fit?.default ?? false;
+    [["b-start-day", "start_day"], ["b-ident-days", "ident_days"], ["b-eval-days", "eval_days"]].forEach(([id, key]) => {
+      const spec = p[key] || {};
+      if (spec.minimum != null) $(id).min = spec.minimum;
+      if (spec.maximum != null) $(id).max = spec.maximum;
+    });
+    applyBoptestScenario();
+    boptestConnected = true;
+    $("b-connection").textContent = `MCP connected · ${$("b-testcase").options.length} cases · ${Object.keys(boptestScenarios).length} scenarios`;
+  } catch (e) {
+    boptestConnected = false;
+    $("b-connection").textContent = `MCP unavailable: ${e.message}`;
+  }
+  updateBoptestButton();
+}
+async function refreshBoptestRuns() {
+  const select = $("b-runs"), previous = select.value;
+  try {
+    const data = await boptestRequest("/api/boptest/runs?limit=20");
+    select.innerHTML = "";
+    const prompt = document.createElement("option");
+    prompt.value = ""; prompt.textContent = "select a run…"; select.append(prompt);
+    (data.runs || []).forEach(run => {
+      const option = document.createElement("option");
+      option.value = run.run_id;
+      option.textContent = `${run.created_at || run.run_id} · ${run.case_name || "unknown"} · ${run.status}${run.report_ok === false ? " · report/gate failed" : ""}`;
+      select.append(option);
+    });
+    if (Array.from(select.options).some(option => option.value === previous)) select.value = previous;
+    boptestConnected = true;
+    $("b-connection").textContent = `MCP connected · ${data.total ?? data.runs?.length ?? 0} stored runs`;
+  } catch (e) {
+    boptestConnected = false;
+    $("b-connection").textContent = `MCP unavailable: ${e.message}`;
+  }
+  updateBoptestButton();
+}
+const boptestFmt = (value, digits = 2) => value == null || !Number.isFinite(Number(value)) ? "–" : Number(value).toFixed(digits);
+function boptestLog(entries) {
+  return Array.isArray(entries) && entries.length ? entries.map(entry => JSON.stringify(entry)).join("\n") : "no log entries";
+}
+function renderBoptestRun(run) {
+  const report = run.report || {}, base = report.baseline || {}, mpc = report.mpc || {};
+  $("b-status").textContent = `run ${run.run_id} · ${run.status} · ${run.case_name || report.testcase || "unknown"} · report ok=${report.ok ?? run.report_ok ?? "–"}${run.log_tail ? " · bounded log tails" : ""}`;
+  const cards = [
+    ["cost EUR", base.cost_eur, mpc.cost_eur, report.delta_cost_pct, "%"],
+    ["energy kWh", base.energy_kwh, mpc.energy_kwh, report.delta_energy_pct, "%"],
+    ["electric kWh", base.kwh, mpc.kwh, null, "kWh"],
+    ["comfort under Kh", base.kh_under, mpc.kh_under, null, "Kh"],
+    ["comfort over Kh", base.kh_over, mpc.kh_over, null, "Kh"],
+  ];
+  const kpis = $("b-kpis"); kpis.innerHTML = "";
+  cards.forEach(([label, before, after, delta, unit]) => {
+    const card = document.createElement("div"); card.className = "stat";
+    let change = "";
+    if (delta != null && Number.isFinite(Number(delta))) change = ` (${Number(delta).toFixed(1)}${unit})`;
+    else if (before != null && after != null && Number.isFinite(Number(before)) && Number.isFinite(Number(after))) change = ` (${(Number(after) - Number(before)).toFixed(2)} ${unit})`;
+    card.textContent = `${label}: ${boptestFmt(before)} → ${boptestFmt(after)}${change}`;
+    kpis.append(card);
+  });
+  const fit = report.fit || {}, fitGate = fit.gate || {};
+  const details = [`fit ${fit.fit_candidate || "–"}`, `accepted ${fitGate.accepted ?? "–"}`,
+    `RMSE ${boptestFmt(fit.rmse_all, 3)}`, `tau ${boptestFmt(fit.tau_est?.tau_h, 1)} h`,
+    `mass tau ${boptestFmt(fit.tau_mass_h, 1)} h`];
+  if (report.gate) details.push(`gate ${report.gate.passed ? "PASS" : "FAIL"} · limit ${boptestFmt(report.gate.limit_delta_cost_pct, 1)}%`);
+  $("b-gate-result").textContent = details.join(" · ");
+  $("b-log-base").textContent = boptestLog(report.logs?.baseline);
+  $("b-log-mpc").textContent = boptestLog(report.logs?.mpc);
+  $("b-report").textContent = JSON.stringify(report, null, 2);
+}
+async function loadBoptestRun(runId) {
+  $("b-status").textContent = `loading ${runId}…`;
+  try {
+    const data = await boptestRequest(`/api/boptest/run?id=${encodeURIComponent(runId)}&tail=200`);
+    renderBoptestRun(data.run);
+  } catch (e) { $("b-status").textContent = `could not load run: ${e.message}`; }
+}
+async function pollBoptestJob() {
+  if (!boptestJob) return;
+  try {
+    const data = await boptestRequest(`/api/boptest/job?id=${encodeURIComponent(boptestJob)}`);
+    const job = data.job, config = job.config || {};
+    const elapsed = job.created_at ? Math.max(0, (Date.now() - Date.parse(job.created_at)) / 1000).toFixed(0) : "–";
+    $("b-status").textContent = `job ${job.job_id} · ${job.status} · ${config.testcase || "–"} / ${config.scenario || "–"} · ${elapsed}s`;
+    if (job.status === "running") {
+      if (++boptestPollCount % 5 === 0) refreshBoptestRuns();
+      setTimeout(pollBoptestJob, 1000);
+      return;
+    }
+    boptestJob = null;
+    updateBoptestButton();
+    if (job.status === "complete" && job.run_id) {
+      await loadBoptestRun(job.run_id);
+      refreshBoptestRuns();
+    } else $("b-status").textContent = `BOPTEST job failed: ${job.error || "unknown error"}`;
+  } catch (e) {
+    boptestJob = null;
+    $("b-status").textContent = `BOPTEST job polling failed: ${e.message}`;
+    updateBoptestButton();
+  }
+}
+$("b-scenario").onchange = applyBoptestScenario;
+$("b-refresh").onclick = refreshBoptestRuns;
+$("b-runs").onchange = () => { if ($("b-runs").value) loadBoptestRun($("b-runs").value); };
+$("b-run").onclick = async () => {
+  if (!$("b-form").reportValidity()) return;
+  const payload = {
+    testcase: $("b-testcase").value, scenario: $("b-scenario").value,
+    start_day: Number($("b-start-day").value), ident_days: Number($("b-ident-days").value),
+    eval_days: Number($("b-eval-days").value), step: Number($("b-step").value),
+    fit_candidate: $("b-fit-candidate").value, gate: $("b-gate").checked,
+    no_fit: $("b-no-fit").checked, lumped_fit: $("b-lumped-fit").checked,
+  };
+  boptestStarting = true; boptestPollCount = 0;
+  $("b-status").textContent = "starting authenticated BOPTEST job…";
+  updateBoptestButton();
+  try {
+    const data = await boptestRequest("/api/boptest/run", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+    });
+    boptestJob = data.job.job_id;
+    const accepted = data.job.config || {};
+    [["b-start-day", "start_day"], ["b-ident-days", "ident_days"], ["b-eval-days", "eval_days"],
+     ["b-step", "step"], ["b-fit-candidate", "fit_candidate"]].forEach(([id, key]) => {
+      if (accepted[key] != null) $(id).value = accepted[key];
+    });
+    ["gate", "no_fit", "lumped_fit"].forEach(key => {
+      if (accepted[key] != null) $("b-" + key.replaceAll("_", "-")).checked = accepted[key];
+    });
+  } catch (e) { $("b-status").textContent = `could not start BOPTEST: ${e.message}`; }
+  boptestStarting = false;
+  updateBoptestButton();
+  if (boptestJob) pollBoptestJob();
 };
 
 function canvas(id, h) {
@@ -924,7 +1141,7 @@ function render() {
 }
 updatePlaybackControls([]);
 setInterval(playbackTick, 100);
-poll(); pollStatus(); loadGoals();
+poll(); pollStatus(); loadGoals(); loadBoptestOptions(); refreshBoptestRuns();
 </script>
 </body>
 </html>

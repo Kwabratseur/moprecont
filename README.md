@@ -125,19 +125,41 @@ require the compute-intensive 7-day outlook; start with `moprecont-replay --outl
 `no_schedule` instead of inventing a command. Full device entity mapping and independent plant
 feedback remain roadmap work.
 
+### BOPTEST panel over authenticated MCP
+
+The same UI also contains a BOPTEST MVP. Install the FMU dependencies and run these commands in
+separate terminals (the first BOPTEST use may download the pinned FMU):
+
+```bash
+pip install 'moprecont[replay,bench]'
+moprecont-mcp --data ./mcp-runtime
+moprecont-replay --mcp-data ./mcp-runtime --data ./replay-runtime --days 7 --workers 2
+```
+
+The panel reads its case/scenario form from MCP `tools/list` and `scenarios_list`, starts only the
+allowlisted `boptest_run` tool, lists recent runs with `runs_list`, and fetches KPIs, fit/gate/tau
+diagnostics and baseline/MPC logs with `run_get`. The replay backend reads `mcp_token` and
+authenticates to the loopback MCP server; the token is never returned to the browser. `--mcp-url`
+accepts only an HTTP loopback `/mcp` URL, and browser starts still require same-origin POST requests.
+One UI job can run at a time. Job metadata is in memory, while the MCP registry retains recent runs;
+there is no cancel button. Log responses contain at most the last 200 entries per trajectory by
+default (`tail=1..500`) and identify truncation explicitly. A missing MCP connection returns a clear
+503 without disabling the standalone replay controls.
+
 The JSONL exchange format is **contract v1.1** (`bench/contract.md`). Its metadata distinguishes
 realized BOPTEST electricity cost from replay plan-horizon KPIs, and independent BOPTEST thermal
 trajectories from the replay's shared fixed temperature readings. Aggregators must preserve these
 distinctions instead of presenting the two backends as directly comparable savings or comfort runs.
 
-**Current scope:** this is a synthetic invariant/robustness harness, not a full Home Assistant UI
-emulator. It currently exposes room setpoints, presence/preheat/precool, EV targets, battery mode,
-safety/reserves/backup/grid/power limits, generic battery driver profiles and a Deye slot-command
-preview, heat-pump supply, price-scenario selection and replay run controls (days, step, seed,
-workers and outlook). A changed scenario is applied on the next restart; goal changes still apply on
-the next cycle. Full HA control parity—including
-cooling, ventilation, blinds, DHW, learning/fit controls and device entity mapping—plus broader case
-management and multi-case result views/card export remain roadmap items in
+**Current scope:** replay is a synthetic invariant/robustness harness and the BOPTEST panel is an
+MVP, not a full Home Assistant UI emulator. Replay exposes room setpoints, presence/preheat/precool,
+EV targets, battery mode, safety/reserves/backup/grid/power limits, generic battery driver profiles
+and a Deye slot-command preview, heat-pump supply, price-scenario selection and run controls (days,
+step, seed, workers and outlook). BOPTEST exposes case/scenario/windows/step/fit/gate controls,
+recent runs, KPIs and log tails. A changed replay scenario is applied on the next restart; goal
+changes still apply on the next cycle. Full HA control parity—including cooling, ventilation, blinds,
+DHW, learning/fit controls and device entity mapping—plus broader case management and multi-case
+result views/card export remain roadmap items in
 [issue #97](https://github.com/Kwabratseur/moprecont/issues/97). Native loopback executables are
 documented below. BOPTEST/FMU dependencies are separate: install `moprecont[bench]` for those benchmarks.
 

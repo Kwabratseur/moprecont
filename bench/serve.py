@@ -19,6 +19,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from bench.boptest_ui import BoptestJobs, BoptestUIError
+from bench.mcp_common import DEFAULT_DATA as MCP_DEFAULT_DATA
 from bench.runtime import replay_command
 from bench.scenarios import list_scenarios
 from moprecont import simcase
@@ -33,6 +35,7 @@ LIVE = os.path.join(RUNTIME, "live.jsonl")
 OUT = os.path.join(RUNTIME, "replay_year.json")
 LOG = os.path.join(RUNTIME, "replay_year.log")
 CLOG = os.path.join(RUNTIME, "control.log")
+BOPTEST = None
 
 
 def configure(data_dir):
@@ -117,6 +120,14 @@ def _query_boolean(query, key, default):
     if value in {"0", "false", "no", "off"}:
         return False
     raise ValueError(f"{key} must be true or false")
+
+
+def _query_int(query, key, default):
+    raw = query.get(key, [str(default)])[0]
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        raise BoptestUIError(f"{key} must be an integer") from None
 
 
 def restart_settings(query):
@@ -280,12 +291,35 @@ class H(BaseHTTPRequestHandler):
                 return False
         return self.headers.get("Sec-Fetch-Site", "same-origin") in {"same-origin", "none"}
 
+    def _boptest(self, callback, code=200):
+        if BOPTEST is None:
+            return self._json({"ok": False, "error": "BOPTEST UI is not configured"}, 503)
+        try:
+            result = callback()
+        except BoptestUIError as exc:
+            return self._json({"ok": False, "error": str(exc)}, exc.status)
+        return self._json({"ok": True, **result}, code)
+
     def do_GET(self):
         if not self._host_ok():
             return self._json({"error": "invalid host"}, 403)
-        path = urlparse(self.path).path
+        parsed = urlparse(self.path)
+        path = parsed.path
         if path == "/api/status":
             return self._json(status())
+        if path == "/api/boptest/options":
+            return self._boptest(lambda: BOPTEST.options())
+        if path == "/api/boptest/runs":
+            query = parse_qs(parsed.query, keep_blank_values=True)
+            return self._boptest(lambda: BOPTEST.runs(_query_int(query, "limit", 20)))
+        if path == "/api/boptest/run":
+            query = parse_qs(parsed.query, keep_blank_values=True)
+            run_id = query.get("id", [""])[0]
+            return self._boptest(lambda: BOPTEST.run(
+                run_id, _query_int(query, "tail", 200)))
+        if path == "/api/boptest/job":
+            query = parse_qs(parsed.query, keep_blank_values=True)
+            return self._boptest(lambda: BOPTEST.job(query.get("id", [""])[0]))
         if path in {"/api/goals", "/api/case"}:
             try:
                 case = read_case()
@@ -329,6 +363,25 @@ class H(BaseHTTPRequestHandler):
             return self._json({"error": "cross-origin or invalid host request"}, 403)
         parsed = urlparse(self.path)
         path = parsed.path
+        if path == "/api/boptest/run":
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                return self._json({"ok": False, "error": "invalid Content-Length"}, 400)
+            if length <= 0:
+                return self._json({"ok": False, "error": "JSON body required"}, 400)
+            if length > 65_536:
+                return self._json({"ok": False, "error": "body too large"}, 413)
+            try:
+                raw = json.loads(self.rfile.read(length))
+            except (ValueError, UnicodeDecodeError) as exc:
+                return self._json({"ok": False, "error": str(exc)}, 400)
+
+            def start():
+                result = BOPTEST.start(raw)
+                log_ctl("boptest_start", job_id=result["job"]["job_id"])
+                return result
+            return self._boptest(start, 202)
         if path in {"/api/pause", "/api/resume"}:
             pause = path == "/api/pause"
             if os.name == "nt":
@@ -380,6 +433,7 @@ class H(BaseHTTPRequestHandler):
 
 
 def main(argv=None):
+    global BOPTEST
     parser = argparse.ArgumentParser(prog="moprecont-replay")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--bind", default="127.0.0.1", choices=["127.0.0.1", "localhost"])
@@ -390,6 +444,9 @@ def main(argv=None):
     parser.add_argument("--scenario", default=None)
     parser.add_argument("--outlook", action="store_true", help="compute the 7-day outlook for slot/reserve device commands")
     parser.add_argument("--data", default=DEFAULT_DATA, help="writable runtime directory")
+    parser.add_argument("--mcp-url", default=os.environ.get(
+        "MOPRECONT_MCP_URL", "http://127.0.0.1:8766/mcp"), help="loopback MCP endpoint for the BOPTEST UI")
+    parser.add_argument("--mcp-data", default=MCP_DEFAULT_DATA, help="MCP data directory containing mcp_token")
     parser.add_argument("--no-start", action="store_true", help="serve only, do not start the replay")
     args = parser.parse_args(argv)
     if (not math.isfinite(args.days) or not math.isfinite(args.step_s)
@@ -397,6 +454,10 @@ def main(argv=None):
         parser.error("--days and --step-s must be finite and positive; --workers must be positive")
     if not 0 <= args.seed <= 2**63 - 1:
         parser.error("--seed must be between 0 and 2^63-1")
+    try:
+        BOPTEST = BoptestJobs(args.mcp_url, args.mcp_data)
+    except BoptestUIError as exc:
+        parser.error(str(exc))
     configure(args.data)
     CTL.workers = args.workers
     CTL.days = args.days

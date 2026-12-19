@@ -118,6 +118,21 @@ def test_ui_exposes_run_controls():
     assert '$("in-seed").value = s.seed_text ?? s.seed;' in html
 
 
+def test_ui_exposes_boptest_mcp_controls_without_browser_token():
+    with open(os.path.join(ROOT, "bench", "replay_live.html")) as f:
+        html = f.read()
+    for element in ("b-form", "b-testcase", "b-scenario", "b-start-day", "b-ident-days",
+                    "b-eval-days", "b-step", "b-fit-candidate", "b-gate", "b-no-fit",
+                    "b-lumped-fit", "b-run", "b-runs", "b-status", "b-kpis",
+                    "b-log-base", "b-log-mpc", "b-report"):
+        assert f'id="{element}"' in html
+    assert 'boptestRequest("/api/boptest/options")' in html
+    assert 'boptestRequest("/api/boptest/run"' in html
+    assert "loadBoptestOptions(); refreshBoptestRuns();" in html
+    assert "renderBoptestRun(data.run)" in html
+    assert "Authorization" not in html
+
+
 def test_ui_exposes_time_window_controls():
     with open(os.path.join(ROOT, "bench", "replay_live.html")) as f:
         html = f.read()

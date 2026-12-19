@@ -262,6 +262,44 @@ def test_restart_run_controls_validation_and_seeded_replay(tmp_path):
         assert [rec["t_out"] for rec in cycles] == [round(float(v), 2) for v in expected["t_out"]]
 
 
+def test_boptest_routes_validate_and_report_missing_mcp(tmp_path):
+    with _server(tmp_path, "--no-start", "--mcp-data", str(tmp_path / "missing-mcp")) as (base, _proc):
+        code, result = _json_call(base + "/api/boptest/options")
+        assert code == 503 and result["ok"] is False
+        assert "token file is missing" in result["error"]
+        assert "Bearer" not in result["error"]
+
+        code, result = _json_call(base + "/api/boptest/runs?limit=nope")
+        assert code == 400 and result["ok"] is False
+        code, result = _json_call(base + "/api/boptest/run?id=invalid")
+        assert code == 400 and result["ok"] is False
+
+        payload = {
+            "testcase": "twozone_apartment_hydronic", "scenario": "custom_cold_week",
+            "start_day": 0, "ident_days": 0.5, "eval_days": 0.25,
+            "gate": False, "no_fit": True,
+        }
+        code, result = _json_call(base + "/api/boptest/run", "POST", {}, base)
+        assert code == 400 and result["ok"] is False
+        code, result = _json_call(base + "/api/boptest/run", "POST", payload, base)
+        assert code == 202 and result["ok"] is True
+        job_id = result["job"]["job_id"]
+        deadline = time.monotonic() + 5
+        while True:
+            code, result = _json_call(base + "/api/boptest/job?id=" + job_id)
+            assert code == 200
+            if result["job"]["status"] != "running":
+                break
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+        assert result["job"]["status"] == "failed"
+        assert "token file is missing" in result["job"]["error"]
+        assert "Bearer" not in result["job"]["error"]
+
+        code, result = _json_call(base + "/api/boptest/run", "POST", payload, "http://evil.example")
+        assert code == 403 and "error" in result
+
+
 def test_port_conflict_does_not_start_replay(tmp_path):
     runtime = tmp_path / "runtime"
     with socket.socket() as sock:
