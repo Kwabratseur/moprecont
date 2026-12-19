@@ -321,6 +321,10 @@ class H(BaseHTTPRequestHandler):
         if path == "/api/boptest/runs":
             query = parse_qs(parsed.query, keep_blank_values=True)
             return self._boptest(lambda: BOPTEST.runs(_query_int(query, "limit", 20)))
+        if path == "/api/boptest/compare":
+            query = parse_qs(parsed.query, keep_blank_values=True)
+            ids = query.get("ids", [""])[0].split(",")
+            return self._boptest(lambda: BOPTEST.compare(ids))
         if path == "/api/boptest/run":
             query = parse_qs(parsed.query, keep_blank_values=True)
             run_id = query.get("id", [""])[0]

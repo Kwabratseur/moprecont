@@ -51,6 +51,15 @@ class FakeClient:
             }}}
         if name == "runs_list":
             return {"runs": [], "offset": 0, "limit": arguments["limit"], "total": 0}
+        if name == "runs_compare":
+            ids = arguments["run_ids"]
+            return {
+                "runs": [{"run_id": run_id, "case_name": "twozone_apartment_hydronic",
+                          "contract_cost": {"base": 10, "mpc": 8, "delta": -2, "unit": "EUR"}}
+                         for run_id in ids],
+                "aggregate": None,
+                "aggregation": {"status": "single_run" if len(ids) == 1 else "side_by_side"},
+            }
         if name == "run_get":
             return {
                 "run_id": RUN_ID, "status": "complete", "case_name": "twozone_apartment_hydronic",
@@ -123,6 +132,18 @@ def test_options_start_job_and_bounded_run_log_tail(fake_client):
         jobs.run(RUN_ID, tail=0)
 
 
+def test_compare_validates_ids_and_uses_existing_mcp_tool(fake_client):
+    jobs = BoptestJobs("http://127.0.0.1:8766/mcp", "unused")
+    result = jobs.compare([RUN_ID])["comparison"]
+    assert result["runs"][0]["run_id"] == RUN_ID
+    name, arguments, timeout = next(call for call in fake_client.calls if call[0] == "runs_compare")
+    assert arguments == {"run_ids": [RUN_ID]} and timeout == 30
+    for ids in ([], [RUN_ID, RUN_ID], ["invalid"], RUN_ID, [f"{i:016x}" for i in range(51)]):
+        with pytest.raises(BoptestUIError) as invalid:
+            jobs.compare(ids)
+        assert invalid.value.status == 400
+
+
 def test_only_one_ui_job_and_validated_arguments(fake_client):
     jobs = BoptestJobs("http://127.0.0.1:8766/mcp", "unused")
     fake_client.block = threading.Event()
@@ -160,6 +181,10 @@ def test_http_ui_job_and_report_over_real_authenticated_mcp(tmp_path, monkeypatc
     def fake_call(name, args):
         if name == "boptest_run":
             return {"run_id": RUN_ID, "report": {"ok": True}}
+        if name == "runs_compare":
+            return {"runs": [{"run_id": run_id, "case_name": "twozone_apartment_hydronic"}
+                             for run_id in args["run_ids"]],
+                    "aggregate": None, "aggregation": {"status": "single_run"}}
         if name == "run_get":
             return {
                 "run_id": RUN_ID, "status": "complete", "case_name": args["run_id"],
@@ -203,9 +228,13 @@ def test_http_ui_job_and_report_over_real_authenticated_mcp(tmp_path, monkeypatc
         assert finished["status"] == "complete" and finished["run_id"] == RUN_ID
         code, detail = request("/api/boptest/run?id=" + RUN_ID)
         assert code == 200 and detail["run"]["report"]["mpc"]["cost_eur"] == 8
+        code, compared = request("/api/boptest/compare?ids=" + RUN_ID)
+        assert code == 200 and compared["comparison"]["runs"][0]["run_id"] == RUN_ID
+        code, invalid = request("/api/boptest/compare?ids=invalid")
+        assert code == 400 and invalid["ok"] is False
         code, denied = request("/api/boptest/run", "POST", VALID, "http://evil.example")
         assert code == 403 and "error" in denied
-        assert token not in json.dumps(options) + json.dumps(started) + json.dumps(detail)
+        assert token not in json.dumps(options) + json.dumps(started) + json.dumps(detail) + json.dumps(compared)
     finally:
         ui.shutdown()
         ui.server_close()
