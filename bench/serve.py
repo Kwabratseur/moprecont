@@ -18,6 +18,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from moprecont import simcase
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BENCH = os.path.dirname(os.path.abspath(__file__))
 UI = os.path.join(BENCH, "replay_live.html")
@@ -41,6 +43,27 @@ def configure(data_dir):
     CLOG = os.path.join(RUNTIME, "control.log")
 
 
+def read_case():
+    try:
+        with open(GOALS) as f:
+            raw = json.load(f)
+    except FileNotFoundError:
+        return simcase.default_case()
+    return simcase.normalize_case(raw)
+
+
+def write_case(case):
+    temporary = GOALS + ".tmp"
+    with open(temporary, "w") as f:
+        json.dump(case, f, indent=1)
+    os.replace(temporary, GOALS)
+
+
+def case_response(case):
+    return {"ok": True, "case": case, "goals": simcase.legacy_goals(case),
+            "profiles": simcase.profiles()}
+
+
 def log_ctl(action, **details):
     rec = {"ts": round(time.time(), 1), "iso": time.strftime("%Y-%m-%dT%H:%M:%S"),
            "action": action, **details}
@@ -58,6 +81,7 @@ class Ctl:
     days = 365.0
     step_s = 3600.0
     scenario = None
+    outlook = False
     paused = False
     lock = threading.Lock()
 
@@ -84,6 +108,8 @@ def start_replay(workers):
            "--live", LIVE, "--out", OUT]
     if CTL.scenario:
         cmd += ["--scenario", CTL.scenario]
+    if CTL.outlook:
+        cmd += ["--outlook"]
     env = dict(os.environ, PYTHONPATH=_pythonpath(), MOPRECONT_REPLAY_GOALS=GOALS)
     with open(LOG, "w") as log:
         CTL.proc = subprocess.Popen(
@@ -148,8 +174,8 @@ def status():
         except (OSError, ValueError):
             report = None
     return {"running": CTL.proc is not None and CTL.proc.poll() is None,
-            "paused": CTL.paused, "workers": CTL.workers, "k": k, "n": n,
-            "done": done, "report": report}
+            "paused": CTL.paused, "workers": CTL.workers, "outlook": CTL.outlook,
+            "k": k, "n": n, "done": done, "report": report}
 
 
 class H(BaseHTTPRequestHandler):
@@ -209,13 +235,14 @@ class H(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path == "/api/status":
             return self._json(status())
-        if path == "/api/goals":
+        if path in {"/api/goals", "/api/case"}:
             try:
-                with open(GOALS) as f:
-                    goals = json.load(f)
-            except (OSError, ValueError):
-                goals = {}
-            return self._json(goals)
+                case = read_case()
+            except (OSError, ValueError) as exc:
+                return self._json({"ok": False, "error": str(exc)}, 400)
+            if path == "/api/case":
+                return self._json(case_response(case))
+            return self._json(simcase.legacy_goals(case))
         if path == "/api/log":
             entries = []
             try:
@@ -274,27 +301,23 @@ class H(BaseHTTPRequestHandler):
             with CTL.lock:
                 stop_replay()
             return self._json({"ok": True, "running": False})
-        if path == "/api/goals":
+        if path in {"/api/goals", "/api/case"}:
             length = int(self.headers.get("Content-Length") or 0)
             if length > 1_000_000:
-                return self._json({"error": "body too large"}, 413)
+                return self._json({"ok": False, "error": "body too large"}, 413)
             try:
-                goals = json.loads(self.rfile.read(length) if length else b"{}")
-                if not isinstance(goals, dict):
-                    raise ValueError("goals must be a JSON object")
-            except (ValueError, UnicodeDecodeError) as exc:
-                return self._json({"error": str(exc)}, 400)
-            with CTL.lock:
-                try:
-                    with open(GOALS) as f:
-                        before = json.load(f)
-                except (OSError, ValueError):
-                    before = {}
-                temporary = GOALS + ".tmp"
-                with open(temporary, "w") as f:
-                    json.dump(goals, f, indent=1)
-                os.replace(temporary, GOALS)
-                log_ctl("goals", before=before, after=goals)
+                raw = json.loads(self.rfile.read(length) if length else b"{}")
+                with CTL.lock:
+                    before = read_case()
+                    case = simcase.normalize_case(raw, before)
+                    write_case(case)
+                    goals = simcase.legacy_goals(case)
+                    log_ctl("case" if path == "/api/case" else "goals",
+                            before=before, after=case)
+            except (OSError, ValueError, UnicodeDecodeError) as exc:
+                return self._json({"ok": False, "error": str(exc)}, 400)
+            if path == "/api/case":
+                return self._json(case_response(case))
             return self._json({"ok": True, "goals": goals})
         return self._json({"error": "unknown endpoint"}, 404)
 
@@ -307,6 +330,7 @@ def main(argv=None):
     parser.add_argument("--days", type=float, default=365.0)
     parser.add_argument("--step-s", type=float, default=3600.0)
     parser.add_argument("--scenario", default=None)
+    parser.add_argument("--outlook", action="store_true", help="compute the 7-day outlook for slot/reserve device commands")
     parser.add_argument("--data", default=DEFAULT_DATA, help="writable runtime directory")
     parser.add_argument("--no-start", action="store_true", help="serve only, do not start the replay")
     args = parser.parse_args(argv)
@@ -317,6 +341,7 @@ def main(argv=None):
     CTL.days = args.days
     CTL.step_s = args.step_s
     CTL.scenario = args.scenario
+    CTL.outlook = args.outlook
     server = ThreadingHTTPServer((args.bind, args.port), H)
 
     def interrupt(signum, frame):

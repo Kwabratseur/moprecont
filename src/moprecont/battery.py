@@ -4,8 +4,8 @@ energy it holds.
 Settings (``settings()`` merges the config with the live control entities)::
 
     battery_capacity_kwh: 10        # usable capacity
-    battery_max_w: 5000             # charge power; battery_max_discharge_w defaults to the same
-    battery_eta: 0.95               # one-way efficiency (charge and discharge each)
+    battery_max_w: 5000             # AC charge power; battery_max_discharge_w defaults to the same
+    battery_eta: 0.95               # one-way AC/DC efficiency (charge and discharge each)
     battery_wear_eur_kwh: 0.02      # wear per kWh through the battery (discharge side)
     battery_mode: bill              # own_use | bill | arbitrage
     battery_safety_pct: 20          # never planned below this (power cuts); raised on a cold snap/storm
@@ -108,15 +108,17 @@ def derate_for_temp(t_c):
 
 
 def step_limits(s, levels, dt_h=1.0):
-    """Max charge / discharge steps (0.1 kWh) per time step (dt_h hours) from each state of charge: the
-    rated power, times the temperature derate, tapering over the top (charge) and bottom (discharge)."""
+    """Max charge / discharge steps (0.1 kWh) per time step (dt_h hours) from each state of charge.
+    The rated limits are AC inverter power, so stored-energy steps include the one-way efficiency;
+    temperature derate and tapering apply over the top (charge) and bottom (discharge)."""
     cap, tp = s["cap"], s.get("taper", 0.1)
     fc = np.ones_like(levels) if tp <= 0 else np.clip((cap - levels) / (tp * cap), 0.15, 1.0)
     fd = np.ones_like(levels) if tp <= 0 else np.clip(levels / (tp * cap), 0.15, 1.0)
     der = s.get("derate", 1.0)
-    c = np.floor(s["max_c"] / 1000.0 * dt_h / STEP_KWH * der * fc + 1e-9).astype(int)
-    d = np.floor(s["max_d"] / 1000.0 * dt_h / STEP_KWH * der * fd + 1e-9).astype(int)
-    return np.maximum(c, 1), np.maximum(d, 1)
+    eta = s["eta"]
+    c = np.floor(s["max_c"] * eta / 1000.0 * dt_h / STEP_KWH * der * fc + 1e-9).astype(int)
+    d = np.floor(s["max_d"] / eta / 1000.0 * dt_h / STEP_KWH * der * fd + 1e-9).astype(int)
+    return np.maximum(c, 0), np.maximum(d, 0)
 
 
 def backup_floor(s, load_p90_w, dt_h=1.0):
@@ -160,7 +162,7 @@ def economic_cost(grid_cost, soc0, socs, buy, eta, wear):
 
 def optimise(buy, sell, load, pv, s, soc_kwh=None, ev_h=None, flex_h=None, snap_strength=0.0, load_p90=None,
              reasons=True, end_soc_kwh=None, dt_h=1.0, margin_w=None):
-    """Hourly schedule for len(buy) hours. Returns plan_w (+ charge), soc_kwh (end of each hour),
+    """Hourly schedule for len(buy) hours. Returns plan_w (AC W, + charge), soc_kwh (end of each hour),
     grid_w, reasons, floor_kwh and economic costs including wear and start/end inventory."""
     buy = np.asarray(buy, float)
     H = len(buy)

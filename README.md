@@ -85,7 +85,10 @@ moprecont-replay --days 7 --step-s 3600 --workers 2 --data ./replay-runtime
 
 Open the loopback URL printed by the command. The server only binds to `127.0.0.1`/`localhost`,
 serves an allowlist of UI/API routes and requires same-origin POST requests for control actions.
-Pause/resume uses POSIX process signals and is therefore not available on Windows.
+The timeline selects the historical chart/KPI window: drag empty space to select, drag the selection
+to pan, drag either edge to resize, or use the keyboard/reset control. Historical charts/KPIs follow
+the window; live status/progress and the plan horizon stay live. Pause/resume uses POSIX process
+signals and is therefore not available on Windows.
 
 Runtime files are written outside the installed package, by default to `~/.moprecont/replay`.
 Use `--data /writable/path` or `MOPRECONT_REPLAY_DIR` to change that location. The directory holds
@@ -97,15 +100,34 @@ python -m bench.replay --days 1 --step-s 3600 --out replay_report.json
 python -m bench.replay_to_contract replay-runtime/live.jsonl replay-runtime/replay.jsonl
 ```
 
+### Versioned simulation case
+
+`GET /api/case` returns the canonical schema-v1 case and available device profiles; `POST /api/case`
+validates and atomically persists a full or partial update. `/api/goals` remains as a flat legacy
+adapter. Existing flat `goals.json` files are accepted and migrated to the canonical nested format on
+the next write. Schema v1 currently supports one battery with `generic_power`, `generic_slots`,
+`generic_reserve` and `deye_sun` profiles. The Deye profile compiles every slot with its `Grid` /
+`Disabled` option and `Sell First` / `Zero Export To CT` work mode through the shared battery driver.
+
+The synthetic plant has a fixed 10 kWh battery, so `capacity_kwh` is read-only in schema v1. Battery
+`max_charge_w` and `max_discharge_w` are AC inverter limits; the optimizer includes AC/DC efficiency
+when converting them to stored-energy steps. Each live record contains `case` metadata and
+`battery_telemetry`: actual engine read-back beside the simulated
+device command. The command is not presented as measured inverter follow-up. Slot/reserve commands
+require the compute-intensive 7-day outlook; start with `moprecont-replay --outlook` or the feed shows
+`no_schedule` instead of inventing a command. Full device entity mapping and independent plant
+feedback remain roadmap work.
+
 The JSONL exchange format is **contract v1.1** (`bench/contract.md`). Its metadata distinguishes
 realized BOPTEST electricity cost from replay plan-horizon KPIs, and independent BOPTEST thermal
 trajectories from the replay's shared fixed temperature readings. Aggregators must preserve these
 distinctions instead of presenting the two backends as directly comparable savings or comfort runs.
 
 **Current scope:** this is a synthetic invariant/robustness harness, not a full Home Assistant UI
-emulator. It currently exposes room setpoints, presence/preheat/precool, EV targets, battery mode
-and safety, heat-pump supply, and replay worker controls. Full HA control parity—including cooling,
-ventilation, blinds, DHW, learning/fit controls, device-specific slots and entity mapping—plus case
+emulator. It currently exposes room setpoints, presence/preheat/precool, EV targets, battery mode,
+safety/reserves/backup/grid/power limits, generic battery driver profiles and a Deye slot-command
+preview, heat-pump supply, and replay worker controls. Full HA control parity—including cooling,
+ventilation, blinds, DHW, learning/fit controls and device entity mapping—plus broader case
 management, result aggregation and native executables remain roadmap items
 in [issue #97](https://github.com/Kwabratseur/moprecont/issues/97). BOPTEST/FMU dependencies are
 separate: install `moprecont[bench]` for those benchmarks.
@@ -144,8 +166,8 @@ state of charge) on the buy and sell price, the p50 house load and solar:
 
 ```yaml
 battery_capacity_kwh: 32
-battery_max_w: 5000             # battery_max_discharge_w defaults to the same
-battery_eta: 0.95               # one way
+battery_max_w: 5000             # AC inverter charge limit; battery_max_discharge_w defaults to the same
+battery_eta: 0.95               # one-way AC/DC efficiency
 battery_wear_eur_kwh: 0.02
 battery_trading: 0.5            # 0 own use .. 0.5 lower bill .. 1 arbitrage (continuous)
 battery_safety_pct: 20          # kept for power cuts, raised before a cold snap
