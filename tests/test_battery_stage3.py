@@ -30,7 +30,7 @@ def test_quarter_plan_matches_the_hourly_one_on_hourly_data():
                    soc_kwh=5.0, reasons=False, dt_h=0.25)
     assert abs(q["cost_with_eur"] - hr["cost_with_eur"]) < 0.1
     assert abs(q["cost_without_eur"] - hr["cost_without_eur"]) < 1e-6
-    assert max(abs(x) for x in q["plan_w"]) <= 5000 / 0.95 + 1         # W, not kWh per quarter
+    assert max(abs(x) for x in q["plan_w"]) <= 5000 + 1                 # AC W, not kWh per quarter
 
 
 def test_a_price_spike_inside_one_hour_is_used():

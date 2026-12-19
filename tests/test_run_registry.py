@@ -8,7 +8,9 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 
-from bench.run_registry import RegistryError, RunRegistry, inspect_contract  # noqa: E402
+from bench.run_registry import (  # noqa: E402
+    RegistryError, RunRegistry, hash_live_case_sequence, inspect_contract, make_case_key,
+)
 
 
 def _write_run(root, run_id, source="replay", case_key="a" * 64, case_name="case",
@@ -66,6 +68,26 @@ def test_contract_summary_uses_final_cost_and_bounded_pages(tmp_path):
     assert page["total"] == 3 and page["offset"] == 1 and page["limit"] == 1
     assert [row["t"] for row in page["steps"]] == [3600]
     assert inspect_contract(run_dir / "contract.jsonl")[1] is None
+
+
+def test_live_case_sequence_hash_captures_schema_v1_identity(tmp_path):
+    path = tmp_path / "live.jsonl"
+    case = {"schema_version": 1, "case_id": "research-a", "scenario": None}
+    rows = [
+        {"t": 0, "case": case, "goals": {}},
+        {"t": 3600, "case": case, "goals": {}},
+        {"done": True, "report": {"ok": True}},
+        {"t": 7200, "error": "synthetic"},
+    ]
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    first = hash_live_case_sequence(path)
+    assert first and len(first) == 64
+    rows[1]["case"] = {**case, "case_id": "research-b"}
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    second = hash_live_case_sequence(path)
+    assert second != first
+    common = ("replay", "synthetic_year", {"days": 1.0}, None, "1.15.0")
+    assert make_case_key(*common, case_sha256=first) != make_case_key(*common, case_sha256=second)
 
 
 def test_contract_rejects_unknown_version_and_nonmonotonic_time(tmp_path):

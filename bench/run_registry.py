@@ -172,12 +172,52 @@ def inspect_contract(path, offset=0, limit=0):
     return summary, series_page
 
 
-def make_case_key(source, case_name, config, goals_sha256, engine_version):
+def hash_live_case_sequence(path):
+    """Hash schema-v1 case metadata from replay live records, excluding done/error rows."""
+    digest = hashlib.sha256()
+    seen = False
+    try:
+        if path.stat().st_size > MAX_CONTRACT_BYTES:
+            raise RegistryError("live feed exceeds the size limit")
+        f = open(path, encoding="utf-8")
+    except OSError as exc:
+        raise RegistryError("live feed is not readable") from exc
+    with f:
+        for line_number, raw in enumerate(f, start=1):
+            if not raw.strip():
+                continue
+            try:
+                row = json.loads(raw, parse_constant=_reject_constant)
+            except (json.JSONDecodeError, ValueError) as exc:
+                raise RegistryError(f"invalid live JSON on line {line_number}") from exc
+            if not isinstance(row, dict):
+                raise RegistryError(f"live line {line_number} must be an object")
+            if row.get("done") or "error" in row or "t" not in row:
+                continue
+            case = row.get("case")
+            if case is not None:
+                if (not isinstance(case, dict) or set(case) != {"schema_version", "case_id", "scenario"}
+                        or type(case["schema_version"]) is not int
+                        or not isinstance(case["case_id"], str) or not case["case_id"]
+                        or (case["scenario"] is not None and not isinstance(case["scenario"], str))):
+                    raise RegistryError(f"invalid live case on line {line_number}")
+                seen = True
+            try:
+                encoded = json.dumps(case, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+            except (TypeError, ValueError) as exc:
+                raise RegistryError("invalid live case metadata") from exc
+            digest.update(len(encoded).to_bytes(8, "big"))
+            digest.update(encoded)
+    return digest.hexdigest() if seen else None
+
+
+def make_case_key(source, case_name, config, goals_sha256, engine_version, case_sha256=None):
     payload = {
         "source": source,
         "case_name": case_name,
         "config": config,
         "goals_sha256": goals_sha256,
+        "case_sha256": case_sha256,
         "engine_version": engine_version,
     }
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
@@ -386,6 +426,9 @@ class RunRegistry:
         case_key = manifest.get("case_key")
         if case_key is not None and (not isinstance(case_key, str) or not CASE_KEY_RE.fullmatch(case_key)):
             raise RegistryError("invalid manifest case_key")
+        case_sha256 = manifest.get("case_sha256")
+        if case_sha256 is not None and (not isinstance(case_sha256, str) or not CASE_KEY_RE.fullmatch(case_sha256)):
+            raise RegistryError("invalid manifest case_sha256")
         for key in ("kind", "case_name", "engine_version", "created_at", "completed_at", "error_type"):
             if manifest.get(key) is not None and not isinstance(manifest[key], str):
                 raise RegistryError(f"invalid manifest {key}")
@@ -412,6 +455,7 @@ class RunRegistry:
             "status": manifest.get("status", "incomplete"),
             "case_name": manifest.get("case_name"),
             "case_key": manifest.get("case_key"),
+            "case_sha256": manifest.get("case_sha256"),
             "engine_version": manifest.get("engine_version"),
             "created_at": manifest.get("created_at"),
             "completed_at": manifest.get("completed_at"),

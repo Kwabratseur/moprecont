@@ -74,7 +74,8 @@ JSONL (UTF-8, één JSON-object per regel):
 De MCP-runregistry (`bench/run_registry.py`) leest alleen vaste artefactnamen onder
 `<data>/runs/<16-hex-id>/` en volgt geen symlinks. Nieuwe runs hebben een `run.json`-manifest met
 status, configuratie en een `case_key`: een SHA-256 over source, case-naam, engine-versie,
-configuratie en de hash van de goals-reeks uit het contract. Meerdere runs aggregeert
+configuratie, de hash van de schema-v1-casemetadata uit de live-feed en de hash van de goals-reeks
+uit het contract. Meerdere runs aggregeert
 `runs_compare` alleen bij een gelijke `case_key` én gelijke contractsemantiek. Oudere runs zonder
 manifest blijven afzonderlijk raadpleegbaar, maar worden niet geaggregeerd.
 
@@ -206,26 +207,41 @@ mapping-voorstel:
    `sp`/`sup` 3, `P`/`q` 3, `price` 6, `cost_cum` 6); optionele velden: `t_out` 2, `solar_w`/
    `ev_w`/`hp_el_w`/`hp_meas_w`/`bat_w` 1, `cop` 3, `soc_pct` 2, `sp_plan` 3.
 
-#### Live goals
+#### Live case en goals
 
-De replay leest **elke cyclus** het goals-bestand opnieuw in via `load_goals()`.
-De server zet dit met `MOPRECONT_REPLAY_GOALS` naar `goals.json` in de runtime-map (`--data`);
-zonder die variabele blijft het oude source-pad `bench/goals.json` de default. Ontbrekende
-sleutels vallen terug op `DEFAULT_GOALS` (bench/replay.py:117-127). Het schema:
+De replay leest **elke cyclus** het case-bestand opnieuw in via `load_case()` en valideert het als
+**simulation case schema v1** (`moprecont.simcase`). De server zet `MOPRECONT_REPLAY_GOALS` naar
+`goals.json` in de runtime-map (`--data`); zonder die variabele blijft `bench/goals.json` de default.
+Een ontbrekend bestand geeft de defaults. Oude platte goals worden bij het lezen geaccepteerd;
+`POST /api/case` en `POST /api/goals` schrijven dezelfde canonieke, geneste case atomair terug.
+Parte updates mergen met de actuele case. Het canonieke formaat is:
 
 ```json
-{"setpoints": {"Living room": 21.0, "kitchen": 21.0, "bedroom": 21.0, "study": 20.8},
- "presence": "home" | "away", "away_k": 2.0, "away_hours": 8, "preheat": false, "precool": false,
- "ev_target": 90, "ev_min": 35, "ev_ready": "07:30:00",
- "battery_mode": "own_use" | "bill" | "arbitrage", "battery_safety": 10, "hp_supply": 35}
+{"schema_version": 1, "case_id": "synthetic-replay", "scenario": null,
+ "goals": {"setpoints": {"Living room": 21.0, "kitchen": 21.0, "bedroom": 21.0, "study": 20.8},
+           "presence": "home", "away_k": 2.0, "away_hours": 8,
+           "preheat": false, "precool": false,
+           "ev_target": 90, "ev_min": 35, "ev_ready": "07:30:00", "hp_supply": 35},
+ "devices": {"battery": {"profile": "generic_power", "enabled": true,
+              "capacity_kwh": 10.0, "mode": "bill", "safety_pct": 10.0,
+              "reserve_ev_kwh": 0.0, "reserve_flex_kwh": 0.0, "backup_hours": 0.0,
+              "grid_cap_w": 0.0, "ev_from_battery": true,
+              "max_charge_w": 5000.0, "max_discharge_w": 5000.0,
+              "slot_count": 6, "charge_positive": true}}}
 ```
 
-Tijdens een live replay schrijft de control-server `bench/serve.py` dit bestand atomair via
-`POST /api/goals` (GET leest het); de replay pikt wijzigingen de volgende cyclus op. De
-actieve goals van elke cyclus staan ook in de live-feed (`rec.goals`) en daardoor als
-optioneel veld `goals` in de mpc-series van het contract-bestand — zo kan de UI zijn
-goal-panelen óf op de live `goals.json`-feed aansluiten (tijdens afspelen), óf op het
-`goals`-veld per stap in een opgenomen contract-bestand.
+Profielen zijn `generic_power`, `generic_slots`, `generic_reserve` en `deye_sun`; de driver volgt uit
+het profiel. Deye gebruikt maximaal zes slots met `Grid`/`Disabled` en
+`Sell First`/`Zero Export To CT`. De synthetische plant is vast 10 kWh; `capacity_kwh` is daarom
+read-only in schema v1. `max_charge_w` en `max_discharge_w` zijn AC-omvormerlimieten; de optimizer
+rekent de AC/DC-efficiëntie mee naar stappen in opgeslagen energie. `GET /api/case` levert ook de
+profielmetadata; `/api/goals` blijft de platte legacy-adapter.
+
+De actieve platte goals staan in `rec.goals` en daarmee als optioneel veld `goals` in de mpc-series
+van contract v1.1. `rec.case` en `rec.battery_telemetry` zijn additionele live-diagnostiek en worden
+niet stilletjes aan het contract toegevoegd. Telemetry toont de **engine-read-back** naast het
+**gesimuleerde apparaatcommando**; dat commando is geen gemeten inverter-follow-up. Slot- en
+reserve-commando's vereisen `--outlook`; zonder de 7-day outlook rapporteert de feed `no_schedule`.
 
 ## Adapter-keuzes (bench/boptest_to_contract.py)
 

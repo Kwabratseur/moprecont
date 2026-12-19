@@ -19,7 +19,9 @@ from urllib.parse import urlparse
 from moprecont import __version__
 from bench.mcp_common import DEFAULT_DATA, PROTOCOL_VERSION, ensure_token, token_file
 from bench.replay_to_contract import convert as convert_contract
-from bench.run_registry import RUN_ID_RE, RegistryError, RunRegistry, inspect_contract, make_case_key
+from bench.run_registry import (
+    RUN_ID_RE, RegistryError, RunRegistry, hash_live_case_sequence, inspect_contract, make_case_key,
+)
 from bench.scenarios import list_scenarios, load_scenarios
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -291,7 +293,8 @@ class ReplayRunner:
                 "case_name": case_name,
                 "engine_version": __version__,
                 "created_at": datetime.now(timezone.utc).isoformat(),
-                "config": {"days": days, "step_s": step_s, "seed": seed, "scenario": scenario},
+                "config": {"days": days, "step_s": step_s, "seed": seed, "scenario": scenario,
+                           "outlook": False},
                 "files": files,
             }
             write_manifest(run_dir, manifest)
@@ -317,13 +320,16 @@ class ReplayRunner:
             report = json.loads(report_path.read_text())
             convert_contract(str(live), str(contract), case=run_id)
             contract_summary, _ = inspect_contract(contract)
+            case_sha256 = hash_live_case_sequence(live)
             case_key = make_case_key(
                 "replay", case_name, manifest["config"], contract_summary["goals_sha256"], __version__,
+                case_sha256=case_sha256,
             )
             manifest.update({
                 "status": "complete",
                 "completed_at": datetime.now(timezone.utc).isoformat(),
                 "case_key": case_key,
+                "case_sha256": case_sha256,
                 "report_ok": report.get("ok") if isinstance(report.get("ok"), bool) else None,
             })
             write_manifest(run_dir, manifest)
@@ -331,6 +337,7 @@ class ReplayRunner:
                 "run_id": run_id,
                 "case_name": case_name,
                 "case_key": case_key,
+                "case_sha256": case_sha256,
                 "report": report,
                 "contract_meta": contract_summary["contract_meta"],
                 "contract_steps": contract_summary["contract_steps"],

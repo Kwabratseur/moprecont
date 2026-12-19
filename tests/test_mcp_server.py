@@ -182,9 +182,11 @@ def test_real_replay_returns_contract_and_leaks_no_token(mcp):
     contract = [json.loads(line) for line in (run_dir / "contract.jsonl").read_text().splitlines()]
     assert contract[0]["meta"]["case"] == content["run_id"]
     assert len(contract) == 2
-    assert len(content["case_key"]) == 64
+    assert len(content["case_key"]) == 64 and len(content["case_sha256"]) == 64
     manifest = json.loads((run_dir / "run.json").read_text())
     assert manifest["status"] == "complete" and manifest["case_key"] == content["case_key"]
+    assert manifest["case_sha256"] == content["case_sha256"]
+    assert manifest["config"]["outlook"] is False
     assert mcp.token not in body
 
     _, _, listed_body = request(mcp, tool_call("runs_list"))
@@ -205,6 +207,20 @@ def test_real_replay_returns_contract_and_leaks_no_token(mcp):
         assert mcp.token not in response_body
     assert mcp.token not in (mcp.data / "mcp_audit.jsonl").read_text()
     assert mcp.token not in (run_dir / "replay.log").read_text()
+
+
+def test_identical_real_replays_share_case_key_and_aggregate(mcp):
+    first = mcp.runner.replay(0.0416666666667, 3600, 1, 7, None)
+    second = mcp.runner.replay(0.0416666666667, 3600, 1, 7, None)
+    assert first["run_id"] != second["run_id"]
+    assert first["case_key"] == second["case_key"]
+    assert first["case_sha256"] == second["case_sha256"]
+    compared = mcp.runner.registry.compare([first["run_id"], second["run_id"]])
+    assert compared["aggregate"]["run_count"] == 2
+    assert compared["aggregate"]["case_key"] == first["case_key"]
+    assert compared["aggregate"]["contract_cost"]["base"] == pytest.approx(
+        2 * compared["runs"][0]["contract_cost"]["base"]
+    )
 
 
 def test_rate_limit(mcp):
