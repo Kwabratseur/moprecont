@@ -21,6 +21,7 @@ from bench.boptest_env import BOPTEST_TAG, TESTCASES
 from bench.boptest_to_contract import convert as convert_boptest_contract
 from bench.mcp_common import DEFAULT_DATA, PROTOCOL_VERSION, ensure_token, token_file
 from bench.replay_to_contract import convert as convert_contract
+from bench.runtime import boptest_command, replay_command
 from bench.run_registry import (
     RUN_ID_RE, RegistryError, RunRegistry, hash_live_case_sequence, inspect_contract, make_case_key,
 )
@@ -420,9 +421,9 @@ class ReplayRunner:
                 "files": files,
             }
             write_manifest(run_dir, manifest)
-            cmd = [sys.executable, "-m", "bench.replay", "--days", str(days),
-                   "--step-s", str(step_s), "--workers", str(workers), "--seed", str(seed),
-                   "--live", str(live), "--out", str(report_path)]
+            cmd = replay_command(["--days", str(days), "--step-s", str(step_s),
+                                  "--workers", str(workers), "--seed", str(seed),
+                                  "--live", str(live), "--out", str(report_path)])
             if scenario:
                 cmd += ["--scenario", scenario]
             with open(log_path, "w") as log:
@@ -511,14 +512,14 @@ class ReplayRunner:
                 "files": files,
             }
             write_manifest(run_dir, manifest)
-            cmd = [sys.executable, "-m", "bench.run_boptest",
+            cmd = boptest_command([
                    "--testcase", config["testcase"], "--scenario", config["scenario"],
                    "--start-day", str(config["start_day"]),
                    "--ident-days", str(config["ident_days"]),
                    "--eval-days", str(config["eval_days"]),
                    "--step", str(config["step"]),
                    "--fit-candidate", config["fit_candidate"],
-                   "--out", str(report_path)]
+                   "--out", str(report_path)])
             if config["gate"]:
                 cmd.append("--gate")
             if config["no_fit"]:
