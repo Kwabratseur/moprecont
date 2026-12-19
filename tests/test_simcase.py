@@ -14,9 +14,12 @@ def test_default_case_and_legacy_roundtrip():
     case = simcase.default_case()
     assert case["schema_version"] == 1
     assert case["devices"]["battery"]["profile"] == "generic_power"
+    assert case["devices"]["ev"]["mode"] == "cheapest"
     assert "battery_mode" not in case["goals"]
+    assert "ev_mode" not in case["goals"]
     legacy = simcase.legacy_goals(case)
     assert legacy["battery_mode"] == "bill"
+    assert legacy["ev_mode"] == "cheapest"
     assert legacy["setpoints"]["Living room"] == 21.0
     assert simcase.normalize_case(legacy) == case
 
@@ -49,7 +52,16 @@ def test_canonical_case_preserves_goal_defaults_and_maps_legacy_battery_fields()
     ({"devices": {"battery": {"max_charge_w": True}}}, "finite number"),
     ({"devices": {"battery": {"enabled": "on"}}}, "boolean"),
     ({"devices": {"battery": {"typo": 1}}}, "unknown battery fields"),
-    ({"devices": {"ev": {}}}, "only battery"),
+    ({"devices": {"ev": {"mode": "invalid"}}}, "ev.mode"),
+    ({"devices": {"ev": {"target_pct": 101}}}, "target_pct"),
+    ({"devices": {"ev": {"min_pct": 91}}}, "min_pct exceeds"),
+    ({"devices": {"ev": {"ready": "25:00"}}}, "ev.ready"),
+    ({"devices": {"ev": {"days": [True]}}}, "ev.days"),
+    ({"devices": {"ev": {"enabled": "on"}}}, "ev.enabled"),
+    ({"devices": {"ev": {"connected": "yes"}}}, "ev.connected"),
+    ({"devices": {"ev": {"price_cap": "high"}}}, "finite number"),
+    ({"devices": {"ev": {"typo": 1}}}, "unknown ev fields"),
+    ({"devices": {"typo": {}}}, "only battery and ev"),
     ({"unexpected": 1, "goals": {}}, "unknown case fields"),
 ])
 def test_invalid_cases_are_rejected(patch, message):
@@ -86,6 +98,41 @@ def test_engine_config_uses_case_values():
     assert cfg["battery_backup_hours"] == 4.0
     assert cfg["battery_grid_cap_w"] == 8000.0
     assert cfg["battery_ev_from_battery"] is False
+
+
+def test_ev_case_legacy_roundtrip_engine_config_and_bounded_telemetry():
+    case = simcase.normalize_case({
+        "ev_mode": "now", "ev_target": 80, "ev_min": 30, "ev_ready": "06:45",
+        "ev_days": [True, False, True, False, True, False, False],
+        "ev_opportunistic": 65, "ev_cheap_price": 0.12, "ev_price_cap": 0.25,
+        "ev_connected": False,
+    })
+    ev = case["devices"]["ev"]
+    assert ev["mode"] == "now"
+    assert ev["target_pct"] == 80.0
+    assert ev["days"] == [True, False, True, False, True, False, False]
+    assert ev["connected"] is False
+    assert simcase.engine_config(case)["extras"]["ev"]["price_cap"] == 0.25
+    legacy = simcase.legacy_goals(case)
+    assert legacy["ev_ready"] == "06:45"
+    assert legacy["ev_connected"] is False
+    assert simcase.normalize_case(legacy) == case
+    old_base = simcase.default_case()
+    del old_base["devices"]["ev"]
+    merged = simcase.normalize_case({"goals": {"ev_target": 75}}, old_base)
+    assert merged["devices"]["ev"]["target_pct"] == 75.0
+    assert merged["devices"]["ev"]["mode"] == "cheapest"
+    result = simcase.ev_telemetry(case, {
+        "mode": "now", "control": True, "connected": False, "soc": 34.8,
+        "amps_cmd": 0, "amps_set": 10.4, "power_w": 7200,
+        "charge": {"reason": "not connected", "need_kwh": 0},
+        "plan": [{"t": 1, "w": 7200}], "steps": [{"t": 1, "a": 16}],
+    })
+    assert result["settings"]["target_pct"] == 80.0
+    assert result["engine"]["amps_set"] == 10.4
+    assert result["charge"]["reason"] == "not connected"
+    assert "plan" not in result["engine"]
+    assert "steps" not in result["engine"]
 
 
 def _schedule(now, rows):

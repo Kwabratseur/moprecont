@@ -45,6 +45,41 @@ def test_replay_applies_case_to_engine_and_readback():
     assert telemetry["device"]["reason"] == "control_off"
 
 
+def test_replay_applies_ev_case_to_engine_and_readback():
+    case = simcase.normalize_case({"devices": {"ev": {
+        "mode": "now", "target_pct": 80, "min_pct": 30, "price_cap": 0.25,
+    }}})
+    eng, outs, _ = replay.replay(1 / 24, 3600, goals=case)
+    assert "error" not in outs[0]
+    ev = outs[0]["extras"]["ev"]
+    assert ev["mode"] == "now"
+    assert ev["control"] is True
+    assert ev["connected"] is True
+    assert ev["target_pct"] == 80.0
+    assert ev["cmd"]["entity"] == "number.ev_charger_current"
+    assert ev["amps_cmd"] >= 0
+    assert ev["amps_set"] == 0.0
+    assert ev["power_w"] == 0.0
+    assert eng.cfg["extras"]["ev"]["price_cap"] == 0.25
+    telemetry = simcase.ev_telemetry(case, ev)
+    assert telemetry["settings"]["target_pct"] == 80.0
+    assert telemetry["charge"]["reason"] == "charge now (mode now)"
+
+
+def test_replay_ev_control_off_and_disconnected_stop_the_command():
+    disabled = simcase.normalize_case({"devices": {"ev": {"enabled": False, "mode": "now"}}})
+    _eng, outs, _ = replay.replay(1 / 24, 3600, goals=disabled)
+    ev = outs[0]["extras"]["ev"]
+    assert ev["control"] is False
+    assert ev["cmd"] is None
+    disconnected = simcase.normalize_case({"devices": {"ev": {"connected": False, "mode": "now"}}})
+    _eng, outs, _ = replay.replay(1 / 24, 3600, goals=disconnected)
+    ev = outs[0]["extras"]["ev"]
+    assert ev["connected"] is False
+    assert ev["amps_cmd"] == 0.0
+    assert ev["charge"]["reason"] == "not connected"
+
+
 def test_replay_applies_case_scenario_to_synthetic_prices():
     case = _case()
     case["scenario"] = "official_constant"
@@ -87,6 +122,13 @@ def test_live_feed_contains_canonical_case_and_telemetry(tmp_path):
     assert len(command["slots"]) == 6
     assert {slot["charging"] for slot in command["slots"]} <= {"Grid", "Disabled"}
     assert command["work_mode"] in {"Sell First", "Zero Export To CT"}
+    ev_telemetry = rec["ev_telemetry"]
+    assert ev_telemetry["case_id"] == "integration"
+    assert ev_telemetry["settings"]["mode"] == "cheapest"
+    assert ev_telemetry["engine"]["control"] is True
+    assert ev_telemetry["engine"]["connected"] is True
+    assert "plan" not in ev_telemetry["engine"]
+    assert "steps" not in ev_telemetry["engine"]
 
 
 def test_invalid_runtime_case_is_not_silently_accepted(tmp_path, monkeypatch):
@@ -102,13 +144,18 @@ def test_ui_exposes_case_controls_and_device_readback():
         html = f.read()
     for element in ("g-scenario", "g-battery_profile", "g-battery_enabled", "g-battery_reserve_ev",
                     "g-battery_reserve_flex", "g-battery_backup_hours", "g-battery_slot_count",
-                    "battery-readback"):
+                    "battery-readback", "g-ev_enabled", "g-ev_mode", "g-ev_connected",
+                    "g-ev_opportunistic", "g-ev_cheap_price", "g-ev_price_cap", "g-ev_day_0",
+                    "g-ev_day_6", "ev-readback"):
         assert f'id="{element}"' in html
     assert 'fetch("/api/case' in html
     assert 'const scenario = $("g-scenario").value || null;' in html
     assert "r.scenarios" in html
     assert "renderBatteryTelemetry(last.battery_telemetry)" in html
+    assert "renderEvTelemetry(last.ev_telemetry)" in html
     assert "charging=${s.charging}" in html
+    assert "requested vs synthetic measured; no real charger I/O or guaranteed follow-up" in html
+    assert "devices: { ...currentCase.devices, battery, ev }" in html
 
 
 def test_ui_exposes_run_controls():
