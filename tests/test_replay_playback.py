@@ -80,6 +80,7 @@ class Element {
   releasePointerCapture() {}
   hasPointerCapture() { return false; }
   focus() {}
+  reportValidity() { return true; }
   getBoundingClientRect() { return {left:0}; }
   getContext() {
     const noop = () => {};
@@ -111,7 +112,7 @@ global.addEventListener = () => {};
 global.getComputedStyle = () => ({getPropertyValue:() => "#8fa1b3"});
 global.setTimeout = () => 0;
 global.setInterval = fn => { global.playbackTimer = fn; return 1; };
-global.fetch = (url, options) => { calls.push({url, method:(options && options.method) || "GET"}); return new Promise(() => {}); };
+global.fetch = (url, options) => { calls.push({url, method:(options && options.method) || "GET", body:(options && options.body) || null}); return new Promise(() => {}); };
 """
 
 
@@ -252,7 +253,44 @@ $("b-compare-runs").selectedOptions = Array.from({length:11}, (_, i) => ({value:
 compareBoptestRuns();
 assert($("b-compare-status").textContent.includes("select 1–10"));
 assert(calls.every(call => call.method !== "POST"));
-console.log("playback DOM smoke ok");
+$("b-testcase").value = "twozone_apartment_hydronic";
+$("b-start-day").value = "2"; $("b-ident-days").value = "0.5"; $("b-eval-days").value = "0.25";
+$("b-step").value = "3600"; $("b-gate").checked = false; $("b-no-fit").checked = true;
+$("b-sweep-scenarios").selectedOptions = Array.from({length:5}, (_, i) => ({value:`scenario-${i}`}));
+const callCount = calls.length;
+$("b-sweep").onclick();
+assert($("b-status").textContent.includes("select 1–4"));
+assert.strictEqual(calls.length, callCount);
+$("b-sweep-scenarios").selectedOptions = [{value:"custom_cold_week"}, {value:"official_constant"}];
+$("b-sweep").onclick();
+const sweepCall = calls.at(-1);
+assert.strictEqual(sweepCall.url, "/api/boptest/sweep");
+assert.strictEqual(sweepCall.method, "POST");
+const sweepBody = JSON.parse(sweepCall.body);
+assert.strictEqual(sweepBody.testcase, "twozone_apartment_hydronic");
+assert.deepStrictEqual(sweepBody.variants.map(variant => variant.scenario), ["custom_cold_week", "official_constant"]);
+assert(sweepBody.variants.every(variant => variant.start_day === 2 && variant.ident_days === 0.5 &&
+  variant.eval_days === 0.25 && variant.step === 3600 && variant.gate === false && variant.no_fit === true &&
+  !("testcase" in variant)));
+(async () => {
+  boptestJob = "0123456789abcdef";
+  global.fetch = async (url, options) => {
+    calls.push({url, method:(options && options.method) || "GET", body:(options && options.body) || null});
+    if (url.startsWith("/api/boptest/job")) return {ok:true, json:async () => ({ok:true, job:{
+      job_id:"0123456789abcdef", status:"complete", run_ids:["a".repeat(16), "b".repeat(16)],
+      comparison:researchComparison, config:{testcase:"twozone_apartment_hydronic", variants:[{}, {}]},
+    }})};
+    if (url.startsWith("/api/boptest/runs")) return {ok:true, json:async () => ({ok:true, runs:[], total:0})};
+    throw new Error(`unexpected fetch ${url}`);
+  };
+  await pollBoptestJob();
+  assert.strictEqual(boptestJob, null);
+  assert($("b-status").textContent.includes("sweep 0123456789abcdef · complete · 2 runs"));
+  assert($("b-compare-status").textContent.includes("side_by_side"));
+  assert.strictEqual($("b-export-json").disabled, false);
+  assert.strictEqual($("b-export-png").disabled, false);
+  console.log("playback DOM smoke ok");
+})().catch(error => { console.error(error); process.exitCode = 1; });
 """
     result = _node(["-e", DOM_SMOKE + SCRIPT + checks])
     assert result.returncode == 0, result.stdout + result.stderr

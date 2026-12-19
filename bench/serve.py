@@ -376,7 +376,7 @@ class H(BaseHTTPRequestHandler):
             return self._json({"error": "cross-origin or invalid host request"}, 403)
         parsed = urlparse(self.path)
         path = parsed.path
-        if path == "/api/boptest/run":
+        if path in {"/api/boptest/run", "/api/boptest/sweep"}:
             try:
                 length = int(self.headers.get("Content-Length") or 0)
             except ValueError:
@@ -391,8 +391,10 @@ class H(BaseHTTPRequestHandler):
                 return self._json({"ok": False, "error": str(exc)}, 400)
 
             def start():
-                result = BOPTEST.start(raw)
-                log_ctl("boptest_start", job_id=result["job"]["job_id"])
+                sweep = path == "/api/boptest/sweep"
+                result = BOPTEST.start_sweep(raw) if sweep else BOPTEST.start(raw)
+                log_ctl("boptest_sweep_start" if sweep else "boptest_start",
+                        job_id=result["job"]["job_id"])
                 return result
             return self._boptest(start, 202)
         if path in {"/api/pause", "/api/resume"}:

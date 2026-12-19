@@ -295,11 +295,13 @@ def test_ui_exposes_boptest_mcp_controls_without_browser_token():
         html = f.read()
     for element in ("b-form", "b-testcase", "b-scenario", "b-start-day", "b-ident-days",
                     "b-eval-days", "b-step", "b-fit-candidate", "b-gate", "b-no-fit",
-                    "b-lumped-fit", "b-run", "b-runs", "b-status", "b-kpis",
-                    "b-log-base", "b-log-mpc", "b-report"):
+                    "b-lumped-fit", "b-run", "b-sweep-scenarios", "b-sweep", "b-runs",
+                    "b-status", "b-kpis", "b-log-base", "b-log-mpc", "b-report"):
         assert f'id="{element}"' in html
     assert 'boptestRequest("/api/boptest/options")' in html
-    assert 'boptestRequest("/api/boptest/run"' in html
+    assert 'boptestRequest("/api/boptest/run"' not in html
+    assert 'startBoptestJob("/api/boptest/run"' in html
+    assert 'startBoptestJob("/api/boptest/sweep"' in html
     assert "loadBoptestOptions(); refreshBoptestRuns();" in html
     assert "renderBoptestRun(data.run)" in html
     assert "Authorization" not in html
