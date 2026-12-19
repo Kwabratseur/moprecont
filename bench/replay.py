@@ -39,6 +39,7 @@ from contextlib import contextmanager
 
 import numpy as np
 
+from moprecont import simcase
 from moprecont.engine import EngineCore
 from moprecont.house import StatesView, effective_config
 
@@ -110,29 +111,21 @@ def sim_clock():
     finally:
         time.time, time.localtime = real_time, real_local
 
-# House goals, switchable live: the server sets MOPRECONT_REPLAY_GOALS to its runtime goals file;
-# direct module runs keep bench/goals.json as default. The replay loop reads the file every cycle.
 GOALS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "goals.json")
-DEFAULT_GOALS = {
-    "setpoints": {"Living room": 21.0, "kitchen": 21.0, "bedroom": 21.0, "study": 20.8},
-    "presence": "home", "away_k": 2.0, "away_hours": 8,     # thermal: away setback + preheat/precool
-    "preheat": False, "precool": False,
-    "ev_target": 90, "ev_min": 35, "ev_ready": "07:30:00",
-    "battery_mode": "bill", "battery_safety": 10,
-    "hp_supply": 35,
-}
+DEFAULT_GOALS = simcase.DEFAULT_GOALS
+
+
+def load_case():
+    try:
+        with open(os.environ.get("MOPRECONT_REPLAY_GOALS", GOALS_PATH)) as f:
+            raw = json.load(f)
+    except FileNotFoundError:
+        return simcase.default_case()
+    return simcase.normalize_case(raw)
 
 
 def load_goals():
-    try:
-        with open(os.environ.get("MOPRECONT_REPLAY_GOALS", GOALS_PATH)) as f:
-            g = json.load(f)
-        out = {k: v for k, v in DEFAULT_GOALS.items() if k != "setpoints"}
-        out.update({k: v for k, v in g.items() if k != "setpoints"})
-        out["setpoints"] = {**DEFAULT_GOALS["setpoints"], **(g.get("setpoints") or {})}
-        return out
-    except Exception:
-        return {k: (dict(v) if isinstance(v, dict) else v) for k, v in DEFAULT_GOALS.items()}
+    return simcase.legacy_goals(load_case())
 
 
 def synthetic_year(days, step_s, seed=20261213, price_profile=None):
@@ -270,7 +263,8 @@ def replay(days, step_s, seed=20261213, outlook=False, progress=None, goals=None
     """Replay ``days`` of synthetic history on a simulated clock with fixed goals (default
     DEFAULT_GOALS, not the configured goals file); returns (engine, outputs, series)."""
     Y = synthetic_year(days, step_s, seed)
-    g = goals or {k: (dict(v) if isinstance(v, dict) else v) for k, v in DEFAULT_GOALS.items()}
+    case = simcase.normalize_case(goals)
+    g = simcase.legacy_goals(case)
     eng = ReplayEngine(outlook=outlook)
     eng.t0 = START
     outs = []
@@ -278,14 +272,17 @@ def replay(days, step_s, seed=20261213, outlook=False, progress=None, goals=None
         for k in range(Y["n"]):
             now = START + k * step_s
             clk["t"] = now
-            states_at(eng, now, Y, k, step_s, g)
+            states_at(eng, now, Y, k, step_s, g, case)
             outs.append(eng.run_cycle())
             if progress:
                 progress(k, Y["n"], outs[-1])
     return eng, outs, Y
 
 
-def states_at(eng, now, Y, i, step_s, goals):
+def states_at(eng, now, Y, i, step_s, goals, case=None):
+    case = case or simcase.normalize_case(goals)
+    battery = case["devices"]["battery"]
+    eng.cfg.update(simcase.engine_config(case))
     hours = [time.strftime("%Y-%m-%dT%H:00:00+00:00", time.gmtime(now + 3600 * k)) for k in range(48)]
     pf = [{"time": h, "value": round(float(Y["price"][min(i + k, len(Y["price"]) - 1)]), 4)} for k, h in enumerate(hours)]
     wf = [{"datetime": h, "temperature": round(float(Y["t_out"][min(i + k, len(Y["t_out"]) - 1)]), 2), "wind_speed": 12}
@@ -323,9 +320,12 @@ def states_at(eng, now, Y, i, step_s, goals):
         "sensor.ev_charger_power": S("sensor.ev_charger_power", f"{Y['ev'][i]:.0f}"),
         "sensor.ev_soc": S("sensor.ev_soc", f"{Y['ev_soc'][i] * 100:.1f}"),
         "sensor.battery_soc": S("sensor.battery_soc", f"{Y['bat_soc'][i] * 100:.1f}"),
-        "switch.mpc_heating_battery_control": S("switch.mpc_heating_battery_control", "on"),
-        "select.mpc_heating_battery_mode": S("select.mpc_heating_battery_mode", str(goals["battery_mode"])),
-        "number.mpc_heating_battery_safety": S("number.mpc_heating_battery_safety", str(goals["battery_safety"])),
+        "switch.mpc_heating_battery_control": S("switch.mpc_heating_battery_control", "on" if battery["enabled"] else "off"),
+        "select.mpc_heating_battery_mode": S("select.mpc_heating_battery_mode", battery["mode"]),
+        "number.mpc_heating_battery_safety": S("number.mpc_heating_battery_safety", str(battery["safety_pct"])),
+        "number.mpc_heating_battery_reserve_ev": S("number.mpc_heating_battery_reserve_ev", str(battery["reserve_ev_kwh"])),
+        "number.mpc_heating_battery_reserve_flex": S("number.mpc_heating_battery_reserve_flex", str(battery["reserve_flex_kwh"])),
+        "number.mpc_heating_battery_backup_hours": S("number.mpc_heating_battery_backup_hours", str(battery["backup_hours"])),
         "switch.mpc_heating_ev_control": S("switch.mpc_heating_ev_control", "on"),
         "select.mpc_heating_ev_mode": S("select.mpc_heating_ev_mode", "cheapest"),
         "time.mpc_heating_ev_ready": S("time.mpc_heating_ev_ready", str(goals["ev_ready"])),
@@ -507,8 +507,9 @@ def main():
         k = start + j
         now = t0 + k * args.step_s
         clk["t"] = now
-        goals = load_goals()          # live-switchable house goals from the configured runtime file
-        states_at(eng, now, Y, k, args.step_s, goals)
+        case = load_case()
+        goals = simcase.legacy_goals(case)
+        states_at(eng, now, Y, k, args.step_s, goals, case)
         out = eng.run_cycle()
         if "error" in out:
             print(f"cycle {k}: ERROR {out['error']}")
@@ -558,6 +559,8 @@ def main():
                 "elapsed_s": round(time.perf_counter() - t_start, 1),
                 "gate_veto": out.get("gate_veto"),
                 "no_reading": out.get("no_reading"),
+                "case": {key: case[key] for key in ("schema_version", "case_id", "scenario")},
+                "battery_telemetry": simcase.telemetry(case, bat0, now),
                 "goals": goals,
             }
             # heat-pump performance from the plan series: P (el W), cop, Tw per horizon step

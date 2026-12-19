@@ -14,6 +14,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 
 from bench import replay  # noqa: E402
+from moprecont import simcase  # noqa: E402
 
 
 def _env():
@@ -138,7 +139,54 @@ def test_server_routes_and_short_parallel_replay(tmp_path):
         _code, goals = _json_call(base + "/api/goals")
         assert goals["battery_mode"] == "bill"
         assert goals["setpoints"]["Living room"] == 23.0
-        assert json.loads((runtime / "goals.json").read_text()) == goals
+        stored = simcase.normalize_case(json.loads((runtime / "goals.json").read_text()))
+        assert simcase.legacy_goals(stored) == goals
+
+
+def test_case_api_validation_persistence_and_legacy_adapter(tmp_path):
+    with _server(tmp_path, "--no-start", "--outlook") as (base, _proc):
+        _code, status = _json_call(base + "/api/status")
+        assert status["outlook"] is True
+        code, result = _json_call(base + "/api/case")
+        assert code == 200 and result["ok"] is True
+        assert result["case"]["schema_version"] == 1
+        assert result["profiles"]["deye_sun"]["driver"] == "slots"
+
+        code, result = _json_call(base + "/api/case", "POST", {
+            "devices": {"battery": {"safety_pct": 101}},
+        }, base)
+        assert code == 400 and result["ok"] is False
+        _code, unchanged = _json_call(base + "/api/case")
+        assert unchanged["case"]["devices"]["battery"]["safety_pct"] == 10.0
+
+        code, result = _json_call(base + "/api/case", "POST", {
+            "case_id": "research.a",
+            "scenario": "custom_cold_week",
+            "goals": {"setpoints": {"Living room": 22.5}},
+            "devices": {"battery": {
+                "profile": "deye_sun", "mode": "arbitrage", "safety_pct": 25,
+                "reserve_ev_kwh": 1.5, "reserve_flex_kwh": 0.5,
+                "backup_hours": 2, "grid_cap_w": 7000,
+            }},
+        }, base)
+        assert code == 200 and result["ok"] is True, result
+        assert result["case"]["case_id"] == "research.a"
+        assert result["goals"]["battery_profile"] == "deye_sun"
+        stored = json.loads((tmp_path / "goals.json").read_text())
+        assert stored["schema_version"] == 1
+        assert stored["devices"]["battery"]["profile"] == "deye_sun"
+
+        _code, goals = _json_call(base + "/api/goals")
+        assert goals["battery_mode"] == "arbitrage"
+        assert goals["battery_reserve_ev"] == 1.5
+        assert goals["setpoints"]["Living room"] == 22.5
+
+        code, result = _json_call(base + "/api/goals", "POST", {"battery_mode": "own_use"}, base)
+        assert code == 200 and result["ok"] is True
+        _code, case = _json_call(base + "/api/case")
+        assert case["case"]["case_id"] == "research.a"
+        assert case["case"]["devices"]["battery"]["profile"] == "deye_sun"
+        assert case["case"]["devices"]["battery"]["mode"] == "own_use"
 
 
 def test_port_conflict_does_not_start_replay(tmp_path):
