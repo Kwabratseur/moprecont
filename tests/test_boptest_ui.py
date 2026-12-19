@@ -309,7 +309,7 @@ def test_http_ui_job_and_report_over_real_authenticated_mcp(tmp_path, monkeypatc
 
 
 @pytest.mark.skipif(os.environ.get("MOPRECONT_BOPTEST") != "1", reason="real FMU smoke is opt-in")
-def test_real_http_sweep_over_authenticated_mcp(tmp_path, monkeypatch):
+def test_real_boptest_http_sweep_over_authenticated_mcp(tmp_path, monkeypatch):
     data = tmp_path / "mcp"
     token = ensure_token(data)
     mcp = MCPServer(("127.0.0.1", 0), Handler, ReplayRunner(data), token)
