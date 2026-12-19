@@ -17,7 +17,9 @@ sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 
 from bench.mcp_client import main as client_main
 from bench.mcp_common import PROTOCOL_VERSION, ensure_token, load_token
-from bench.mcp_server import Handler, MCPServer, ReplayRunner, validate_boptest_args
+from bench.mcp_server import (
+    Handler, MCPServer, ReplayRunner, ToolError, validate_boptest_args, validate_boptest_sweep_args,
+)
 
 
 @pytest.fixture
@@ -185,7 +187,8 @@ def test_initialize_notification_list_and_ping(mcp):
     status, _, body = request(mcp)
     tools = json.loads(body)["result"]["tools"]
     assert [tool["name"] for tool in tools] == [
-        "scenarios_list", "replay_run", "boptest_run", "runs_list", "run_get", "runs_compare",
+        "scenarios_list", "replay_run", "boptest_run", "boptest_sweep",
+        "runs_list", "run_get", "runs_compare",
     ]
     by_name = {tool["name"]: tool for tool in tools}
     assert by_name["replay_run"]["inputSchema"]["additionalProperties"] is False
@@ -197,6 +200,10 @@ def test_initialize_notification_list_and_ping(mcp):
     }
     assert by_name["boptest_run"]["inputSchema"]["required"] == ["testcase"]
     assert by_name["boptest_run"]["annotations"]["openWorldHint"] is True
+    sweep = by_name["boptest_sweep"]["inputSchema"]
+    assert sweep["required"] == ["testcase", "variants"]
+    assert sweep["properties"]["variants"]["maxItems"] == 4
+    assert "testcase" not in sweep["properties"]["variants"]["items"]["properties"]
     status, _, body = request(mcp, rpc("ping"))
     assert status == 200
     assert json.loads(body)["result"] == {}
@@ -227,6 +234,12 @@ def test_tool_validation_and_scenarios(mcp):
         ("boptest_run", {"testcase": "bestest_air", "gate": "yes"}),
         ("boptest_run", {"testcase": "bestest_air", "fit_candidate": "invalid"}),
         ("boptest_run", {"testcase": "bestest_air", "path": "/tmp/x"}),
+        ("boptest_sweep", {}),
+        ("boptest_sweep", {"testcase": "bestest_air", "variants": []}),
+        ("boptest_sweep", {"testcase": "bestest_air", "variants": [1]}),
+        ("boptest_sweep", {"testcase": "bestest_air", "variants": [{} for _ in range(5)]}),
+        ("boptest_sweep", {"testcase": "bestest_air", "variants": [{"testcase": "bestest_air"}]}),
+        ("boptest_sweep", {"testcase": "bestest_air", "variants": [{"path": "/tmp/x"}]}),
     ):
         _, _, body = request(mcp, tool_call(name, arguments))
         assert json.loads(body)["result"]["isError"] is True
@@ -398,6 +411,56 @@ def test_boptest_gate_defaults_are_normalized():
     assert config["gate"] is True
 
 
+def test_boptest_sweep_preserves_order_slot_and_comparison(mcp, monkeypatch):
+    calls = fake_boptest_process(monkeypatch)
+    original = mcp.runner._boptest
+
+    def check_locked(config, timeout, locked):
+        assert locked is True
+        assert not mcp.runner.run_slot.acquire(blocking=False)
+        return original(config, timeout, locked)
+
+    monkeypatch.setattr(mcp.runner, "_boptest", check_locked)
+    variant = {
+        "ident_days": 0.5, "eval_days": 0.25, "gate": False,
+        "no_fit": True, "scenario": "custom_cold_week",
+    }
+    other = {**variant, "scenario": "official_constant"}
+    _, _, body = request(mcp, tool_call("boptest_sweep", {
+        "testcase": "twozone_apartment_hydronic", "variants": [variant, other],
+    }))
+    result = json.loads(body)["result"]
+    assert result["isError"] is False, result
+    content = result["structuredContent"]
+    assert len(content["run_ids"]) == 2 and len(set(content["run_ids"])) == 2
+    assert [v["scenario"] for v in content["variants"]] == ["custom_cold_week", "official_constant"]
+    assert [c["command"][c["command"].index("--scenario") + 1] for c in calls] == [
+        "custom_cold_week", "official_constant",
+    ]
+    assert content["comparison"]["aggregation"]["status"] == "side_by_side"
+    assert content["comparison"]["aggregate"] is None
+    assert [r["run_id"] for r in content["comparison"]["runs"]] == content["run_ids"]
+    assert mcp.token not in body
+
+    _, _, duplicate_body = request(mcp, tool_call("boptest_sweep", {
+        "testcase": "twozone_apartment_hydronic", "variants": [variant, variant],
+    }))
+    duplicate = json.loads(duplicate_body)["result"]["structuredContent"]
+    assert duplicate["comparison"]["aggregation"]["status"] == "aggregated"
+    assert duplicate["comparison"]["aggregate"]["run_count"] == 2
+
+
+def test_boptest_sweep_deadline_releases_slot(tmp_path, monkeypatch):
+    runner = ReplayRunner(tmp_path)
+    configs = validate_boptest_sweep_args({"testcase": "bestest_air", "variants": [{}]})
+    ticks = iter([0, 1201])
+    monkeypatch.setattr("bench.mcp_server.time.monotonic", lambda: next(ticks))
+    with pytest.raises(ToolError, match="exceeded 1200 seconds"):
+        runner.boptest_sweep(configs)
+    assert runner.run_slot.acquire(blocking=False)
+    runner.run_slot.release()
+
+
 @pytest.mark.skipif(os.environ.get("MOPRECONT_BOPTEST") != "1", reason="real FMU smoke is opt-in")
 @pytest.mark.parametrize("gate", [False, True])
 def test_real_boptest_run(tmp_path, gate):
@@ -422,6 +485,23 @@ def test_real_boptest_run(tmp_path, gate):
     assert compared["comfort"]["comparable"] is True
 
 
+@pytest.mark.skipif(os.environ.get("MOPRECONT_BOPTEST") != "1", reason="real FMU smoke is opt-in")
+def test_real_boptest_sweep(tmp_path):
+    runner = ReplayRunner(tmp_path)
+    variant = {"ident_days": 0.5, "eval_days": 0.25, "gate": False, "no_fit": True}
+    configs = validate_boptest_sweep_args({
+        "testcase": "twozone_apartment_hydronic",
+        "variants": [variant, {**variant, "scenario": "official_constant"}],
+    })
+    result = runner.boptest_sweep(configs)
+    assert len(result["run_ids"]) == 2
+    assert result["comparison"]["aggregation"]["status"] == "side_by_side"
+    assert result["comparison"]["aggregate"] is None
+    for run_id in result["run_ids"]:
+        manifest = json.loads((tmp_path / "runs" / run_id / "run.json").read_text())
+        assert manifest["status"] == "complete" and manifest["report_ok"] is True
+
+
 def test_rate_limit(mcp):
     mcp.runner.calls = deque([time.monotonic()] * 30)
     _, _, body = request(mcp, tool_call("scenarios_list"))
@@ -435,9 +515,12 @@ def test_only_one_offline_run_at_a_time(mcp):
     try:
         _, _, replay_body = request(mcp, tool_call("replay_run", {"days": 0.05}))
         _, _, boptest_body = request(mcp, tool_call("boptest_run", {"testcase": "bestest_air"}))
+        _, _, sweep_body = request(mcp, tool_call("boptest_sweep", {
+            "testcase": "bestest_air", "variants": [{}],
+        }))
     finally:
         mcp.runner.run_slot.release()
-    for body in (replay_body, boptest_body):
+    for body in (replay_body, boptest_body, sweep_body):
         result = json.loads(body)["result"]
         assert result["isError"] is True
         assert "another offline run" in result["content"][0]["text"]
