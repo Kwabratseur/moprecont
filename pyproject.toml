@@ -31,6 +31,8 @@ Issues = "https://github.com/Kwabratseur/moprecont/issues"
 
 [project.scripts]
 moprecont-replay = "bench.serve:main"
+moprecont-mcp = "bench.mcp_server:main"
+moprecont-mcp-client = "bench.mcp_client:main"
 
 [project.optional-dependencies]
 test = ["pytest>=8"]

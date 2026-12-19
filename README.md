@@ -106,9 +106,30 @@ distinctions instead of presenting the two backends as directly comparable savin
 emulator. It currently exposes room setpoints, presence/preheat/precool, EV targets, battery mode
 and safety, heat-pump supply, and replay worker controls. Full HA control parity—including cooling,
 ventilation, blinds, DHW, learning/fit controls, device-specific slots and entity mapping—plus case
-management, result aggregation, authenticated MCP access and native executables remain roadmap items
+management, result aggregation and native executables remain roadmap items
 in [issue #97](https://github.com/Kwabratseur/moprecont/issues/97). BOPTEST/FMU dependencies are
 separate: install `moprecont[bench]` for those benchmarks.
+
+### Local MCP replay server
+
+The replay extra also installs an authenticated MCP 2025-11-25 Streamable HTTP server. It exposes
+`scenarios_list` and `replay_run`, reuses the same synthetic replay engine, and returns contract-v1.1
+artifacts. It does not connect to Home Assistant or expose live household data.
+
+```bash
+moprecont-mcp --data ./mcp-runtime
+moprecont-mcp-client --data ./mcp-runtime initialize --initialized
+moprecont-mcp-client --data ./mcp-runtime tools/list
+moprecont-mcp-client --data ./mcp-runtime tools/call \
+  '{"name":"replay_run","arguments":{"days":0.25,"workers":2}}'
+```
+
+The server binds only to `127.0.0.1`/`localhost` (default port 8766), validates Origin/Host and
+requires a bearer token. The token is generated in `<data>/mcp_token` with owner-only permissions;
+keep that file private. Runs and a token-free audit log are stored under `<data>`. The default limits
+are one replay at a time, 30 tool calls per minute, five minutes per run and two simulated days.
+This is a loopback server for local clients and tests, not a public tunnel or a hosted Studio
+connector. BOPTEST runs are not yet exposed as MCP tools.
 
 ## Releasing
 
