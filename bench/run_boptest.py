@@ -349,9 +349,13 @@ def run_mpc(env, weather, schedule, p, plant, start, days, step_s, weather_start
         sp_base = np.array([sp_model[i] for i in s_idx])        # (n_h, NC) baseline schedule
         sup_base = np.full(n_h, 38.0)
         price = np.array([env.price_at(start + j * 900.0) for j in range(n_h)])
-        # wide lower band (3 K under the schedule): the BOPTEST cases are offices with a large evening
-        # setback — underheating into the setback is allowed (worst ATG band), preheating into it is not
-        ctx = {"pref": sp_base, "lower": sp_base - 3.0, "upper": sp_base + 2.0,
+        # lower band at schedule - 1 K, the same threshold the env's comfort KPI uses (boptest_env
+        # _step_cost: under = sched - 1 - T). Previously this was schedule - 3 K, which let the MPC
+        # collect cost "savings" in the 2 K between sp-3 and sp-1 that the KPI counts as underheating
+        # (issue #55 baseline measurement: kh_under 5.5 -> 68.4 on bestest_hydronic). The objective may
+        # be stricter than the KPI, never looser; upper (+2) and warm (+1.5) stay stricter than the
+        # KPI's over threshold (sched + 3) on purpose.
+        ctx = {"pref": sp_base, "lower": sp_base - 1.0, "upper": sp_base + 2.0,
                "warm": sp_base + 1.5, "price_eff": price}
         # thermally priced cases: plan on the price per delivered kWh (the env prices q_energy at
         # price x thermal_factor), not on a heat-pump COP (#27: heat source per end-use). Measured on the
