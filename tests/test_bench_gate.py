@@ -252,13 +252,61 @@ def test_fit_block_persists_gate_and_tau():
     json.dumps(blk0, allow_nan=False)
 
 
-def test_cost_gate_is_machine_readable_and_rejects_non_finite_deltas():
-    assert rb.cost_gate("twozone_apartment_hydronic", -1.0) == {
-        "limit_delta_cost_pct": 0.0, "passed": True,
-    }
-    assert rb.cost_gate("twozone_apartment_hydronic", 1.0)["passed"] is False
-    assert rb.cost_gate("twozone_apartment_hydronic", float("nan"))["passed"] is False
-    assert rb.cost_gate("unknown", 1.0) == {"limit_delta_cost_pct": None, "passed": None}
+def _kpis(cost, energy, kh_under, kh_over):
+    return {"cost_eur": cost, "energy_kwh": energy, "kh_under": kh_under, "kh_over": kh_over}
+
+
+def test_benchmark_gate_unknown_case_keeps_skip_behaviour():
+    g = rb.benchmark_gate("unknown", 1.0, 1.0, _kpis(1, 1, 0, 0), _kpis(1, 1, 0, 0))
+    assert g["passed"] is None and g["axes"] == {}
+
+
+def test_benchmark_gate_passes_when_all_axes_within_limits():
+    base = _kpis(10.0, 100.0, 4.0, 2.0)
+    mpc = _kpis(9.0, 105.0, 4.5, 2.2)      # cost -10%, energy +5%, comfort within 25% + 2 Kh
+    g = rb.benchmark_gate("twozone_apartment_hydronic", -10.0, 5.0, base, mpc)
+    assert g["passed"] is True
+    assert set(g["axes"]) == {"cost", "energy", "kh_under", "kh_over"}
+    json.dumps(g, allow_nan=False)         # machine-readable for mcp_server and CI artifacts
+
+
+def test_benchmark_gate_rejects_cost_regression():
+    base = _kpis(10.0, 100.0, 4.0, 2.0)
+    g = rb.benchmark_gate("twozone_apartment_hydronic", 1.0, 0.0, base, _kpis(10.1, 100.0, 4.0, 2.0))
+    assert g["passed"] is False
+    assert g["axes"]["cost"]["passed"] is False and g["axes"]["energy"]["passed"] is True
+
+
+def test_benchmark_gate_rejects_non_finite_deltas():
+    base = _kpis(10.0, 100.0, 4.0, 2.0)
+    mpc = _kpis(9.0, 100.0, 4.0, 2.0)
+    assert rb.benchmark_gate("twozone_apartment_hydronic", float("nan"), 0.0, base, mpc)["passed"] is False
+    assert rb.benchmark_gate("twozone_apartment_hydronic", -1.0, float("inf"), base, mpc)["passed"] is False
+
+
+def test_benchmark_gate_energy_axis_is_a_hard_constraint():
+    """Cheaper but +20% energy must not pass: cost may not be bought with extra consumption."""
+    base = _kpis(10.0, 100.0, 4.0, 2.0)
+    g = rb.benchmark_gate("twozone_apartment_hydronic", -10.0, 20.0, base, _kpis(9.0, 120.0, 4.0, 2.0))
+    assert g["passed"] is False
+    assert g["axes"]["cost"]["passed"] is True and g["axes"]["energy"]["passed"] is False
+
+
+def test_benchmark_gate_comfort_axes_guard_against_underheating_savings():
+    """Issue #55: a cost-only gate rewards savings that are really underheating."""
+    base = _kpis(10.0, 100.0, 4.0, 2.0)
+    g = rb.benchmark_gate("twozone_apartment_hydronic", -20.0, -10.0, base, _kpis(8.0, 90.0, 30.0, 2.0))
+    assert g["passed"] is False
+    assert g["axes"]["cost"]["passed"] is True and g["axes"]["kh_over"]["passed"] is True
+    assert g["axes"]["kh_under"]["passed"] is False
+
+
+def test_benchmark_gate_comfort_margin_is_relative_to_baseline():
+    base = _kpis(10.0, 100.0, 40.0, 20.0)                     # limits: 40*1.25+2 = 52, 20*1.25+2 = 27
+    g = rb.benchmark_gate("twozone_apartment_hydronic", -10.0, 0.0, base, _kpis(9.0, 100.0, 49.0, 24.0))
+    assert g["passed"] is True
+    g = rb.benchmark_gate("twozone_apartment_hydronic", -10.0, 0.0, base, _kpis(9.0, 100.0, 53.0, 20.0))
+    assert g["passed"] is False and g["axes"]["kh_under"]["passed"] is False
 
 
 def test_horizon_stored_j_matches_terminal_term():

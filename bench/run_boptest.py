@@ -33,13 +33,19 @@ import moprecont.core.mpc_core as mc  # noqa: E402
 
 DAY = 86400.0
 
-# CI gate (--gate): max allowed delta_cost_pct vs the test case's baseline controller on the short
-# (2.5 d ident + 3 d eval) window. The heat-pump, twozone and multizone cases must beat the baseline
-# (< 0). bestest_hydronic (gas boiler) and bestest_air (direct air, non-storing room, cold snap) are
-# known hard cases — there the gate is a no-regression threshold until the fit-quality project lands
-# (fit RMSE ~1.4 K -> closed-loop overheat). With the wide comfort band (3 K under the schedule,
-# office-style setbacks) bestest_air beats the baseline (~-20 % on the 3-day cold snap), so it is a
-# beat-baseline gate too; bestest_hydronic overheats in closed loop and stays a no-regression gate.
+# CI gate (--gate): the MPC is judged on THREE axes against the test case's own baseline controller
+# on the short (2.5 d ident + 3 d eval) window, each a hard constraint:
+#   cost     delta_cost_pct <= the per-case limit below (unchanged: the heat-pump, twozone, multizone
+#            and bestest_air cases must beat the baseline; bestest_hydronic stays a no-regression
+#            threshold until the fit-quality project lands)
+#   energy   delta_energy_pct <= GATE_MAX_DELTA_ENERGY_PCT: load-shifting may move consumption in
+#            time, but not structurally increase it
+#   comfort  kh_under / kh_over may not exceed the baseline by more than GATE_COMFORT_REL_MARGIN
+#            plus GATE_COMFORT_ABS_MARGIN_KH (issue #55: a cost-only gate rewards "savings" that are
+#            really underheating — the COP-valuation variant scored -14.1 % cost with kh_under 68.4)
+# The energy and comfort margins are relative to the baseline measured in the same run, so nothing is
+# calibrated per test case. A case not listed in GATE_MAX_DELTA_COST_PCT keeps the old behaviour: no
+# gate, passed=None. Consumers (bench/mcp_server.py) rely on the top-level "passed" key.
 GATE_MAX_DELTA_COST_PCT = {
     "bestest_hydronic_heat_pump": 0.0,
     "twozone_apartment_hydronic": 0.0,
@@ -47,12 +53,35 @@ GATE_MAX_DELTA_COST_PCT = {
     "bestest_air": 0.0,
     "bestest_hydronic": 20.0,
 }
+GATE_MAX_DELTA_ENERGY_PCT = 10.0
+GATE_COMFORT_REL_MARGIN = 0.25
+GATE_COMFORT_ABS_MARGIN_KH = 2.0
 
 
-def cost_gate(testcase, delta_cost_pct):
-    limit = GATE_MAX_DELTA_COST_PCT.get(testcase)
-    passed = None if limit is None else bool(math.isfinite(delta_cost_pct) and delta_cost_pct <= limit)
-    return {"limit_delta_cost_pct": limit, "passed": passed}
+def benchmark_gate(testcase, delta_cost_pct, delta_energy_pct, kpi_base, kpi_mpc):
+    """Three-axis gate (cost, energy, comfort) of the MPC against the baseline of the same run.
+
+    Returns a machine-readable dict; the top-level "passed" is True only when every axis passes,
+    False when any axis fails, and None when the test case has no cost limit configured (the old
+    skip behaviour). Non-finite deltas fail their axis instead of passing silently.
+    """
+    limit_cost = GATE_MAX_DELTA_COST_PCT.get(testcase)
+    if limit_cost is None:
+        return {"axes": {}, "passed": None, "limit_delta_cost_pct": None}
+    axes = {
+        "cost": {"delta_pct": delta_cost_pct, "limit_pct": limit_cost,
+                 "passed": bool(math.isfinite(delta_cost_pct) and delta_cost_pct <= limit_cost)},
+        "energy": {"delta_pct": delta_energy_pct, "limit_pct": GATE_MAX_DELTA_ENERGY_PCT,
+                   "passed": bool(math.isfinite(delta_energy_pct)
+                                  and delta_energy_pct <= GATE_MAX_DELTA_ENERGY_PCT)},
+    }
+    for key in ("kh_under", "kh_over"):
+        base, mpc = float(kpi_base[key]), float(kpi_mpc[key])
+        limit = base * (1.0 + GATE_COMFORT_REL_MARGIN) + GATE_COMFORT_ABS_MARGIN_KH
+        axes[key] = {"base": base, "mpc": mpc, "limit": limit,
+                     "passed": bool(math.isfinite(base) and math.isfinite(mpc) and mpc <= limit)}
+    return {"axes": axes, "passed": all(a["passed"] for a in axes.values()),
+            "limit_delta_cost_pct": limit_cost}
 
 
 def build_house(n_zones, floor=False, emitter=None, area=25.0, year=1995):
@@ -503,10 +532,10 @@ def main():
            "logs": {"baseline": log_base, "mpc": log_mpc}}
     gate_result = None
     if args.gate:
-        gate_result = cost_gate(args.testcase, out["delta_cost_pct"])
-        passed = gate_result["passed"]
+        gate_result = benchmark_gate(args.testcase, out["delta_cost_pct"], out["delta_energy_pct"],
+                                     kpi_base, kpi_mpc)
         out["gate"] = gate_result
-        out["ok"] = passed is not False
+        out["ok"] = gate_result["passed"] is not False
     with open(args.out, "w") as f:
         json.dump(_json_safe(out), f, allow_nan=False)
     print(f"\nenergy {kpi_base['energy_kwh']:.1f} -> {kpi_mpc['energy_kwh']:.1f} kWh "
@@ -516,16 +545,20 @@ def main():
           f"over: {kpi_base['kh_over']:.2f} -> {kpi_mpc['kh_over']:.2f}")
     print(f"results written to {args.out}")
     if gate_result is not None:
-        limit = gate_result["limit_delta_cost_pct"]
-        passed = gate_result["passed"]
-        d = out["delta_cost_pct"]
-        if passed is None:
+        if gate_result["passed"] is None:
             print(f"GATE {args.testcase}: no gate limit configured, skip")
-        elif passed:
-            print(f"GATE PASS {args.testcase}: delta_cost {d:+.1f}% <= {limit:+.1f}% limit")
         else:
-            print(f"GATE FAIL {args.testcase}: delta_cost {d:+.1f}% > {limit:+.1f}% limit")
-            sys.exit(1)
+            for name, ax in gate_result["axes"].items():
+                verdict = "PASS" if ax["passed"] else "FAIL"
+                if name in ("cost", "energy"):
+                    print(f"GATE {args.testcase} {name}: delta {ax['delta_pct']:+.1f}% vs limit "
+                          f"{ax['limit_pct']:+.1f}% -> {verdict}")
+                else:
+                    print(f"GATE {args.testcase} {name}: {ax['mpc']:.2f} vs base {ax['base']:.2f} Kh "
+                          f"(limit {ax['limit']:.2f}) -> {verdict}")
+            print(f"GATE {'PASS' if gate_result['passed'] else 'FAIL'} {args.testcase}")
+            if not gate_result["passed"]:
+                sys.exit(1)
 
 
 if __name__ == "__main__":
