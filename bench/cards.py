@@ -25,12 +25,36 @@ SYSTEMS = {"bestest_hydronic_heat_pump": "1 zone · HP · floor", "twozone_apart
            "bestest_hydronic": "1 zone · gas · radiators", "multizone_residential_hydronic": "5 zones + hall · gas · radiators",
            "bestest_air": "1 zone · direct air"}
 ORDER = list(SYSTEMS)
-WINDOW = {350.0: "cold week d350", 340.0: "cold snap d340"}
+SCENARIOS = {"custom_cold_week": "day/night/peak prices", "custom_cold_snap": "day/night/peak prices",
+             "official_constant": "constant price", "official_winter_peak": "winter peak-day prices",
+             "official_winter_typical": "winter typical-day prices", "official_autumn_typical": "autumn typical-day prices"}
+AXES = ("cost", "energy", "kh_under", "kh_over")
+AXIS_LABELS = {"cost": "cost", "energy": "energy", "kh_under": "too cold", "kh_over": "too warm"}
 
 
-def _window_label(r):
-    sc = r.get("scenario") or {}
-    return sc.get("name") or WINDOW.get(float(r["start_day"]), f"d{int(float(r['start_day']))}")
+def boptest_rows(results):
+    """What the card shows: per run the four gated figures, each "better" than the baseline, "within"
+    its limit or "beyond" it. The limits are the ones of the CI gate, applied to the longer window."""
+    from bench.run_boptest import benchmark_gate, change_pct
+    order = {case: i for i, case in enumerate(ORDER)}
+    rows = []
+    for r in sorted(results, key=lambda r: (order.get(r["testcase"], 99), -float(r["start_day"]),
+                                            (r.get("scenario") or {}).get("name") or "")):
+        base, mpc = r["baseline"], r["mpc"]
+        gate = benchmark_gate(r["testcase"], change_pct(mpc["cost_eur"], base["cost_eur"]),
+                              change_pct(mpc["energy_kwh"], base["energy_kwh"]), base, mpc)
+        axes = {}
+        for name, key in zip(AXES, ("cost_eur", "energy_kwh", "kh_under", "kh_over")):
+            axis = gate["axes"].get(name) or {"limit": None, "passed": None}
+            b, m = float(base[key]), float(mpc[key])
+            state = "beyond" if axis["passed"] is False else "better" if m < b - 0.005 else "within"
+            axes[name] = {"base": b, "mpc": m, "delta_pct": axis.get("delta_pct"), "limit": axis["limit"], "state": state}
+        scenario = (r.get("scenario") or {}).get("name")
+        rows.append({"testcase": r["testcase"], "system": SYSTEMS.get(r["testcase"], ""),
+                     "week": f"from day {float(r['start_day']):.0f}", "prices": SCENARIOS.get(scenario, scenario or ""),
+                     "rmse": (r.get("fit") or {}).get("rmse_all"), "axes": axes, "passed": gate["passed"],
+                     "beyond": [AXIS_LABELS[name] for name in AXES if axes[name]["state"] == "beyond"]})
+    return rows
 
 
 def _canvas(title, sub, version=None):
@@ -54,56 +78,69 @@ def _hline(ax, y):
 
 
 def boptest(results, out, version=None):
-    rows = sorted(results, key=lambda r: (ORDER.index(r["testcase"]) if r["testcase"] in ORDER else 99,
-                                          -float(r["start_day"])))
+    rows = boptest_rows(results)
+    first = results[0]
     fig, ax = _canvas("BOPTEST benchmark",
-                      "moprecont MPC vs the test case's own baseline controller — same weather for both, "
-                      f"{rows[0]['eval_days']:.0f}-day eval after {rows[0]['ident_days']:.0f}-day identification, "
-                      "1 h control step", version)
-    cols = [(70, "test case", "left"), (480, "weather", "left"), (660, "system", "left"), (1050, "model", "left"),
-            (1410, "baseline", "right"), (1670, "moprecont MPC", "right"), (1850, "Δ cost", "right")]
-    for x, t, ha in cols:
-        ax.text(x, 157, t, color=DIM, fontsize=14.5, fontweight="bold", family=SANS, ha=ha, va="center")
-    _hline(ax, 178)
-    rh = min(47.0, 470.0 / max(len(rows), 1))
-    y = 208
-    for r in rows:
-        b, m, d = r["baseline"], r["mpc"], r["delta_cost_pct"]
-        rm = (r.get("fit") or {}).get("rmse_all")
-        ax.text(70, y, r["testcase"], color=FG, fontsize=14, family=MONO, va="center")
-        ax.text(480, y, _window_label(r), color=DIM, fontsize=13,
-                family=SANS, va="center")
-        ax.text(660, y, SYSTEMS.get(r["testcase"], ""), color=DIM, fontsize=13, family=SANS, va="center")
-        ax.text(1050, y, f"RMSE {rm:.2f} K" if rm is not None else "prior", color=DIM, fontsize=13, family=SANS,
-                va="center")
-        ax.text(1410, y, f"{b['energy_kwh']:.1f} kWh · €{b['cost_eur']:.2f}", color=MUTE, fontsize=13, family=MONO,
-                ha="right", va="center")
-        ax.text(1670, y, f"{m['energy_kwh']:.1f} kWh · €{m['cost_eur']:.2f}", color=FG, fontsize=13, family=MONO,
-                ha="right", va="center")
-        ax.text(1850, y, f"{d:+.1f} %", color=GREEN if d <= 0 else RED, fontsize=16, fontweight="bold",
-                family=SANS, ha="right", va="center")
-        _hline(ax, y + rh / 2)
-        y += rh
-    y += 28
-    ax.text(70, y, "cost per case (EUR)", color=DIM, fontsize=14.5, fontweight="bold", family=SANS, va="center")
-    y += 32
-    mx = max(max(r["baseline"]["cost_eur"], r["mpc"]["cost_eur"]) for r in rows) or 1.0
-    bh = min(30.0, (1000 - y) / max(len(rows), 1))
-    for r in rows:
-        b, m = r["baseline"]["cost_eur"], r["mpc"]["cost_eur"]
-        lab = r["testcase"].replace("bestest_", "").replace("_hydronic", "")
-        ax.text(70, y, f"{lab} d{r['start_day']:.0f}", color=DIM, fontsize=11.5, family=MONO, va="center")
-        wb, wm = 1060 * b / mx, 1060 * m / mx
-        ax.add_patch(plt.Rectangle((480, y - 6), max(wb, 2), 7, color=GREY))
-        ax.add_patch(plt.Rectangle((480, y + 5), max(wm, 2), 7, color=GREEN if m <= b else RED))
-        ax.text(490 + wb, y - 3, f"€{b:.2f}", color=MUTE, fontsize=10.5, family=SANS, va="center")
-        ax.text(490 + wm, y + 9, f"€{m:.2f}", color=FG, fontsize=10.5, family=SANS, va="center")
-        y += bh
-    ax.text(70, 1030, "grey = baseline controller, colored = moprecont MPC (green cheaper, red more expensive) · "
-            "cost = energy × synthetic day/night/peak prices over the eval · comfort Kh in the run logs",
-            color=DIM, fontsize=13, family=SANS, va="center")
+                      "moprecont MPC against the building's own controller: same weather, "
+                      f"{first['eval_days']:.0f} days measured after {first['ident_days']:.0f} days of learning, "
+                      f"a decision every {float(first.get('step_s') or 900) / 60:.0f} minutes", version)
+
+    def put(x, y, text, color=FG, size=13.5, family=SANS, ha="left", bold=False):
+        ax.text(x, y, text, color=color, fontsize=size, family=family, ha=ha, va="center",
+                fontweight="bold" if bold else "normal")
+
+    tone = {"better": GREEN, "within": FG, "beyond": RED}
+    ends = {"cost": 955, "energy": 1240, "kh_under": 1462, "kh_over": 1688}
+    put(70, 160, "building", DIM, bold=True)
+    put(500, 160, "week and prices", DIM, bold=True)
+    for name, title in (("cost", "cost"), ("energy", "energy"), ("kh_under", "too cold (K·h)"), ("kh_over", "too warm (K·h)")):
+        put(ends[name], 160, title, DIM, ha="right", bold=True)
+    put(1850, 160, "within limits", DIM, ha="right", bold=True)
+    _hline(ax, 182)
+    height = min(50.0, 700.0 / max(len(rows), 1))
+    y = 182 + height / 2
+    for row in rows:
+        up, down = y - 0.2 * height, y + 0.22 * height
+        put(70, up, row["testcase"], family=MONO, size=12.5)
+        put(70, down, row["system"] + (f" · model error {row['rmse']:.2f} K" if row["rmse"] is not None else " · start model"),
+            MUTE, 11)
+        put(500, up, row["week"], size=12.5)
+        put(500, down, row["prices"], MUTE, 11)
+        for name in AXES:
+            a, end = row["axes"][name], ends[name]
+            if name in ("cost", "energy"):
+                text = f"€{a['base']:.2f} → €{a['mpc']:.2f}" if name == "cost" else f"{a['base']:.1f} → {a['mpc']:.1f} kWh"
+                delta = "–" if a["delta_pct"] is None or a["delta_pct"] != a["delta_pct"] else f"{a['delta_pct']:+.1f} %".replace("-", "−")
+                put(end, up, delta, tone[a["state"]], 15, ha="right", bold=True)
+                put(end, down, text + (f"  (max {a['limit']:+.0f} %)".replace("+0 ", "0 ") if a["limit"] is not None else ""), MUTE, 11, ha="right")
+            else:
+                put(end, up, f"{a['base']:.1f} → {a['mpc']:.1f}", tone[a["state"]], 14, ha="right", bold=True)
+                put(end, down, f"max {a['limit']:.1f}" if a["limit"] is not None else "no limit", MUTE, 11, ha="right")
+        if row["passed"] is None:
+            put(1850, y, "no limits", MUTE, 13, ha="right")
+        elif row["passed"]:
+            put(1850, y, "✓ yes", GREEN, 15, ha="right", bold=True)
+        else:
+            put(1850, up, "✗ no", RED, 15, ha="right", bold=True)
+            beyond = row["beyond"]
+            put(1850, down, ", ".join(beyond) if len(beyond) < 3 else f"{len(beyond)} of 4 limits", MUTE, 11, ha="right")
+        _hline(ax, y + height / 2)
+        y += height
+    count = {name: sum(row["axes"][name]["state"] == "better" for row in rows) for name in AXES}
+    figures = [(f"{sum(bool(row['passed']) for row in rows)} of {len(rows)}", "within every limit"),
+               (f"{count['cost']} of {len(rows)}", "cheaper"), (f"{count['energy']} of {len(rows)}", "less energy"),
+               (f"{count['kh_under']} of {len(rows)}", "less cold"),
+               (f"{sum(row['axes']['kh_over']['mpc'] <= row['axes']['kh_over']['base'] + 0.005 for row in rows)} of {len(rows)}",
+                "no warmer")]
+    for x, (value, label) in zip((70, 425, 780, 1135, 1490), figures):
+        put(x, 922, value, size=20, bold=True)
+        put(x, 952, label, DIM, 13)
+    put(70, 996, "building's own controller → moprecont · green = better than that controller, white = not better but within the "
+        "limit, red = beyond the limit", DIM, 12.5)
+    put(70, 1024, "limits of the CI gate, here on the full week: cost not higher (bestest_hydronic: +20 %), energy +10 %, "
+        "comfort 25 % + 2 K·h worse · K·h = degrees outside the BOPTEST comfort band × hours", DIM, 12.5)
     fig.savefig(out, facecolor=BG)
-    plt.close(fig)
+    return fig
 
 
 BAT_COLS = [("naive", "no battery", GREY), ("simple", "self-consumption", "#5ab4e6"),
@@ -187,7 +224,7 @@ def main(argv=None):
         with open(p) as f:
             data.append(json.load(f))
     if a.kind == "boptest":
-        boptest(data, a.out, a.version)
+        plt.close(boptest(data, a.out, a.version))
     else:
         battery(data[0], a.out)
     print("card written to", a.out)

@@ -516,6 +516,11 @@ identification). Cards made before 1.19 used other comfort and energy definition
 
 ![BOPTEST benchmark results card](docs/boptest_benchmark.png)
 
+Every row shows the four figures the CI gate looks at: cost, energy, and the K·h too cold and too warm
+(degrees outside the BOPTEST comfort band × hours), each with its limit. Green is better than the
+building's own controller, white is not better but within the limit, red is beyond it. The pull request
+gate runs a shorter window, so a case can pass there and still be just beyond a limit on the full week.
+
 The card is regenerated after every release by `.github/workflows/benchmark-cards.yml` (full
 suite: 5 cases × 2 weather windows, 3-day identification + 7-day evaluation), so it always shows the
 latest version (top right). For reference, published BOPTEST studies report MPC cost savings of ~27 %

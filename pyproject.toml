@@ -35,7 +35,7 @@ moprecont-mcp = "bench.mcp_server:main"
 moprecont-mcp-client = "bench.mcp_client:main"
 
 [project.optional-dependencies]
-test = ["pytest>=8"]
+test = ["pytest>=8", "matplotlib>=3.8"]   # matplotlib: the benchmark cards
 replay = []   # replay uses the core numpy dependency and the Python standard library
 executables = ["pyinstaller>=6.0"]
 bench = ["fmpy>=0.3.20", "scipy>=1.11", "matplotlib>=3.8"]   # BOPTEST + battery benchmarks and their cards (bench/)
