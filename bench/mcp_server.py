@@ -44,11 +44,11 @@ def _boptest_properties(scenarios, include_testcase=True):
         "start_day": {"type": "number", "minimum": 0, "maximum": 365},
         "ident_days": {"type": "number", "minimum": 0.5, "maximum": 3},
         "eval_days": {"type": "number", "minimum": 0.25, "maximum": 7},
-        "step": {"type": "number", "enum": [900, 1800, 2700, 3600], "default": 3600},
+        "step": {"type": "number", "enum": [900, 1800, 2700, 3600], "default": 900},
         "gate": {"type": "boolean", "default": True},
         "fit_candidate": {"type": "string", "enum": ["auto", "no_anchor", "cm_target", "prior"], "default": "auto"},
         "no_fit": {"type": "boolean", "default": False},
-        "lumped_fit": {"type": "boolean", "default": False},
+        "lumped_fit": {"type": "boolean", "default": False, "description": "Obsolete, ignored"},
     }
     if include_testcase:
         return {"testcase": {"type": "string", "enum": sorted(TESTCASES)}, **properties}
@@ -248,7 +248,7 @@ def validate_boptest_args(args):
     start_day = _number(args, "start_day", float(spec.get("start_day", 350.0)), 0, 365)
     ident_days = _number(args, "ident_days", float(spec.get("ident_days", 3.0)), 0.5, 3)
     eval_days = _number(args, "eval_days", float(spec.get("eval_days", 7.0)), 0.25, 7)
-    step = _number(args, "step", 3600, 900, 3600)
+    step = _number(args, "step", 900, 900, 3600)
     if step not in {900, 1800, 2700, 3600}:
         raise ToolError("step must be one of 900, 1800, 2700 or 3600")
     gate = _boolean(args, "gate", True)
@@ -260,10 +260,10 @@ def validate_boptest_args(args):
     if gate:
         ident_days = min(ident_days, 2.5)
         eval_days = min(eval_days, 3.0)
-        if testcase == "bestest_air":
-            start_day = 340.0
     if start_day + ident_days + eval_days > 365:
         raise ToolError("start_day + ident_days + eval_days must not exceed 365")
+    if gate and testcase == "bestest_air":
+        start_day = 340.0                       # the window of the CI gate, whatever valid day was asked
     return {
         "testcase": testcase, "scenario": scenario, "scenario_spec": spec,
         "start_day": start_day, "ident_days": ident_days, "eval_days": eval_days,

@@ -22,7 +22,7 @@ GREEN, RED, GREY = "#2fbf71", "#e05252", "#7a858f"
 SANS, MONO = "DejaVu Sans", "DejaVu Sans Mono"
 
 SYSTEMS = {"bestest_hydronic_heat_pump": "1 zone · HP · floor", "twozone_apartment_hydronic": "2 zones · HP · floor",
-           "bestest_hydronic": "1 zone · gas · radiators", "multizone_residential_hydronic": "5 zones · gas · lumped",
+           "bestest_hydronic": "1 zone · gas · radiators", "multizone_residential_hydronic": "5 zones + hall · gas · radiators",
            "bestest_air": "1 zone · direct air"}
 ORDER = list(SYSTEMS)
 WINDOW = {350.0: "cold week d350", 340.0: "cold snap d340"}

@@ -384,7 +384,7 @@ def test_boptest_mcp_run_builds_contract_and_aggregates(mcp, monkeypatch):
     first = first_result["structuredContent"]
     assert first["report"]["ok"] is True
     assert first["report"]["gate"]["passed"] is True
-    assert first["contract_steps"] == 6
+    assert first["contract_steps"] == 24                            # a quarter-day in quarters, as HeatMind plans
     assert first["contract_meta"]["source"] == "boptest"
     assert first["contract_meta"]["cost_basis"] == "realized_electric"
     assert first["contract_meta"]["thermal_trajectories"] == "independent"
@@ -523,7 +523,7 @@ def test_real_boptest_run(tmp_path, gate):
         assert report["ok"] is report["gate"]["passed"]
     else:
         assert report["ok"] is True
-    assert result["contract_steps"] == 6
+    assert result["contract_steps"] == 24                          # a quarter-day in quarters
     assert result["contract_meta"]["thermal_trajectories"] == "independent"
     manifest = json.loads((tmp_path / "runs" / result["run_id"] / "run.json").read_text())
     assert manifest["status"] == "complete"

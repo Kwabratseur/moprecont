@@ -479,16 +479,40 @@ week, with identical weather for both.
 ```
 pip install -e ".[bench]"
 python -m bench.run_boptest --testcase twozone_apartment_hydronic --start-day 350 \
-    --ident-days 3 --eval-days 7 --step 3600 --out results.json
+    --ident-days 3 --eval-days 7 --out results.json
 ```
 
 The JModelica-built FMUs link `libgfortran.so.4`; point `MOPRECONT_BOPTEST_LIBDIR` at a directory
 containing it. `tests/test_boptest.py` runs a short smoke episode when `MOPRECONT_BOPTEST=1` is set
 (skipped otherwise, so CI does not need the FMUs).
 
-First results (1 h control step, synthetic day/night/peak prices, schedule-based comfort KPIs;
-baseline = the test case's own rule-based controller; every case on two weather windows — cold week
-around day 350 and cold snap around day 340, 7-day eval after 3-day identification):
+How it is measured (since 1.19):
+
+- **KPIs as BOPTEST defines them.** Energy, power and comfort bands come from the test case's own
+  `kpis.json` and resource files, comfort counts per zone against the official band, and gas follows the
+  same price profile as electricity at half the level.
+- **One controller for every case.** `bench/boptest_mpc.py` knows no case by name. What differs between the
+  houses (floor area, emitters, heat source, supply curve, thermostat offset, pump) is read from the case or
+  measured during identification.
+- **The fit HeatMind makes.** Once a cooldown was measured, the mass is anchored to it. A free fit is only
+  scored beside it, also when it scores better.
+- **A quarter-hour step**, as HeatMind replans.
+- **The own control is watched first.** After a rise of the comfort limit a plan may let the rooms lag behind
+  it as long and as deep as they did under the existing control on the two days before the take-over, and no
+  further. That binds the plan; what the rooms really do is what the comfort limits of the gate check.
+- **Commands are translated to the case's own hardware.** The on/off thermostats of
+  `twozone_apartment_hydronic` start 1 K below their setpoint and stop 1 K above it. For moprecont the
+  setpoint is shifted by that band, so a room heats until it reaches the temperature that was asked; the
+  baseline keeps the band as it is. In the room with the master thermostat of
+  `multizone_residential_hydronic` the radiator valve is opened 1 K further, so one of the two regulates. The
+  boiler of that case burns on its own clock schedule; under moprecont the harness modulates the burner on the
+  requested supply temperature, as a modulating boiler does (minimum load 11 %).
+- **Nothing is written when there is nothing to improve.** A thermostat whose own programme already asks what
+  the plan asks is left alone.
+
+Results (day/night/peak prices; baseline = the test case's own rule-based controller; every case on two
+weather windows — cold week around day 350 and cold snap around day 340, 7-day eval after 3-day
+identification). Cards made before 1.19 used other comfort and energy definitions and cannot be compared:
 
 ![BOPTEST benchmark results card](docs/boptest_benchmark.png)
 
@@ -498,7 +522,11 @@ latest version (top right). For reference, published BOPTEST studies report MPC 
 (Blum et al. 2021) to ~33 % (Zanetti et al. 2023) against the same baselines.
 `singlezone_commercial_hydronic`, the office cases and classic `testcase1/2/3` are excluded (FMU
 defects / no setpoint or weather I/O, see `bench/boptest_env.py`). Every pull request runs a 3-day
-CI gate per case (`.github/workflows/boptest-gate.yml`).
+CI gate per case (`.github/workflows/boptest-gate.yml`) with three hard limits against the baseline: cost
+not higher (`bestest_hydronic`: at most +20 %), energy at most +10 %, and comfort at most 25 % + 2 Kh worse
+on either side of the band. `bestest_air` passes with a tie: every earlier start costs more there than it
+saves (measured on the gate window: a quarter of an hour +8 %, a little over four hours at the night price
++54 %), so the plan leaves its thermostat alone.
 
 ## Benchmarking the home battery
 
