@@ -200,6 +200,20 @@ def test_mass_history_survives_gaps_and_a_blind_room():
     assert np.isfinite(mc.mass_history(mc.build_system(p), p, d)).all()
 
 
+def test_a_heavier_mass_is_not_corrected_with_more_heat():
+    p, d, _ = _history()
+    bumped = dict(d, Tz=d["Tz"].copy())
+    bumped["Tz"][300] += 1.0                                     # one surprise of a degree in the room
+
+    def heat(factor):
+        q = dict(p, Cm=p["Cm"] * factor)
+        s = mc.build_system(q)
+        return float((mc.mass_history(s, q, bumped) - mc.mass_history(s, q, d))[300, 0] * q["Cm"][0])
+    assert heat(1.0) > 0.0
+    assert abs(heat(10.0) / heat(1.0) - 1.0) < 0.05 and abs(heat(100.0) / heat(1.0) - 1.0) < 0.05
+    assert abs(heat(0.5) / heat(1.0) - 0.5) < 0.05               # a lighter one keeps the share in degrees
+
+
 def test_a_log_that_starts_without_any_reading_can_still_be_judged():
     p, d, x = _history()
     last = np.array([len(x) - 1 - 2 * 96, len(x) - 1 - 96])

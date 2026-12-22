@@ -768,7 +768,7 @@ def pad_q(Q):
     return out
 
 
-MASS_GAIN = 0.05     # share of a room's one-step surprise that is put down to its mass (observer gain)
+MASS_GAIN = 0.05     # share of a room's one-step surprise that is put down to its mass, at most the prior mass
 
 
 def drive_rows(sys, p, data):
@@ -811,15 +811,21 @@ def mass_history(sys, p, data, drive=None):
     whatever the rooms say. The model runs along with the rooms held at their measured temperature, and a small
     share of what it did not expect in the rooms corrects the mass. A missing room reading (fill_rooms) corrects
     nothing; over a step without weather or heat data the mass keeps its temperature. drive: drive_rows(), when
-    the caller has it already."""
+    the caller has it already.
+
+    What is missed is heat, so a mass above its prior is corrected in proportion less. With the same share of
+    degrees for every mass, a fit could hide any error of the heat balance in a hundredfold mass, where a small
+    correction stands for kilowatts that nobody supplied."""
     Ad, Bd = sys
     n, seen = len(data["Tz"]), np.isfinite(np.asarray(data["Tz"], float))
     Tz = data["Tz_full"] if data.get("Tz_full") is not None else fill_rooms(data["Tz"])
     rows, hv = drive or drive_rows(sys, p, data)
     drive = rows + Tz @ Ad[:, :NZ].T - (hv * Tz) @ Bd[:, 2:].T
     gain = np.zeros((NF, NZ))
+    prior = next(np.broadcast_to(v, n_) for name, n_, v, *_ in PARAM_SPEC if name == "Cm")
     for f in range(NF):
-        gain[f, FLOOR == f] = MASS_GAIN / max(int((FLOOR == f).sum()), 1)
+        share = MASS_GAIN * min(1.0, float(prior[f]) / float(p["Cm"][f]))
+        gain[f, FLOOR == f] = share / max(int((FLOOR == f).sum()), 1)
     # x[k+1] = Amm x[k] + drive_m[k] + gain * (Tz[k+1] - Azm x[k] - drive_z[k]): one linear recursion
     usable = np.isfinite(drive[:-1]).all(axis=1)
     if seen.all() and usable.all():
