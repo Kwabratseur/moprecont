@@ -43,6 +43,7 @@ import numpy as np
 from bench.runtime import replay_command
 from bench.thermal_replay import ThermalReplay
 from moprecont import simcase
+from moprecont.core import mpc_core as mc
 from moprecont.engine import EngineCore
 from moprecont.house import StatesView, effective_config
 
@@ -449,7 +450,9 @@ def states_at(eng, now, Y, i, step_s, goals, case=None):
         "person.resident_1": S("person.resident_1", goals["presence"]),
         "switch.mpc_heating_preheat": S("switch.mpc_heating_preheat", "on" if goals["preheat"] else "off"),
         "switch.mpc_heating_precool": S("switch.mpc_heating_precool", "on" if goals["precool"] else "off"),
-        "switch.mpc_heating_presence_override": S("switch.mpc_heating_presence_override", "off"),
+        # the override switch means "someone is home" and wins over the person entity: "off" is away
+        "switch.mpc_heating_presence_override": S("switch.mpc_heating_presence_override",
+                                                  "on" if goals["presence"] == "home" else "off"),
         "number.mpc_heating_away_k": S("number.mpc_heating_away_k", str(goals["away_k"])),
         "number.mpc_heating_away_hours": S("number.mpc_heating_away_hours", str(goals["away_hours"])),
         "binary_sensor.grid_status": S("binary_sensor.grid_status", "on"),
@@ -479,6 +482,27 @@ def states_at(eng, now, Y, i, step_s, goals, case=None):
         **device_states_at(case, Y, i),
     }
     eng.set_states(eng.table)
+
+
+def network_summary(network):
+    """The RC network of one cycle for the dashboard: temperatures, heat inputs and flows only (no
+    history), so the plan file stays bounded. Flows in W, positive from ``a`` to ``b``."""
+    if not network:
+        return None
+    return {"nodes": [{key: node.get(key) for key in ("id", "name", "T", "C", "tau_h", "controlled", "inputs")}
+                      for node in network.get("nodes") or []],
+            "edges": [{key: edge.get(key) for key in ("a", "b", "G", "kind", "flow")}
+                      for edge in network.get("edges") or []],
+            "T_out": network.get("T_out"), "T_attic": network.get("T_attic"), "H_tr": network.get("H_tr")}
+
+
+def next_prediction(T, n_zones, step_s):
+    """The plan's zone temperatures one replay step from now; ``T`` is on the engine's own time grid."""
+    T = np.asarray(T, float)
+    if T.shape[1] < 2:
+        return None
+    ahead = max(1, int(round(step_s / mc.DT)))
+    return T[:n_zones, min(ahead, T.shape[1] - 1)].copy()
 
 
 def chronological_prefix(records, start=0):
@@ -795,14 +819,18 @@ def main():
                 try:
                     Tarr = np.asarray(s["T"], float)
                     nz = len(zone_names)
-                    if Tarr.shape[1] > 1:
-                        prev_T1 = Tarr[:nz, 1].copy()
+                    predicted = next_prediction(Tarr, nz, args.step_s)
+                    if predicted is not None:
+                        prev_T1 = predicted
                     sparr = np.asarray(s["sp"], float) if s.get("sp") is not None else None
                     plan = {"k": k, "n": n, "t": round(now),
                             "T_plan": [[round(float(v), 2) for v in Tarr[i, :]] for i in range(min(nz, Tarr.shape[0]))]}
                     if sparr is not None:
                         plan["sp_series"] = [[round(float(v), 2) for v in sparr[i, :]]
                                              for i in range(min(nz, sparr.shape[0]))]
+                    heat = network_summary(out.get("network"))
+                    if heat is not None:
+                        plan["network"] = heat
                     if out.get("outlook") is not None:
                         plan["outlook"] = out["outlook"]
                     with open(args.live + ".plan", "w") as pf:

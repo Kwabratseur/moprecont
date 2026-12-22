@@ -1,3 +1,4 @@
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -18,12 +19,6 @@ def test_playback_controls_are_separate_from_live_simulation():
         assert f'id="{element}"' in HTML
     assert 'id="btn-pause"' in HTML
     assert "setInterval(playbackTick, 100)" in SCRIPT
-    assert SCRIPT.count("drawCursor(x,") >= 9
-    for token in ('"cost_base", V("--base")', '"cost_plan", V("--plan")',
-                  '"grid_base_w", V("--base")', '"grid_w", V("--grid")'):
-        assert token in SCRIPT
-    plan = SCRIPT.split("// ---- plan horizon", 1)[1].split("// ---- active modes", 1)[0]
-    assert "drawCursor" not in plan
     toggle = SCRIPT.split("function togglePlayback()", 1)[1].split("function playbackTick()", 1)[0]
     assert "fetch" not in toggle
 
@@ -67,15 +62,21 @@ const assert = require("assert");
 const calls = [];
 class Element {
   constructor(id) {
-    this.id = id; this.style = {}; this.textContent = ""; this.innerHTML = "";
+    this.id = id; this.style = {}; this.children = []; this.options = []; this.text = ""; this.listeners = {};
+    this.dataset = {}; this.hidden = false; this.selected = false; this.tabIndex = 0;
     this.value = ""; this.checked = false; this.disabled = false; this.max = "";
     this.clientWidth = 800; this.clientHeight = 100; this.width = 800; this.height = 100;
     this.firstElementChild = {style:{}}; this.attributes = {};
-    this.children = []; this.options = []; this.selectedOptions = [];
+    this.selectedOptions = [];
     this.download = ""; this.href = ""; this.clicked = false;
     this.classList = {toggle(){}};
   }
-  addEventListener() {}
+  get textContent() { return [this.text, ...this.children.map(child => child.textContent)].filter(Boolean).join(" "); }
+  set textContent(value) { this.text = String(value ?? ""); this.children = []; }
+  get innerHTML() { return this.text; }
+  set innerHTML(value) { this.textContent = value; this.options = []; }
+  addEventListener(type, listener) { this.listeners[type] = listener; }
+  scrollIntoView() {}
   setPointerCapture() {}
   releasePointerCapture() {}
   hasPointerCapture() { return false; }
@@ -101,8 +102,14 @@ class Element {
   getAttribute(k) { return this.attributes[k]; }
 }
 const elements = new Map(), created = [];
+global.tabBlocks = ["overview goals", "rooms", "experiments"].map(tabs => {
+  const block = new Element("block"); block.dataset.tabs = tabs; return block;
+});
+global.location = {hash:""}; global.history = {replaceState(state, title, url) { global.location.hash = url; }};
+global.scrollY = 0; global.innerWidth = 1280; global.innerHeight = 800;
 global.document = {
-  documentElement: {},
+  documentElement: new Element("html"),
+  querySelectorAll(selector) { return selector === "[data-tabs]" ? global.tabBlocks : []; },
   getElementById(id) { if (!elements.has(id)) elements.set(id, new Element(id)); return elements.get(id); },
   createElement(tag) { const element = new Element("created"); element.tagName = tag; created.push(element); return element; },
 };
@@ -110,7 +117,8 @@ global.window = global;
 global.devicePixelRatio = 1;
 global.addEventListener = () => {};
 global.getComputedStyle = () => ({getPropertyValue:() => "#8fa1b3"});
-global.setTimeout = () => 0;
+global.timers = []; global.setTimeout = fn => { global.timers.push(fn); return global.timers.length; };
+global.clearTimeout = id => { if (id) global.timers[id - 1] = null; };
 global.setInterval = fn => { global.playbackTimer = fn; return 1; };
 global.fetch = (url, options) => { calls.push({url, method:(options && options.method) || "GET", body:(options && options.body) || null}); return new Promise(() => {}); };
 """
@@ -128,7 +136,7 @@ function row(k) {
     cost_base:2 + k, price:.3, t_out:5, cop_now:3, tw_now:35, rmse_all:.1, rmse:[.1], res:[0],
     kpi:{}, viol:{}, elapsed_s:k + 1, lower:[19], upper:[23], battery_telemetry:null};
 }
-data = [row(0), row(1), row(2)]; lastLen = 3; doneRow = null; rooms = [];
+data = [row(0), row(1), row(2)]; doneRow = null; rooms = [];
 plan = {k:2, t:1767225600 + 2 * 3600, outlook:{t:1767225600 + 2 * 3600, t0:1767225600 + 2 * 3600,
   step_s:3600, n:2, members:4, seconds:1.2, week_loaded:true, alerts:[], plan_h:36,
   load:{p10:[80, 90], p50:[100, 110], p90:[120, 130]},
@@ -148,12 +156,16 @@ assert.strictEqual(timelineRows().length, 3);
 assert($("outlook-status").textContent.includes("2 h"));
 assert($("outlook-status").textContent.includes("4 members"));
 assert($("outlook-daily").textContent.includes("2.4"));
-assert($("outlook-daily").textContent.includes("€1.23"));
-assert($("outlook-battery").textContent.includes("planned saving 1.23"));
+assert($("outlook-daily").textContent.includes("€ 1.23"));
+assert($("outlook-battery").textContent.includes("planned saving € 1.23"));
 assert($("outlook-battery-reasons").textContent.includes("charge: test"));
 assert($("outlook-pareto").textContent.includes("Balans *"));
 assert($("outlook-pareto").textContent.includes("not realized savings or comfort"));
-assert($("outlook-tradeoff").textContent.includes("kept 1.0 kWh"));
+assert(!$("outlook-pareto").textContent.includes("only the active row is new"));
+plan.outlook.pareto = {...plan.outlook.pareto, t:1767200000, reused:true}; renderOutlook();
+assert($("outlook-pareto").textContent.includes("only the active row is new"));
+assert($("outlook-tradeoff").textContent.includes("kept"));
+assert($("outlook-tradeoff").textContent.includes("1.0 kWh"));
 assert($("outlook-risks").textContent.includes("cold snap"));
 assert($("outlook-risks").textContent.includes("Living room"));
 assert($("outlook-risks").textContent.includes("autonomy now"));
@@ -173,6 +185,14 @@ assert($("ev-readback").textContent.includes("no real charger I/O"));
 playbackIndex = 1; render();
 assert.strictEqual($("k-cycle").textContent, "2 / 3");
 assert($("time-window-label").textContent.includes("cursor"));
+const historical = ["c-rooms", "c-cost", "c-power", "c-price", "c-soc", "c-weather", "c-solar", "c-hp", "c-cop", "c-tw", "c-rmse", "c-res"];
+historical.forEach(id => assert.strictEqual(charts[id].cursor, 1, id));
+assert(charts["c-plan"] === undefined || charts["c-plan"].cursor === null);
+assert.strictEqual(charts["c-outlook"], undefined);
+assert.strictEqual(charts["c-outlook-battery"].cursor, null);
+assert.deepStrictEqual(charts["c-cost"].series.map(l => [l.name, l.get(data[1])]), [["baseline", 3], ["with MPC", 2]]);
+assert.deepStrictEqual(charts["c-power"].series.slice(-2).map(l => [l.name, l.get(data[1])]),
+  [["grid baseline", .121], ["grid with MPC", .101]]);
 timeWindow = {lo:0,hi:0}; playbackIndex = 2; render();
 assert(timeWindow.hi >= 2 && timeWindow.lo <= 2);
 timeWindow = null; playbackIndex = 0; playbackSpeed = 24; togglePlayback();
@@ -185,12 +205,12 @@ assert.strictEqual(playbackIndex, null);
 $("playback-scrubber").value = "1"; $("playback-scrubber").oninput();
 assert.strictEqual(playbackIndex, 1);
 assert.strictEqual(playbackPlaying, false);
-data = Array.from({length:30}, (_, k) => ({...row(k), n:30})); lastLen = 30;
+data = Array.from({length:30}, (_, k) => ({...row(k), n:30}));
 playbackIndex = null; timeWindow = null;
 $("follow-window").value = "24"; $("follow-window").onchange();
 assert.strictEqual(followHours, 24);
 assert.deepStrictEqual(timeWindow, {lo:5, hi:29});
-data.push({...row(30), n:30}); lastLen = 31; render();
+data.push({...row(30), n:30}); render();
 assert.deepStrictEqual(timeWindow, {lo:6, hi:30});
 $("btn-window-reset").onclick();
 assert.strictEqual(followHours, 0);
@@ -219,6 +239,11 @@ assert($("b-compare-details").textContent.includes("plan_horizon_kpi"));
 assert($("b-compare-details").textContent.includes("endpoint warning"));
 assert($("b-compare-details").textContent.includes("no counterfactual comfort delta"));
 assert.strictEqual($("b-compare-kpis").children.length, 2);
+renderBoptestRun({run_id:"a".repeat(16), status:"complete", case_name:"building", report:{
+  baseline:{cost_eur:1e-24, kwh:10, kh_under:4}, mpc:{cost_eur:.95, kwh:9, kh_under:3}}});
+assert($("b-kpis").textContent.includes("+0.95 EUR"));     // no percentage of a baseline that used nothing
+assert($("b-kpis").textContent.includes("−10.0 %"));
+assert($("b-kpis").textContent.includes("−1.00 K·h"));
 assert.strictEqual($("b-export-json").disabled, false);
 assert.strictEqual($("b-export-png").disabled, false);
 exportBoptestComparisonJson();
@@ -295,3 +320,105 @@ assert(sweepBody.variants.every(variant => variant.start_day === 2 && variant.id
     result = _node(["-e", DOM_SMOKE + SCRIPT + checks])
     assert result.returncode == 0, result.stdout + result.stderr
     assert "playback DOM smoke ok" in result.stdout
+
+
+def test_tabs_goals_and_model_panels(tmp_path):
+    if shutil.which("node") is None:
+        pytest.skip("node is only needed for the inline UI checks")
+    checks = r"""
+const near = (a, b) => assert(Math.abs(a - b) < 1e-9, `${a} != ${b}`);
+// tabs: each block shows on the tabs it names, unknown names fall back to the overview
+showTab("rooms");
+assert.deepStrictEqual(tabBlocks.map(block => block.hidden), [true, false, true]);
+assert.strictEqual(location.hash, "#rooms");
+assert.strictEqual($("tab-rooms").getAttribute("aria-selected"), "true");
+$("tabs").listeners.keydown({key:"ArrowLeft", preventDefault() {}});
+assert.strictEqual(activeTab, "overview");
+showTab("nonsense", false);
+assert.deepStrictEqual(tabBlocks.map(block => block.hidden), [false, true, true]);
+
+// the feed only grows: parse new complete lines once, restart from zero after a new run
+const line = k => JSON.stringify({k, n:3, t:k * 3600}) + "\n";
+assert.strictEqual(readFeed(line(0) + line(1).slice(0, 5)), true);
+assert.deepStrictEqual(data.map(r => r.k), [0]);
+const first = data[0];
+readFeed(line(0) + line(1));
+assert.deepStrictEqual(data.map(r => r.k), [0, 1]);
+assert.strictEqual(data[0], first);
+assert.strictEqual(readFeed(line(0) + line(1)), false);
+readFeed(line(0) + line(1) + JSON.stringify({done:true, report:{ok:true}}) + "\n");
+assert.strictEqual(doneRow.report.ok, true);
+assert.strictEqual(data.length, 2);
+readFeed(line(7));
+assert.deepStrictEqual(data.map(r => r.k), [7]);
+assert.strictEqual(doneRow, null);
+
+// predicted = measured - residual, on the row that holds the measurement
+const shared = [{k:0, t:0, measured:{a:20}}, {k:1, t:3600, measured:{a:21}, res:[.5]}];
+assert.deepStrictEqual(predictedRows(shared, "a", 0), [{k:1, t:3600, measured:21, predicted:20.5}]);
+const houses = shared.map(r => ({...r, thermal_mode:"independent"}));
+assert.deepStrictEqual(predictedRows(houses, "a", 0), [{k:0, t:0, measured:20, predicted:19.5}]);
+assert.deepStrictEqual(predictedRows([houses[1]], "a", 0), []);
+
+// heat balance: flows between rooms and into the mass cancel for the house, outside flows do not
+const network = {T_out:5, H_tr:100, nodes:[
+  {id:0, name:"a", T:20, inputs:{radiator:500, zon:50, ventilatie:-40, "storing (Kalman)":10}},
+  {id:1, name:"b", T:18, inputs:{intern:30}}, {id:2, name:"mass", T:19}],
+  edges:[{a:0, b:"out", kind:"gevel/ramen", flow:200}, {a:1, b:"attic", kind:"dak", flow:60}, {a:0, b:1, kind:"binnen", flow:25},
+    {a:0, b:2, kind:"lucht-massa", flow:70}, {a:2, b:"out", kind:"kruipruimte", flow:15}]};
+const balance = heatBalance(network);
+near(balance.house.radiator, 500); near(balance.house.walls, -200); near(balance.house.roof, -60); near(balance.house.ground, -15);
+assert.strictEqual(balance.house.rooms, undefined); assert.strictEqual(balance.house.mass, undefined);
+near(balance.houseNet, 500 + 50 - 40 + 10 + 30 - 200 - 60 - 15);
+near(balance.rooms[0].flows.rooms, -25); near(balance.rooms[1].flows.rooms, 25);
+near(balance.rooms[0].flows.mass, -70); near(balance.rooms[0].net, 225);
+plan = {k:1, t:0, network}; renderHeat();
+assert($("heat-bars").textContent.includes("Radiators")); assert($("heat-bars").textContent.includes("+500 W"));
+assert($("heat-rooms").textContent.includes("+225"));
+
+// goals: loading keeps the rooms' own values, quick controls save by themselves, settings wait for the bar
+(async () => {
+  const caseBody = {schema_version:1, case_id:"dom", scenario:null, goals:{}, devices:{battery:{}, ev:{}}};
+  const posts = [];
+  global.fetch = async (url, options = {}) => {
+    if (options.method === "POST") { posts.push(JSON.parse(options.body)); return {ok:true, json:async () => ({ok:true, case:caseBody})}; }
+    return {ok:true, json:async () => ({ok:true, case:caseBody, scenarios:[],
+      goals:{mode:"comfort", presence:"away", setpoints:{"Living room":22.5}}})};
+  };
+  buildRoomCards(["Living room", "bathroom"], ["Living room"]);
+  await loadGoals();
+  assert.strictEqual($("g-Living room").value, 22.5);
+  assert.strictEqual($("mb-comfort").getAttribute("aria-pressed"), "true");
+  assert.strictEqual($("pb-away").getAttribute("aria-pressed"), "true");
+  assert.strictEqual(posts.length, 0);
+  global.timers = [];
+  $("pb-home").onclick(); $("pb-home").onclick();
+  const pending = global.timers.filter(Boolean);
+  assert.strictEqual(pending.length, 1);
+  await pending[0]();
+  assert.strictEqual(posts.length, 1);
+  assert.strictEqual(posts[0].goals.presence, "home");
+  assert.strictEqual(posts[0].goals.setpoints["Living room"], 22.5);
+  $("savebar").hidden = true; global.timers = [];
+  goalsChanged(false);
+  assert.strictEqual($("savebar").hidden, false);
+  $("pb-away").onclick();
+  assert.strictEqual(global.timers.filter(Boolean).length, 0);
+  assert.strictEqual(posts.length, 1);
+  await $("btn-apply").onclick();
+  assert.strictEqual(posts.length, 2);
+  assert.strictEqual(posts[1].goals.presence, "away");
+  assert.strictEqual($("savebar").hidden, true);
+  console.log("tabs and goals ok");
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+    result = _node(["-e", DOM_SMOKE + SCRIPT + checks])
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "tabs and goals ok" in result.stdout
+
+
+def test_status_elements_are_unique():
+    # the run badge and the BOPTEST status once shared an id, so job messages ended up in the header
+    ids = re.findall(r'\bid="([^"]+)"', HTML)
+    assert sorted(ids) == sorted(set(ids))
+    assert "innerHTML = `" not in SCRIPT

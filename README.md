@@ -603,6 +603,24 @@ Start the installed server and open the loopback URL it prints:
 moprecont-replay --days 365 --step-s 3600 --seed 20261213 --workers 24 --data ./replay-runtime
 ```
 
+The page follows the look and the words of the HeatMind dashboard (dark or light with the device) and
+has seven tabs:
+
+| tab | what it answers |
+|---|---|
+| Overview | what does it cost, how warm is it, is everything within its limits; home/away, eco/comfort/boost and a wanted temperature per room |
+| Per room | temperature with and without MPC, the plan ahead, predicted against measured |
+| Energy | cost, power by device, price, battery, weather, heat pump |
+| 7 days | the ensemble outlook, profiles, battery trade-off and risks (needs `--outlook`) |
+| Goals | every device setting; changes wait for Apply |
+| Model | where the heat goes per room, prediction error, safety checks, control log |
+| Experiments | BOPTEST runs and sweeps through a local `moprecont-mcp`, comparison and export |
+
+Drag over the time strip to zoom all charts, or replay the history with the playback bar. Everything on the
+page is a synthetic house: it reads no Home Assistant entities and sends no commands to one. The savings on
+Overview and Energy are realized figures only with `--thermal` (two houses, with and without MPC); without it
+they are plan figures and the page says so.
+
 The server exposes the UI, the replay feed/report and a small control API:
 `GET /api/status` (running/paused, active run settings, k of n cycles, report), `POST /api/pause` +
 `/api/resume` (SIGSTOP/SIGCONT the replay — the simulated clock freezes), and

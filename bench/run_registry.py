@@ -330,6 +330,7 @@ def _compare_one(summary, report):
     return {
         "run_id": summary["run_id"],
         "case_name": summary["case_name"],
+        "scenario": summary.get("scenario"),
         "case_key": summary.get("case_key"),
         "source": source,
         "contract_meta": meta,
@@ -484,10 +485,12 @@ class RunRegistry:
         run_dir = self._run_dir(run_id)
         manifest = self._manifest(run_id)
         files = self._files(run_id)
+        scenario = (manifest.get("config") or {}).get("scenario")
         base = {
             "run_id": run_id,
             "status": manifest.get("status", "incomplete"),
             "case_name": manifest.get("case_name"),
+            "scenario": scenario if isinstance(scenario, str) else None,
             "case_key": manifest.get("case_key"),
             "case_sha256": manifest.get("case_sha256"),
             "engine_version": manifest.get("engine_version"),
