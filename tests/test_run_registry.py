@@ -277,6 +277,18 @@ def test_symlinked_run_directory_is_not_followed(tmp_path):
         registry.get("0123456789abcdef")
 
 
+def test_registry_names_the_scenario_of_each_run(tmp_path):
+    # a sweep runs one building under several scenarios: without the scenario its runs look identical
+    run_dir = _write_run(tmp_path, "0123456789abcdef", source="boptest")
+    registry = RunRegistry(tmp_path)
+    assert registry.list()["runs"][0]["scenario"] is None
+    manifest = json.loads((run_dir / "run.json").read_text())
+    for config, expected in (({"scenario": "custom_cold_week"}, "custom_cold_week"), ({"scenario": 3}, None)):
+        (run_dir / "run.json").write_text(json.dumps({**manifest, "config": config}))
+        assert registry.list()["runs"][0]["scenario"] == expected
+        assert registry.compare(["0123456789abcdef"])["runs"][0]["scenario"] == expected
+
+
 def test_running_run_is_listed_without_reading_partial_artifacts(tmp_path):
     run_dir = tmp_path / "runs" / "0123456789abcdef"
     run_dir.mkdir(parents=True)

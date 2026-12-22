@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -134,6 +135,41 @@ def test_replay_capabilities_are_opt_in_and_cooling_runs_in_synthetic_summer():
     case["devices"]["blinds"]["zone"] = "unknown"
     with pytest.raises(ValueError, match="unknown blinds.zone"):
         replay.replay(1 / 24, 3600, goals=case)
+
+
+def test_presence_goal_reaches_the_controller():
+    # the synthetic override switch was always "off", which means away: home and away were the same run
+    wanted = {}
+    for presence in ("home", "away"):
+        case = _case()
+        case["goals"]["presence"] = presence
+        _eng, outs, _Y = replay.replay(1 / 24, 3600, goals=case)
+        assert outs[0]["presence"]["present"] is (presence == "home")
+        wanted[presence] = outs[0]["setpoints"]
+    chosen = simcase.legacy_goals(_case())["setpoints"]
+    assert all(wanted["home"][room] == pytest.approx(chosen[room], abs=0.05) for room in wanted["home"])
+    assert all(wanted["away"][room] < wanted["home"][room] - 1 for room in wanted["home"])
+
+
+def test_network_summary_is_bounded_and_carries_no_entity_ids():
+    _eng, outs, _Y = replay.replay(1 / 24, 3600)
+    network = replay.network_summary({**outs[0]["network"], "history": [0] * 10_000})
+    assert set(network) == {"nodes", "edges", "T_out", "T_attic", "H_tr"}
+    assert {"Living room", "kitchen"} <= {node["name"] for node in network["nodes"]}
+    assert all(set(edge) == {"a", "b", "G", "kind", "flow"} for edge in network["edges"])
+    text = json.dumps(network)
+    assert len(text) < 20_000
+    assert not re.search(r"\b(sensor|climate|switch|number|person|binary_sensor)\.", text)
+    assert replay.network_summary(None) is None
+
+
+def test_next_prediction_uses_the_replay_step():
+    # the plan is in 15-minute steps: an hourly replay compares with the fourth, not the first
+    plan = [[20.0, 20.1, 20.2, 20.3, 20.4], [18.0, 18.1, 18.2, 18.3, 18.4], [9, 9, 9, 9, 9]]
+    assert replay.next_prediction(plan, 2, 3600).tolist() == [20.4, 18.4]
+    assert replay.next_prediction(plan, 2, 900).tolist() == [20.1, 18.1]
+    assert replay.next_prediction(plan, 2, 7200).tolist() == [20.4, 18.4]
+    assert replay.next_prediction([[20.0]], 1, 3600) is None
 
 
 def test_replay_applies_case_scenario_to_synthetic_prices():

@@ -2,382 +2,534 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>moprecont replay — live</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>moprecont research</title>
 <style>
-  :root{
-    --bg:#1C2630; --panel:#232F3B; --panel2:#1a232c; --line:#33404d; --txt:#dfe7ee; --dim:#8fa1b3;
-    --plan:#6ea8fe; --base:#9aa7b4; --pv:#f2c94c; --price:#f2994a; --water:#56ccf2;
-    --ok:#8CCB9B; --bad:#E2675A; --bat:#b28dff; --soc:#8CCB9B; --grid:#e8eef4; --load:#5b7a99;
-  }
+  /* same look as the HeatMind dashboard in Home Assistant; orange = what MPC does, grey = the baseline */
+  :root{color-scheme:dark;
+    --bg:#1c2630;--panel:#232f3b;--panel2:#1c2630;--line:#33404d;--txt:#eef2f6;--dim:#9fb0c0;
+    --accent:#ff8c42;--on-accent:#1c2630;--plan:#ff8c42;--set:#d28e05;--base:#8b9aa8;--measured:#eef2f6;
+    --ok:#8ccb9b;--bad:#e2675a;--warn:#f2c94c;--grid:#eef2f6;--water:#338ced;
+    --e-load:#338ced;--e-hp:#e76624;--e-ev:#9887ef;--e-bat:#00a888;--e-pv:#d28e05;
+    --r1:#338ced;--r2:#00a888;--r3:#d28e05;--r4:#e24d8b;--r5:#9887ef;
+    --shade:rgba(238,242,246,.05);--band:rgba(140,203,155,.13);--save:rgba(140,203,155,.16);--cone:rgba(255,140,66,.2);--mask:rgba(28,38,48,.68)}
+  :root[data-theme=light]{color-scheme:light;
+    --bg:#f3f5f7;--panel:#fff;--panel2:#f3f5f7;--line:#d9e0e6;--txt:#1c2630;--dim:#556575;
+    --accent:#d9621a;--on-accent:#fff;--plan:#e76624;--set:#a86f00;--base:#7d8b98;--measured:#1c2630;
+    --ok:#1f7a3a;--bad:#c23b2e;--warn:#8a6100;--grid:#1c2630;--water:#257de0;
+    --e-load:#257de0;--e-hp:#f47230;--e-ev:#6a4ce2;--e-bat:#00b894;--e-pv:#f2a600;
+    --r1:#257de0;--r2:#00b894;--r3:#f2a600;--r4:#ee7fac;--r5:#6a4ce2;
+    --shade:rgba(28,38,48,.045);--band:rgba(31,122,58,.1);--save:rgba(31,122,58,.12);--cone:rgba(231,102,36,.18);--mask:rgba(243,245,247,.72)}
   *{box-sizing:border-box}
-  body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.45 "Segoe UI",system-ui,sans-serif}
-  header{padding:10px 16px;background:var(--panel);border-bottom:1px solid var(--line);display:flex;flex-wrap:wrap;gap:10px;align-items:center;position:sticky;top:0;z-index:5}
-  h1{font-size:16px;margin:0;font-weight:600}
-  h1 .sub{color:var(--dim);font-weight:400;font-size:12px}
-  .kpi{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:5px 9px;min-width:96px}
-  .kpi .l{font-size:10px;text-transform:uppercase;letter-spacing:.06em;color:var(--dim)}
-  .kpi .v{font-size:15px;font-weight:600;font-variant-numeric:tabular-nums}
-  .kpi .v small{font-size:11px;color:var(--dim);font-weight:400}
-  .badge{border-radius:6px;padding:3px 8px;font-size:12px;font-weight:600}
-  .badge.ok{background:#243528;color:var(--ok)} .badge.bad{background:#3a2424;color:var(--bad)} .badge.paused{background:#3a3524;color:var(--pv)}
-  #prog{flex:1;min-width:160px;height:10px;background:var(--panel2);border:1px solid var(--line);border-radius:6px;overflow:hidden}
-  #prog>div{height:100%;background:var(--plan);width:0%}
-  #ctrlbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px 16px;background:var(--panel2);border-bottom:1px solid var(--line);font-size:12px}
-  #ctrlbar button,#ctrlbar select,#ctrlbar input{background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:4px 10px;font-size:12px}
-  #ctrlbar button{cursor:pointer} #ctrlbar button:hover{border-color:var(--plan)}
-  #ctrlbar input{width:64px} #ctrlbar .sep{color:var(--dim)}
-  #ctrlbar #in-days{width:76px} #ctrlbar #in-step-s{width:82px}
-  #ctrlbar #in-seed{width:110px} #ctrlbar #in-outlook{width:auto}
-  #simstat{color:var(--dim);font-variant-numeric:tabular-nums}
-  main{padding:12px 16px;display:grid;grid-template-columns:1fr 1fr;gap:12px}
-  @media(max-width:1100px){main{grid-template-columns:1fr}}
-  section{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
-  section h2{font-size:12px;text-transform:uppercase;letter-spacing:.07em;color:var(--dim);margin:0 0 6px}
-  section.wide{grid-column:1/-1}
-  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
-  @media(max-width:1100px){.grid2{grid-template-columns:1fr}}
-  .cell{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
-  .cell h3{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--dim);margin:0 0 4px;font-weight:600}
+  [hidden]{display:none!important}
+  body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.45 Roboto,"Segoe UI",system-ui,sans-serif;padding-bottom:72px}
+  h1,h2,h3{margin:0;font-weight:600}
+  h1{font-size:20px} h2{font-size:15px} h3{font-size:14px}
+  button,input,select{font:inherit;color:inherit}
+  :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  code{font:12px ui-monospace,monospace;background:var(--panel2);border-radius:4px;padding:1px 5px}
+  .dim{color:var(--dim)} .good{color:var(--ok)} .poor{color:var(--bad)}
+  .btn{background:transparent;border:1px solid var(--line);border-radius:18px;padding:6px 14px;cursor:pointer;min-height:36px;white-space:nowrap}
+  .btn:hover:not(:disabled){border-color:var(--accent)} .btn:disabled{opacity:.45;cursor:default}
+  .btn.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent);font-weight:600}
+  .btn.icon{width:36px;padding:0;display:inline-grid;place-items:center}
+
+  header{padding:14px 20px 0}
+  .top{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center}
+  .pill{display:inline-flex;align-items:center;gap:7px;background:var(--panel);border-radius:18px;padding:6px 14px;color:var(--dim)}
+  .pill b{color:var(--txt);font-weight:500}
+  .pill i{width:10px;height:10px;border-radius:50%;background:var(--dim);flex:none}
+  .pill[data-state=running] i{background:var(--accent)} .pill[data-state=paused] i{background:var(--warn)}
+  .pill[data-state=ok] i{background:var(--ok)} .pill[data-state=bad] i{background:var(--bad)}
+  .spacer{flex:1}
+  .runmeta{text-align:right;font-variant-numeric:tabular-nums;line-height:1.25} .runmeta small{display:block;color:var(--dim)}
+  #prog{height:3px;background:var(--line);border-radius:2px;margin-top:12px;overflow:hidden} #prog>div{height:100%;width:0;background:var(--accent)}
+  #errbar{display:none;background:var(--panel);color:var(--bad);border:1px solid var(--bad);border-radius:8px;margin-top:10px;padding:8px 12px;font:12px ui-monospace,monospace;white-space:pre-wrap}
+  #ctrlbar{margin-top:12px}
+  #simstat{color:var(--dim);font-size:12px;font-variant-numeric:tabular-nums;flex-basis:100%}
+  #tabs{position:sticky;top:0;z-index:6;background:var(--bg);display:flex;overflow-x:auto;scrollbar-width:none;border-bottom:1px solid var(--line);padding:4px 20px 0;margin-top:6px}
+  #tabs::-webkit-scrollbar{display:none}
+  #tabs button{background:none;border:0;border-bottom:3px solid transparent;color:var(--dim);padding:11px 16px 9px;cursor:pointer;white-space:nowrap}
+  #tabs button[aria-selected=true]{color:var(--txt);font-weight:600;border-color:var(--accent)}
+  #tabs button:hover{color:var(--txt)}
+
+  main{padding:14px 20px;display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:14px;align-items:start}
+  .card{grid-column:1/-1;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px;min-width:0}
+  .card.half{grid-column:span 6} .card.third{grid-column:span 4}
+  .card>h2{margin-bottom:8px} .card>h2 small,.note{font-weight:400;color:var(--dim);font-size:12px}
+  .note{margin:6px 0}
   canvas{width:100%;display:block}
-  #c-timeline{touch-action:none;cursor:crosshair;outline:none}
-  #c-timeline:focus{filter:drop-shadow(0 0 2px var(--plan))}
-  #windowbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;color:var(--dim);font-size:11px;margin-top:4px}
-  #windowbar button,#windowbar select{background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:3px 9px;cursor:pointer}
-  #playbackbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;color:var(--dim);font-size:11px;margin-top:7px}
-  #playbackbar button,#playbackbar select{background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:3px 9px;cursor:pointer}
-  #playback-scrubber{flex:1;min-width:180px;accent-color:var(--plan);cursor:pointer}
-  #playback-status{color:var(--txt);font-variant-numeric:tabular-nums}
-  #time-window-label{color:var(--txt);font-variant-numeric:tabular-nums}
-  .chips{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 6px}
-  .chip{background:var(--panel2);border:1px solid var(--line);color:var(--txt);border-radius:14px;padding:2px 10px;font-size:12px;cursor:pointer}
-  .chip[aria-pressed=true]{background:var(--plan);border-color:var(--plan);color:#0b1220;font-weight:600}
-  .stat{display:inline-block;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:4px 10px;margin:0 6px 8px 0;font-size:12px}
-  .stat b{font-size:15px;font-variant-numeric:tabular-nums}
-  .stat .l{color:var(--dim);font-size:10px;text-transform:uppercase;letter-spacing:.05em;display:block}
-  .legend{display:flex;gap:12px;flex-wrap:wrap;font-size:11px;color:var(--dim);margin-top:4px}
-  .legend i{display:inline-block;width:14px;height:3px;margin-right:5px;vertical-align:middle}
-  .legend i.sw{width:10px;height:10px;border-radius:2px}
-  #viol{font-size:12px;white-space:pre-wrap;color:var(--dim)}
-  #viol .bad{color:var(--bad)} #viol .ok{color:var(--ok)}
-  .foot{color:var(--dim);font-size:11px;padding:8px 16px}
-  a{color:var(--water)}
-  #boptest .bnote{color:var(--dim);font-size:11px;margin-bottom:8px}
-  #boptest .bform{display:flex;gap:8px;align-items:end;flex-wrap:wrap;margin:6px 0}
-  #boptest label{display:inline-flex;flex-direction:column;font-size:10px;color:var(--dim);text-transform:uppercase;letter-spacing:.04em}
-  #boptest input,#boptest select,#boptest button{background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:4px 8px;font-size:12px;margin-top:2px}
-  #boptest input{width:104px} #boptest select{max-width:260px}
-  #boptest input[type=checkbox]{width:auto}
-  #boptest button{cursor:pointer;margin-top:0} #boptest button:disabled{opacity:.45;cursor:wait}
-  #b-connection,#b-status{color:var(--dim);font-size:12px;margin:5px 0}
-  #b-kpis,#b-compare-kpis{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0}
-  #b-logs{display:grid;grid-template-columns:1fr 1fr;gap:8px}
-  #boptest pre{white-space:pre-wrap;overflow:auto;max-height:260px;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:7px;font:10px/1.45 ui-monospace,monospace;color:var(--dim)}
-  #b-report{max-height:360px}
-  @media(max-width:900px){#b-logs{grid-template-columns:1fr}}
-  #goals label{display:inline-flex;flex-direction:column;font-size:10px;color:var(--dim);text-transform:uppercase;letter-spacing:.05em;margin:0 10px 6px 0}
-  #goals input,#goals select{display:block;background:var(--panel2);border:1px solid var(--line);color:var(--txt);border-radius:6px;padding:3px 8px;font-size:13px;width:110px;margin-top:2px}
-  #goals fieldset{border:1px solid var(--line);border-radius:8px;margin:0 0 8px;padding:6px 10px 2px}
-  #goals legend{font-size:11px;color:var(--dim);text-transform:uppercase;letter-spacing:.06em;padding:0 6px}
-  .roomcard{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:6px 10px;min-width:128px}
-  .rc-name{font-size:12px;font-weight:600}
-  .rc-meas{font-size:11px;color:var(--dim);margin:2px 0;font-variant-numeric:tabular-nums}
-  .rc-sp{display:flex;gap:4px;align-items:center}
-  .rc-sp button{background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:6px;width:26px;cursor:pointer;font-size:14px}
-  .rc-sp input{width:58px;background:var(--panel);border:1px solid var(--line);color:var(--txt);border-radius:6px;padding:2px 4px;font-size:13px;text-align:center;margin:0}
-  .modebtn{background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:3px 10px;font-size:12px;cursor:pointer}
-  .modebtn:hover,.modebtn.on{border-color:var(--plan);color:var(--plan)}
-  #goals select{display:inline-block;width:auto;margin:0 0 0 4px}
-  #goals .inline-l{display:inline-flex;flex-direction:row;align-items:center;font-size:11px;color:var(--dim);text-transform:none;letter-spacing:0;margin:0 10px 0 0}
-  #goals .inline-l input{display:inline-block;width:70px;margin:0 0 0 4px}
-  #goals .inline-l input[type=checkbox]{width:auto}
-  #battery-readback,#ev-readback,#device-readback{font:11px/1.55 ui-monospace,monospace;color:var(--dim);max-height:190px;overflow:auto;white-space:pre-wrap;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:6px 10px;margin:4px 0 8px}
-  #outlook-status{color:var(--dim);font-size:12px;margin:4px 0}
-  #outlook-daily,.outlook-text{font:11px/1.55 ui-monospace,monospace;color:var(--dim);white-space:pre-wrap;margin-top:6px}
-  .outlook-scroll{max-height:220px;overflow:auto;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:6px 10px}
+  .legend{display:flex;gap:4px 14px;flex-wrap:wrap;font-size:12px;color:var(--dim);margin-top:6px}
+  .legend i{display:inline-block;width:14px;height:3px;margin-right:6px;vertical-align:middle;border-radius:2px}
+  .legend i.sw{height:10px;width:10px} .legend i.dash{background:repeating-linear-gradient(90deg,var(--c) 0 5px,transparent 5px 8px)!important}
+
+  #quick{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:12px;align-items:stretch}
+  .qcard{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:8px 12px;display:flex;flex-direction:column;gap:5px;justify-content:center}
+  .qcard>span{font-size:11px;letter-spacing:.05em;text-transform:uppercase;color:var(--dim)}
+  .seg{display:inline-flex;border:1px solid var(--line);border-radius:18px;overflow:hidden}
+  .seg button{background:none;border:0;color:var(--dim);padding:6px 14px;cursor:pointer;min-height:34px}
+  .seg button.on,.seg button[aria-pressed=true]{background:var(--txt);color:var(--bg);font-weight:500}
+  .switch{display:inline-flex;align-items:center;gap:9px;cursor:pointer;min-height:34px}
+  .switch input{appearance:none;width:38px;height:22px;border-radius:11px;background:var(--line);position:relative;margin:0;cursor:pointer;flex:none;transition:background .15s}
+  .switch input::after{content:"";position:absolute;width:16px;height:16px;border-radius:50%;left:3px;top:3px;background:var(--txt);transition:left .15s}
+  .switch input:checked{background:var(--accent)} .switch input:checked::after{left:19px;background:var(--on-accent)}
+
+  #kpis{grid-column:1/-1;display:grid;grid-template-columns:repeat(5,1fr);background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+  .tile{padding:12px 16px;border-left:1px solid var(--line);margin-left:-1px}
+  .tile b{display:block;font-size:20px;font-weight:600;font-variant-numeric:tabular-nums}
+  .tile span{color:var(--dim);font-size:13px}
+
+  #roomcards{grid-column:1/-1;display:grid;grid-template-columns:repeat(auto-fill,minmax(255px,1fr));gap:14px}
+  .room{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 16px;min-width:0}
+  .room-h{display:flex;justify-content:space-between;align-items:center;gap:8px}
+  .room-h button{background:none;border:0;padding:0;color:var(--dim);font-weight:600;font-size:15px;cursor:pointer;text-align:left} .room-h button:hover{color:var(--txt)}
+  .tag{background:var(--accent);color:var(--on-accent);border-radius:12px;padding:1px 10px;font-size:12px} .tag.off{background:none;color:var(--dim);padding:1px 0}
+  .room-t{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:2px 0}
+  .room-t strong{font-size:26px;font-weight:600;font-variant-numeric:tabular-nums} .room-t strong small{font-size:14px;color:var(--dim);font-weight:400}
+  .room p{margin:0 0 6px;color:var(--dim);font-size:13px}
+  .step{display:inline-flex;align-items:center;border:1px solid var(--line);border-radius:18px;overflow:hidden}
+  .step button{background:none;border:0;width:34px;height:34px;cursor:pointer;font-size:17px} .step button:hover{background:var(--shade)}
+  .step input{width:46px;background:none;border:0;text-align:center;padding:0;appearance:textfield;font-variant-numeric:tabular-nums}
+  .step input::-webkit-inner-spin-button{display:none}
+
+  #windowbar,#playbackbar{display:flex;gap:8px 10px;align-items:center;flex-wrap:wrap;color:var(--dim);font-size:12px}
+  #windowbar{margin-bottom:6px} #playbackbar{margin-top:8px}
+  #time-window .btn,#time-window select{padding:3px 12px;min-height:30px;font-size:12px}
+  #time-window-label,#playback-status{color:var(--txt);font-variant-numeric:tabular-nums}
+  #c-timeline{touch-action:none;cursor:crosshair}
+  #playback-scrubber{flex:1;min-width:160px;accent-color:var(--accent);cursor:pointer}
+  .chips{display:flex;gap:6px;flex-wrap:wrap}
+  .chip{background:none;border:1px solid var(--line);border-radius:16px;padding:4px 12px;cursor:pointer;color:var(--dim)}
+  .chip[aria-pressed=true]{background:var(--txt);color:var(--bg);border-color:var(--txt)} .chip:hover{border-color:var(--accent)}
+  #tip{position:fixed;z-index:20;pointer-events:none;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:7px 10px;font-size:12px;box-shadow:0 4px 14px rgba(0,0,0,.3);min-width:130px}
+  #tip div{display:flex;align-items:center;gap:7px;color:var(--dim)} #tip div:first-child{margin-bottom:3px} #tip b{color:var(--txt);font-variant-numeric:tabular-nums} #tip i{width:12px;height:3px;border-radius:2px;flex:none}
+  #tipline{position:fixed;z-index:19;pointer-events:none;width:1px;background:var(--dim)}
+
+  .fields{display:flex;flex-wrap:wrap;gap:10px 12px;align-items:end}
+  .fields label:not(.switch){display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--dim)}
+  .fields input:not([type=checkbox]),select{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:6px 9px;color:var(--txt);min-height:36px}
+  .fields input:not([type=checkbox]){width:104px} .fields input[type=text]{width:128px}
+  .device{display:flex;flex-direction:column;gap:10px} .device-h{display:flex;justify-content:space-between;align-items:center;gap:10px}
+  .device:has(.device-h input:not(:checked)) .fields{opacity:.5}
+  details>summary{cursor:pointer;color:var(--dim);font-size:13px;padding:4px 0} details[open]>summary{margin-bottom:8px}
+  .days{display:flex;gap:4px} .days label{flex-direction:column!important;align-items:center}
+  .readback,.log{font:12px/1.55 ui-monospace,monospace;color:var(--dim);white-space:pre-wrap;overflow-wrap:anywhere;background:var(--panel2);border-radius:8px;padding:8px 10px;max-height:220px;overflow:auto;margin:0}
+  #savebar{position:fixed;left:0;right:0;bottom:0;z-index:15;background:var(--panel);border-top:2px solid var(--accent);padding:10px 20px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+
+  .scroll{overflow-x:auto} #outlook-tradeoff{max-height:380px;overflow:auto} #outlook-risks table{margin:10px 0}
+  table{border-collapse:collapse;width:100%;font-size:13px;font-variant-numeric:tabular-nums}
+  th,td{text-align:right;padding:6px 10px;border-bottom:1px solid var(--line);white-space:nowrap} th{color:var(--dim);font-weight:500}
+  th:first-child,td:first-child{text-align:left;padding-left:0} tr:last-child td{border-bottom:0}
+  tr.on td{color:var(--accent);font-weight:600}
+  .bars{display:grid;grid-template-columns:max-content 1fr max-content;gap:7px 10px;align-items:center;font-size:13px}
+  .bars i{display:block;height:12px;border-radius:0 4px 4px 0;min-width:2px} .bars b{font-weight:500;text-align:right;font-variant-numeric:tabular-nums}
+  .stats{display:flex;flex-wrap:wrap;gap:8px 26px} .stats span{color:var(--dim);font-size:12px} .stats b{display:block;font-size:17px;color:var(--txt);font-variant-numeric:tabular-nums;font-weight:600}
+  .text{white-space:pre-wrap;color:var(--dim);font-size:13px;margin-top:8px} .text.tall{max-height:260px;overflow:auto}
+  #b-kpis,#b-compare-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin:10px 0} #b-compare-kpis{grid-template-columns:repeat(auto-fit,minmax(300px,1fr))}
+  .stat{background:var(--panel2);border-radius:10px;padding:10px 12px;color:var(--dim);font-size:13px} .stat b{display:block;font-size:19px;color:var(--txt);font-weight:600;font-variant-numeric:tabular-nums}
+  #b-runlist input{width:18px;height:18px;accent-color:var(--accent)}
+  .foot{color:var(--dim);font-size:12px;padding:0 20px 14px}
+  @media(max-width:1000px){.card.half,.card.third{grid-column:1/-1} #kpis{grid-template-columns:repeat(2,1fr)} .tile{border-bottom:1px solid var(--line);margin-bottom:-1px} .tile:first-child{grid-column:1/-1}}
+  @media(max-width:600px){header{padding:12px 12px 0} main{padding:12px;gap:12px} #tabs{padding:4px 4px 0} .card{padding:12px} .runmeta{text-align:left;flex:1} .spacer{display:none}
+    .fields label:not(.switch){flex:1 1 128px} .fields input:not([type=checkbox]),.fields input[type=text],.fields select{width:100%} .foot{padding:0 12px 14px}}
 </style>
 </head>
 <body>
 <header>
-  <h1>moprecont replay <span class="sub">synthetic invariant harness · HP + EV + battery · not full HA UI parity</span></h1>
-  <div class="kpi"><div class="l">cycle</div><div class="v" id="k-cycle">–</div></div>
-  <div class="kpi"><div class="l">sim date</div><div class="v" id="k-date" style="font-size:13px">–</div></div>
-  <div class="kpi"><div class="l" id="k-cost-label">cost plan vs base</div><div class="v" id="k-cost">–</div></div>
-  <div class="kpi"><div class="l" id="k-save-label">saving</div><div class="v" id="k-save">–</div></div>
-  <div class="kpi"><div class="l" id="k-kh-label">comfort K·u</div><div class="v" id="k-kh">–</div></div>
-  <div class="kpi"><div class="l">grid / fuse</div><div class="v" id="k-grid">–</div></div>
-  <div class="kpi"><div class="l">COP / RMSE</div><div class="v" id="k-cop">–</div></div>
-  <div class="kpi"><div class="l">violations</div><div class="v" id="k-viol">–</div></div>
-  <div class="kpi"><div class="l">elapsed / ETA</div><div class="v" id="k-time" style="font-size:13px">–</div></div>
-  <span class="badge ok" id="b-status">running</span>
+  <div class="top">
+    <h1>moprecont research</h1>
+    <span class="pill" id="statepill"><i></i><b id="sim-state">waiting for the simulation</b><span id="state-detail"></span></span>
+    <span class="spacer"></span>
+    <span class="runmeta"><span id="k-date">–</span><small>cycle <span id="k-cycle">–</span> · <span id="k-time">–</span></small></span>
+    <button id="btn-pause" class="btn" type="button">⏸ Pause</button>
+    <button id="btn-newrun" class="btn" type="button" aria-expanded="false" aria-controls="ctrlbar">New run…</button>
+    <button id="btn-theme" class="btn icon" type="button" aria-label="Switch between light and dark" title="Light / dark"><svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/></svg></button>
+  </div>
   <div id="prog"><div></div></div>
+  <div id="errbar" role="alert"></div>
+  <div id="ctrlbar" class="card" hidden>
+    <div class="fields">
+      <label>Days<input id="in-days" type="number" value="365" min="0.000001" step="any" title="Simulated days; must produce at least one cycle"></label>
+      <label>Step (s)<input id="in-step-s" type="number" value="3600" min="0.000001" step="any" title="Simulation step in seconds"></label>
+      <label>Random seed<input id="in-seed" type="text" inputmode="numeric" pattern="[0-9]+" value="20261213" title="Non-negative integer random seed"></label>
+      <label>Workers<input id="in-workers" type="number" value="24" min="1" max="32" aria-label="Parallel workers"></label>
+      <label class="switch" title="Compute the 7-day outlook for slot/reserve device commands (slower)"><input id="in-outlook" type="checkbox">7-day outlook</label>
+      <label class="switch" title="Independent base/MPC RC plants with realized electric KPIs; selects one worker and requires a 900 s multiple step"><input id="in-thermal" type="checkbox">Real comparison (two houses)</label>
+      <label>Refresh<select id="sel-speed"><option value="250">0.25 s</option><option value="500">0.5 s</option><option value="1000" selected>1 s</option><option value="2000">2 s</option><option value="5000">5 s</option></select></label>
+      <button id="btn-restart" class="btn primary" type="button">⟳ Start new run</button>
+    </div>
+    <div class="note">“Real comparison” simulates the same house twice, with and without MPC, so cost and comfort are really comparable. Without it both share one temperature and the figures are plan figures, not savings. Starting a run replaces the current one.</div>
+    <span id="simstat">…</span>
+  </div>
 </header>
-<div id="errbar" style="display:none;background:#5a2320;color:#ffb4ab;border-bottom:1px solid #E2675A;padding:6px 16px;font:12px ui-monospace,monospace;white-space:pre-wrap;z-index:9"></div>
-<div id="ctrlbar">
-  <button id="btn-pause">⏸ pause sim</button>
-  <span class="sep">poll:</span>
-  <select id="sel-speed"><option value="250">0.25s</option><option value="500">0.5s</option><option value="1000" selected>1s</option><option value="2000">2s</option></select>
-  <label class="sep" for="in-days">days:</label>
-  <input id="in-days" type="number" value="365" min="0.000001" step="any" title="Simulated days; must produce at least one cycle">
-  <label class="sep" for="in-step-s">step s:</label>
-  <input id="in-step-s" type="number" value="3600" min="0.000001" step="any" title="Simulation step in seconds">
-  <label class="sep" for="in-seed">seed:</label>
-  <input id="in-seed" type="text" inputmode="numeric" pattern="[0-9]+" value="20261213" title="Non-negative integer random seed">
-  <span class="sep">workers:</span>
-  <input id="in-workers" type="number" value="24" min="1" max="32" aria-label="Parallel workers">
-  <label class="sep" for="in-outlook">outlook:</label>
-  <input id="in-outlook" type="checkbox" title="Compute the 7-day outlook for slot/reserve device commands">
-  <label class="sep" for="in-thermal">thermal:</label>
-  <input id="in-thermal" type="checkbox" title="Independent base/MPC RC plants with realized electric KPIs; selects one worker and requires a 900 s multiple step">
-  <button id="btn-restart">⟳ restart run</button>
-  <span id="simstat">…</span>
-</div>
-<main>
-  <section class="wide" id="boptest"><h2>BOPTEST — authenticated local MCP runner</h2>
-    <div class="bnote">Start <code>moprecont-mcp</code> separately and pass its <code>--data</code> directory to this server with <code>--mcp-data</code>. The bearer token stays on the local backend. Cost/energy are BOPTEST environment totals, electric kWh is realized electricity, and comfort uses independent baseline/MPC thermal trajectories. No Home Assistant I/O. UI jobs are in memory; recent MCP runs remain selectable. Cancellation is not exposed.</div>
-    <form id="b-form" class="bform">
-      <label>testcase<select id="b-testcase" required></select></label>
-      <label>scenario<select id="b-scenario" required></select></label>
-      <label>start day<input id="b-start-day" type="number" min="0" max="365" step="0.25" value="350" required></label>
-      <label>ident days<input id="b-ident-days" type="number" min="0.5" max="3" step="0.25" value="3" required></label>
-      <label>eval days<input id="b-eval-days" type="number" min="0.25" max="7" step="0.25" value="7" required></label>
-      <label>step s<select id="b-step" required><option selected>900</option><option>1800</option><option>2700</option><option>3600</option></select></label>
-      <label>fit candidate<select id="b-fit-candidate"><option>auto</option><option>no_anchor</option><option>cm_target</option><option>prior</option></select></label>
-      <label>gate<input id="b-gate" type="checkbox" checked></label>
-      <label>no fit<input id="b-no-fit" type="checkbox"></label>
-      <label>lumped fit<input id="b-lumped-fit" type="checkbox"></label>
-      <button id="b-run" type="button" disabled>▶ start BOPTEST</button>
-      <label>sweep scenarios (shared settings)<select id="b-sweep-scenarios" multiple size="4" aria-label="Select one to four scenarios for a sweep with the shared form settings"></select></label>
-      <button id="b-sweep" type="button" disabled>▶ start scenario sweep</button>
-    </form>
-    <div class="bform">
-      <button id="b-refresh" type="button">↻ refresh runs</button>
-      <label>recent MCP runs<select id="b-runs"><option value="">select a run…</option></select></label>
-      <span id="b-connection" role="status">connecting to MCP…</span>
-    </div>
-    <div class="bform">
-      <label>compare runs<select id="b-compare-runs" multiple size="6" aria-label="Select one to ten completed runs to compare"></select></label>
-      <button id="b-compare" type="button">compare selected</button>
-      <button id="b-export-json" type="button" disabled>export JSON</button>
-      <button id="b-export-png" type="button" disabled>export PNG card</button>
-    </div>
-    <div id="b-compare-status" role="status">select 1–10 completed runs for a comparison</div>
-    <div id="b-compare-kpis"></div>
-    <pre id="b-compare-details"></pre>
-    <div id="b-status" aria-live="polite">No BOPTEST job selected.</div>
-    <div id="b-kpis"></div>
-    <div id="b-gate-result"></div>
-    <div id="b-logs">
-      <div><h3>baseline log tail</h3><pre id="b-log-base">no run selected</pre></div>
-      <div><h3>MPC log tail</h3><pre id="b-log-mpc">no run selected</pre></div>
-    </div>
-    <details><summary>report JSON (bounded log tails)</summary><pre id="b-report"></pre></details>
-  </section>
-  <section class="wide" id="goals"><h2>House goals — switchable during the run (bench/goals.json)</h2>
-    <label>price scenario <select id="g-scenario"><option value="">synthetic tariff</option></select></label>
-    <span style="color:var(--dim);font-size:11px">apply the case, then restart to use a changed scenario</span>
-    <fieldset><legend>Thermal — rooms, comfort & presence</legend>
-      <div style="margin:2px 0 8px;display:flex;gap:6px;align-items:center;flex-wrap:wrap">
-        <span style="font-size:11px;color:var(--dim)">mode:</span>
-        <button class="modebtn" id="mb-eco">eco −1°</button>
-        <button class="modebtn" id="mb-comfort">comfort</button>
-        <button class="modebtn" id="mb-boost">boost +0.5°</button>
-        <span style="color:var(--line)">|</span>
-        <span class="inline-l">presence <select id="g-presence"><option value="home">home</option><option value="away">away</option></select></span>
-        <span class="inline-l">away −K <input id="g-away_k" type="number" step="0.5" value="2"></span>
-        <span class="inline-l"><input id="g-preheat" type="checkbox"> preheat</span>
-        <span class="inline-l"><input id="g-precool" type="checkbox"> precool</span>
-      </div>
-      <div id="roomcards" style="display:flex;gap:8px;flex-wrap:wrap"></div>
-    </fieldset>
-    <fieldset><legend>Electric — EV, battery & heat pump</legend>
-      <label>EV target %<input id="g-ev_target" type="number" min="0" max="100" value="90"></label>
-      <label>EV min %<input id="g-ev_min" type="number" min="0" max="100" value="35"></label>
-      <label>EV ready<input id="g-ev_ready" type="text" value="07:30:00"></label>
-      <span class="inline-l"><input id="g-ev_enabled" type="checkbox" checked> EV control</span>
-      <label>EV mode<select id="g-ev_mode"><option value="cheapest">cheapest</option><option value="solar">solar</option><option value="now">now</option><option value="off">off</option></select></label>
-      <span class="inline-l"><input id="g-ev_connected" type="checkbox" checked> connected (synthetic)</span>
-      <label>EV opportunistic %<input id="g-ev_opportunistic" type="number" min="0" max="100" value="70"></label>
-      <label>EV cheap €/kWh<input id="g-ev_cheap_price" type="number" step="0.01" value="0.16"></label>
-      <label>EV price cap €/kWh<input id="g-ev_price_cap" type="number" step="0.01" placeholder="off"></label>
-      <span>EV days</span><span class="inline-l">Mon<input id="g-ev_day_0" type="checkbox" checked> Tue<input id="g-ev_day_1" type="checkbox" checked> Wed<input id="g-ev_day_2" type="checkbox" checked> Thu<input id="g-ev_day_3" type="checkbox" checked> Fri<input id="g-ev_day_4" type="checkbox" checked> Sat<input id="g-ev_day_5" type="checkbox" checked> Sun<input id="g-ev_day_6" type="checkbox" checked></span>
-      <label>battery profile<select id="g-battery_profile">
-        <option value="generic_power">generic power</option>
-        <option value="generic_slots">generic slots</option>
-        <option value="generic_reserve">generic reserve</option>
-        <option value="deye_sun">Deye SUN slots</option>
-      </select></label>
-      <span class="inline-l"><input id="g-battery_enabled" type="checkbox" checked> battery control</span>
-      <label>battery mode<select id="g-battery_mode">
-        <option value="own_use">own_use</option><option value="bill" selected>bill</option><option value="arbitrage">arbitrage</option>
-      </select></label>
-      <label>battery safety %<input id="g-battery_safety" type="number" min="0" max="100" step="1" value="10"></label>
-      <label>EV reserve kWh<input id="g-battery_reserve_ev" type="number" min="0" step="0.5" value="0"></label>
-      <label>flex reserve kWh<input id="g-battery_reserve_flex" type="number" min="0" step="0.5" value="0"></label>
-      <label>backup hours<input id="g-battery_backup_hours" type="number" min="0" max="168" step="1" value="0"></label>
-      <label>grid cap W<input id="g-battery_grid_cap_w" type="number" min="0" step="100" value="0"></label>
-      <label>max charge AC W<input id="g-battery_max_w" type="number" min="1" step="100" value="5000"></label>
-      <label>max discharge AC W<input id="g-battery_max_discharge_w" type="number" min="1" step="100" value="5000"></label>
-      <label>slot count<input id="g-battery_slot_count" type="number" min="1" max="12" step="1" value="6"></label>
-      <span class="inline-l"><input id="g-battery_ev_from_battery" type="checkbox" checked> EV from battery</span>
-      <span class="inline-l"><input id="g-battery_charge_positive" type="checkbox" checked> charge positive</span>
-      <label>HP supply °C<input id="g-hp_supply" type="number" value="35"></label>
-    </fieldset>
-    <fieldset><legend>Device capabilities — synthetic and opt-in</legend>
-      <span class="inline-l"><input id="g-dhw_enabled" type="checkbox"> DHW/boiler</span>
-      <label>min °C<input id="g-dhw_min_c" type="number" min="20" max="90" step="0.5" value="45"></label>
-      <label>max °C<input id="g-dhw_max_c" type="number" min="20" max="90" step="0.5" value="60"></label>
-      <label>comfort floor °C<input id="g-dhw_comfort_floor_c" type="number" min="20" max="90" step="0.5" value="50"></label>
-      <span class="inline-l"><input id="g-dhw_plan_enabled" type="checkbox" checked> shower deadline plan</span>
-      <label>ready<input id="g-dhw_ready_by" type="text" value="18:30:00"></label>
-      <label>until<input id="g-dhw_until" type="text" value="21:30:00"></label>
-      <label>weekend ready<input id="g-dhw_ready_by_weekend" type="text" placeholder="same"></label>
-      <label>weekend until<input id="g-dhw_until_weekend" type="text" placeholder="same"></label>
-      <label>showers<input id="g-dhw_showers" type="number" min="0" max="20" step="0.5" value="2"></label>
-      <label>minutes/shower<input id="g-dhw_minutes" type="number" min="0" max="120" step="0.5" value="8"></label>
-      <label>lukewarm floor °C<input id="g-dhw_floor_c" type="number" min="20" max="90" step="0.5" value="42"></label>
-      <label>HP max °C<input id="g-dhw_hp_max_c" type="number" min="20" max="90" step="0.5" value="55"></label>
-      <label>lead h<input id="g-dhw_lead_h" type="number" min="0" max="168" step="0.5" value="10"></label>
-      <hr style="border:0;border-top:1px solid var(--line);width:100%">
-      <span class="inline-l"><input id="g-ventilation_enabled" type="checkbox"> ventilation/CO₂/RV</span>
-      <label>air mode<select id="g-ventilation_air_mode"><option>Ruim</option><option selected>Normaal</option><option>Zuinig</option></select></label>
-      <label>levels %<input id="g-ventilation_levels" type="text" value="20,35,50,75,100"></label>
-      <label>CO₂ guard ppm<input id="g-ventilation_co2_guard_ppm" type="number" min="300" max="5000" value="1200"></label>
-      <label>RV delta %<input id="g-ventilation_rh_guard_delta" type="number" min="0" max="100" step="0.5" value="10"></label>
-      <label>demand guard %<input id="g-ventilation_demand_guard" type="number" min="0" max="100" value="99"></label>
-      <label>m³/h per %<input id="g-ventilation_qv_per_pct" type="number" min="0.001" step="0.01" value="1.89"></label>
-      <label>flow offset<input id="g-ventilation_qv_offset" type="number" step="1" value="0"></label>
-      <label>volume m³<input id="g-ventilation_volume" type="number" min="1" step="1" value="268"></label>
-      <label>infiltration m³/h<input id="g-ventilation_infiltration" type="number" min="0" step="1" value="45"></label>
-      <hr style="border:0;border-top:1px solid var(--line);width:100%">
-      <span class="inline-l"><input id="g-cooling_enabled" type="checkbox"> cooling/dew point</span>
-      <label>CV mode<select id="g-cooling_cv_mode"><option selected>Auto</option><option>Verwarmen</option><option>Koelen</option><option>Uit</option></select></label>
-      <label>dew margin K<input id="g-cooling_dew_margin_k" type="number" min="0" max="15" step="0.5" value="3"></label>
-      <label>supply min °C<input id="g-cooling_supply_min" type="number" min="5" max="30" step="0.5" value="12"></label>
-      <label>supply max °C<input id="g-cooling_supply_max" type="number" min="5" max="30" step="0.5" value="20"></label>
-      <label>summer on TRM<input id="g-cooling_summer_trm_on" type="number" step="0.5" value="18"></label>
-      <label>summer off TRM<input id="g-cooling_summer_trm_off" type="number" step="0.5" value="15"></label>
-      <label>persist h<input id="g-cooling_persist_h" type="number" min="0" max="168" step="0.5" value="12"></label>
-      <hr style="border:0;border-top:1px solid var(--line);width:100%">
-      <span class="inline-l"><input id="g-blinds_enabled" type="checkbox"> blinds</span>
-      <label>zone<select id="g-blinds_zone"><option value="living_room">Living room</option><option value="kitchen">kitchen</option><option value="bedroom">bedroom</option><option value="study">study</option></select></label>
-      <label>levels %<input id="g-blinds_levels" type="text" value="0,25,50,75,100"></label>
-      <label>day minimum %<input id="g-blinds_min_day" type="number" min="0" max="100" value="100"></label>
-      <label>shade above °C<input id="g-blinds_shade_tout" type="number" step="0.5" value="15"></label>
-      <label>min move min<input id="g-blinds_min_move_minutes" type="number" min="0" step="1" value="60"></label>
-      <span class="inline-l"><input id="g-blinds_night_closed" type="checkbox" checked> closed at night</span>
-      <div style="width:100%;font-size:11px;color:var(--dim)">requested vs synthetic measured; no real device I/O or guaranteed follow-up</div>
-    </fieldset>
-    <div id="battery-readback">battery telemetry: waiting for the first cycle…</div>
-    <div id="ev-readback">EV telemetry: waiting for the first cycle…</div>
-    <div id="device-readback">device capabilities: disabled or waiting for the first cycle…</div>
-    <button id="btn-apply" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:4px 12px;cursor:pointer">✓ apply (next cycle)</button>
-    <span id="goalstat" style="color:var(--dim);font-size:12px;margin-left:10px"></span>
-  </section>
-  <section class="wide"><h2>Active mode & control log</h2>
-    <div id="modes" style="font-size:12px;margin-bottom:6px;color:var(--txt)">…</div>
-    <div id="ctllog" style="font:11px/1.5 ui-monospace,monospace;color:var(--dim);max-height:150px;overflow:auto;white-space:pre-wrap;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:6px 10px"></div>
-  </section>
-  <section class="wide" id="time-window"><h2>Time window & historical playback — select/pan/resize the axis · scrub or play through cycles</h2>
-    <canvas id="c-timeline" height="82" tabindex="0" role="group" aria-label="Time window. Arrow keys select and pan; Shift+Arrow resizes the right edge; Alt+Arrow resizes the left edge; Home resets."></canvas>
-    <div id="windowbar"><span id="time-window-label" aria-live="polite">full run</span>
-      <label>window <select id="follow-window"><option value="">full / manual</option><option value="24">follow live 24 h</option><option value="168">follow live 168 h</option></select></label>
-      <button id="btn-window-reset" type="button">reset full run</button><span>historical charts/KPIs follow the window; live status/progress, plan horizon and outlook stay live</span></div>
+<nav id="tabs" role="tablist" aria-label="Research views">
+  <button type="button" role="tab" id="tab-overview" data-tab="overview">Overview</button>
+  <button type="button" role="tab" id="tab-rooms" data-tab="rooms">Per room</button>
+  <button type="button" role="tab" id="tab-energy" data-tab="energy">Energy</button>
+  <button type="button" role="tab" id="tab-outlook" data-tab="outlook">7 days</button>
+  <button type="button" role="tab" id="tab-goals" data-tab="goals">Goals</button>
+  <button type="button" role="tab" id="tab-model" data-tab="model">Model</button>
+  <button type="button" role="tab" id="tab-experiments" data-tab="experiments">Experiments</button>
+</nav>
+<main id="view" role="tabpanel" aria-labelledby="tab-overview">
+  <div id="quick" data-tabs="overview goals">
+    <div class="qcard"><span>Home</span><div class="seg"><button type="button" id="pb-home">Home</button><button type="button" id="pb-away">I'm away</button></div><input type="hidden" id="g-presence" value="home"></div>
+    <div class="qcard"><span>Comfort</span><div class="seg"><button type="button" id="mb-eco">Eco −1°</button><button type="button" id="mb-comfort">Comfort</button><button type="button" id="mb-boost">Boost +0.5°</button></div></div>
+    <div class="qcard"><label class="switch"><input id="g-preheat" type="checkbox">Pre-heat</label></div>
+    <div class="qcard"><label class="switch"><input id="g-precool" type="checkbox">Pre-cool</label></div>
+    <span id="goalstat" class="note" role="status" style="align-self:center"></span>
+  </div>
+
+  <div id="kpis" data-tabs="overview">
+    <div class="tile"><b id="k-cost">–</b><span id="k-cost-label">cost</span></div>
+    <div class="tile"><b id="k-save">–</b><span id="k-save-label">heat pump electricity</span></div>
+    <div class="tile"><b id="k-kh">–</b><span id="k-kh-label">comfort</span></div>
+    <div class="tile"><b id="k-cop">–</b><span id="k-cop-label">prediction error</span></div>
+    <div class="tile"><b id="k-viol">–</b><span id="k-viol-label">safety checks</span></div>
+  </div>
+  <div id="roomcards" data-tabs="overview"></div>
+
+  <section class="card" id="time-window" data-tabs="overview rooms energy model" aria-label="Time window and playback">
+    <div id="windowbar"><select id="follow-window" aria-label="Time window"><option value="">Whole run / selection</option><option value="24">Last 24 hours</option><option value="168">Last 7 days</option></select>
+      <button id="btn-window-reset" class="btn" type="button">Whole run</button><span id="time-window-label" aria-live="polite">full run</span></div>
+    <canvas id="c-timeline" height="64" tabindex="0" role="group" aria-label="Time window. Arrow keys select and pan; Shift+Arrow resizes the right edge; Alt+Arrow resizes the left edge; Home resets."></canvas>
     <div id="playbackbar">
-      <button id="btn-playback" type="button">▶ play history</button>
+      <button id="btn-playback" class="btn" type="button">▶ Play history</button>
       <select id="playback-speed" aria-label="Playback speed in simulated hours per real second"><option value="1">1 h/s</option><option value="6">6 h/s</option><option value="24" selected>24 h/s</option><option value="72">72 h/s</option><option value="168">168 h/s</option></select>
       <input id="playback-scrubber" type="range" min="0" max="0" value="0" step="1" aria-label="Historical cycle cursor">
-      <button id="btn-playback-live" type="button">go live</button>
+      <button id="btn-playback-live" class="btn" type="button">Now</button>
       <span id="playback-status" aria-live="polite">live edge · playback off</span>
     </div>
-    <div style="color:var(--dim);font-size:11px;margin-top:4px">Playback moves only the synchronized historical base/MPC cursor and KPIs; it never pauses or steers the simulation. The plan horizon stays live.</div>
+    <div class="note">Drag over the strip to zoom in on all charts. Playback only looks back: it never pauses or steers the simulation, and plans stay live.</div>
   </section>
-  <section class="wide"><h2>Energy flow W — stacked (base + HP + EV − solar + battery) vs grid & baseline</h2><canvas id="c-power" height="220"></canvas>
-    <div class="legend">
-      <span><i class="sw" style="background:var(--load)"></i>base load</span>
-      <span><i class="sw" style="background:var(--price)"></i>heat pump</span>
-      <span><i class="sw" style="background:var(--pv)"></i>EV</span>
-      <span><i class="sw" style="background:rgba(140,203,155,.7)"></i>− solar</span>
-      <span><i class="sw" style="background:var(--bat)"></i>battery ±W</span>
-      <span><i style="background:var(--grid)"></i>grid (MPC)</span>
-      <span><i style="background:var(--base)"></i>grid (baseline, dashed)</span>
-      <span><i style="background:var(--bad)"></i>fuse</span>
-      <span><i style="background:var(--soc)"></i>SoC % (right axis)</span>
-    </div></section>
-  <section class="wide"><h2>Outdoor temperature & solar</h2><canvas id="c-weather" height="150"></canvas>
-    <div class="legend"><span><i style="background:var(--water)"></i>T<sub>out</sub> °C</span><span><i style="background:var(--pv)"></i>solar W (3.9 kWp)</span></div></section>
-  <section><h2>Price €/kWh</h2><canvas id="c-price" height="130"></canvas>
-    <div class="legend"><span><i style="background:var(--price)"></i>day-ahead price</span></div></section>
-  <section><h2 id="cost-title">Cumulative cost — plan vs baseline € (green = saving)</h2><canvas id="c-cost" height="160"></canvas>
-    <div class="legend"><span><i style="background:var(--plan)"></i>MPC plan</span><span><i style="background:var(--base)"></i>baseline</span></div></section>
-  <section><h2><span id="rooms-title">Rooms — measured, setpoint & comfort band</span> <span id="roomchips" class="chips"></span></h2>
-    <canvas id="c-rooms" height="200"></canvas>
+
+  <section class="card" data-tabs="rooms"><h2><span id="rooms-title">Rooms — measured, setpoint &amp; comfort band</span></h2>
+    <div id="roomchips" class="chips" style="margin-bottom:10px"></div>
+    <canvas id="c-rooms" height="260" data-hover></canvas>
     <div class="legend" id="roomlegend"></div></section>
-  <section class="wide"><h2>Performance — heat pump & model <span id="perfstats"></span></h2>
-    <div class="grid2">
-      <div class="cell"><h3 id="hp-title">Heat pump power — electric (plan/meas/baseline) & thermal</h3><canvas id="c-hp" height="150"></canvas>
-        <div class="legend" id="hp-legend"><span><i style="background:var(--plan)"></i>P el plan</span><span><i style="background:var(--price)"></i>P el measured</span><span><i style="background:var(--base)"></i>P el baseline (dashed)</span><span><i style="background:var(--pv)"></i>Q th (P×COP)</span></div></div>
-      <div class="cell"><h3>COP & supply temperature Tw</h3><canvas id="c-cop" height="150"></canvas>
-        <div class="legend"><span><i style="background:var(--plan)"></i>COP (left axis)</span><span><i style="background:var(--water)"></i>Tw °C (right axis)</span></div></div>
-      <div class="cell"><h3>RMSE per zone (running, 1-stap ahead) °C</h3><canvas id="c-rmse" height="150"></canvas>
-        <div class="legend" id="rmselegend"></div></div>
-      <div class="cell"><h3>Residu per zone (laatste 600 cycli) °C</h3><canvas id="c-res" height="150"></canvas>
-        <div class="legend"><span><i style="background:var(--dim)"></i>nullijn</span><span id="reslegend"></span></div></div>
+  <section class="card half" data-tabs="rooms"><h2>Plan ahead <small id="plan-title"></small></h2><canvas id="c-plan" height="200" data-hover></canvas>
+    <div class="legend"><span><i style="background:var(--plan)"></i>predicted temperature</span><span><i style="background:var(--set)"></i>planned setpoint</span><span><i class="sw" style="background:var(--band)"></i>comfort band</span></div></section>
+  <section class="card half" data-tabs="rooms"><h2>Predicted against measured <small>one step ahead</small></h2><canvas id="c-pred" height="200" data-hover></canvas>
+    <div class="legend"><span><i style="background:var(--measured)"></i>measured</span><span><i style="background:var(--plan)"></i>predicted one step earlier</span></div></section>
+
+  <section class="card" data-tabs="overview energy"><h2 id="cost-title">Cumulative cost — plan vs baseline</h2><canvas id="c-cost" height="190" data-hover></canvas>
+    <div class="legend"><span><i style="background:var(--plan)"></i>with MPC</span><span><i style="background:var(--base)"></i>baseline</span><span><i class="sw" style="background:var(--save)"></i>difference</span></div></section>
+  <section class="card" data-tabs="energy"><h2>Power in the house <small>above zero is use, below zero is solar or battery discharge</small></h2><canvas id="c-power" height="260" data-hover></canvas>
+    <div class="legend">
+      <span><i class="sw" style="background:var(--e-load)"></i>base load</span><span><i class="sw" style="background:var(--e-hp)"></i>heat pump</span><span><i class="sw" style="background:var(--e-ev)"></i>EV</span>
+      <span><i class="sw" style="background:var(--e-pv)"></i>solar</span><span><i class="sw" style="background:var(--e-bat)"></i>battery</span>
+      <span><i style="background:var(--grid)"></i>grid with MPC</span><span><i class="dash" style="--c:var(--base)"></i>grid baseline</span><span id="fuse-note"></span>
     </div></section>
-  <section class="wide"><h2>Live plan horizon — selected room</h2><canvas id="c-plan" height="170"></canvas>
-    <div class="legend"><span><i style="background:var(--plan)"></i>predicted T</span><span><i style="background:var(--price)"></i>planned setpoint</span><span><i style="background:var(--bad)"></i>comfort band</span></div></section>
-  <section class="wide"><h2>7-day outlook — hourly ensemble plan, not realized savings</h2>
-    <div id="outlook-status" aria-live="polite">waiting for an outlook; enable the outlook run control</div>
-    <canvas id="c-outlook" height="220"></canvas>
-    <div class="legend"><span><i class="sw" style="background:rgba(110,168,254,.25)"></i>load p10–p90</span><span><i style="background:var(--plan)"></i>load p50</span></div>
-    <div id="outlook-daily"></div>
-    <div class="grid2">
-      <div class="cell"><h3>Battery — planned SoC & reserve floor</h3>
-        <canvas id="c-outlook-battery" height="180"></canvas>
-        <div class="legend"><span><i style="background:var(--soc)"></i>SoC kWh</span><span><i style="background:var(--bad)"></i>reserve floor kWh</span></div>
-        <div id="outlook-battery" class="outlook-text"></div>
-        <div id="outlook-battery-reasons" class="outlook-text outlook-scroll"></div>
-      </div>
-      <div class="cell"><h3>Strategy — planned profile comparison</h3>
-        <div id="outlook-pareto" class="outlook-text outlook-scroll"></div>
-        <div id="outlook-tradeoff" class="outlook-text outlook-scroll"></div>
-      </div>
+  <section class="card half" data-tabs="energy"><h2>Electricity price</h2><canvas id="c-price" height="160" data-hover></canvas></section>
+  <section class="card half" data-tabs="energy"><h2>Battery charge</h2><canvas id="c-soc" height="160" data-hover></canvas></section>
+  <section class="card half" data-tabs="energy"><h2>Outdoor temperature</h2><canvas id="c-weather" height="160" data-hover></canvas></section>
+  <section class="card half" data-tabs="energy"><h2>Solar power</h2><canvas id="c-solar" height="160" data-hover></canvas></section>
+  <section class="card" data-tabs="energy"><h2 id="hp-title">Heat pump power</h2><canvas id="c-hp" height="190" data-hover></canvas>
+    <div class="legend" id="hp-legend"></div></section>
+  <section class="card half" data-tabs="energy"><h2>Heat pump efficiency (COP)</h2><canvas id="c-cop" height="160" data-hover></canvas></section>
+  <section class="card half" data-tabs="energy"><h2>Supply water temperature</h2><canvas id="c-tw" height="160" data-hover></canvas></section>
+
+  <section class="card" data-tabs="outlook"><h2>7-day outlook — hourly ensemble plan, not realized savings</h2>
+    <div id="outlook-status" class="note" aria-live="polite">waiting for an outlook; enable “7-day outlook” under New run</div>
+    <canvas id="c-outlook" height="230" data-hover></canvas>
+    <div class="legend"><span><i class="sw" style="background:var(--cone)"></i>likely range (p10–p90)</span><span><i style="background:var(--plan)"></i>expected load (p50)</span></div></section>
+  <section class="card half" data-tabs="outlook"><h2>Per day</h2><div id="outlook-daily" class="scroll"></div></section>
+  <section class="card half" data-tabs="outlook"><h2>What each profile would do now</h2><div id="outlook-pareto" class="scroll"></div></section>
+  <section class="card half" data-tabs="outlook"><h2>Battery plan and reserve floor</h2>
+    <canvas id="c-outlook-battery" height="190" data-hover></canvas>
+    <div class="legend"><span><i style="background:var(--e-bat)"></i>planned charge</span><span><i class="dash" style="--c:var(--bad)"></i>reserve floor</span></div>
+    <div id="outlook-battery" class="text"></div>
+    <details><summary>Why, hour by hour</summary><div id="outlook-battery-reasons" class="text tall"></div></details></section>
+  <section class="card half" data-tabs="outlook"><h2>Battery: trading or saving for later</h2><div id="outlook-tradeoff" class="scroll"></div></section>
+  <section class="card" data-tabs="outlook"><h2>Risks this week</h2><div id="outlook-risks" class="scroll"></div></section>
+
+  <section class="card half device" data-tabs="goals"><div class="device-h"><h2>Heating</h2></div>
+    <div class="fields">
+      <label>Lower when away (K)<input id="g-away_k" type="number" step="0.5" value="2"></label>
+      <label>Heat pump supply (°C)<input id="g-hp_supply" type="number" value="35"></label>
+      <label>Price scenario<select id="g-scenario"><option value="">synthetic tariff</option></select></label>
     </div>
-    <div id="outlook-risks" class="outlook-text outlook-scroll"></div>
+    <div class="note">Room temperatures are set on the Overview tab. A changed price scenario needs a new run; everything else applies from the next cycle.</div></section>
+  <section class="card half device" data-tabs="goals"><div class="device-h"><h2>EV charger</h2><label class="switch"><input id="g-ev_enabled" type="checkbox" checked aria-label="EV control"></label></div>
+    <div class="fields">
+      <label>Mode<select id="g-ev_mode"><option value="cheapest">cheapest</option><option value="solar">solar</option><option value="now">now</option><option value="off">off</option></select></label>
+      <label>Target (%)<input id="g-ev_target" type="number" min="0" max="100" value="90"></label>
+      <label>Ready by<input id="g-ev_ready" type="text" value="07:30:00"></label>
+      <label class="switch"><input id="g-ev_connected" type="checkbox" checked>Plugged in</label>
+    </div>
+    <details><summary>More settings</summary><div class="fields">
+      <label>Minimum (%)<input id="g-ev_min" type="number" min="0" max="100" value="35"></label>
+      <label>Opportunistic (%)<input id="g-ev_opportunistic" type="number" min="0" max="100" value="70"></label>
+      <label>Cheap below (€/kWh)<input id="g-ev_cheap_price" type="number" step="0.01" value="0.16"></label>
+      <label>Never above (€/kWh)<input id="g-ev_price_cap" type="number" step="0.01" placeholder="off"></label>
+      <div class="days"><label>Mon<input id="g-ev_day_0" type="checkbox" checked></label><label>Tue<input id="g-ev_day_1" type="checkbox" checked></label><label>Wed<input id="g-ev_day_2" type="checkbox" checked></label><label>Thu<input id="g-ev_day_3" type="checkbox" checked></label><label>Fri<input id="g-ev_day_4" type="checkbox" checked></label><label>Sat<input id="g-ev_day_5" type="checkbox" checked></label><label>Sun<input id="g-ev_day_6" type="checkbox" checked></label></div>
+    </div></details>
+    <details><summary>What the controller does now</summary><pre id="ev-readback" class="readback">EV telemetry: waiting for the first cycle…</pre></details></section>
+  <section class="card half device" data-tabs="goals"><div class="device-h"><h2>Home battery</h2><label class="switch"><input id="g-battery_enabled" type="checkbox" checked aria-label="Battery control"></label></div>
+    <div class="fields">
+      <label>Mode<select id="g-battery_mode"><option value="own_use">own use</option><option value="bill" selected>lowest bill</option><option value="arbitrage">arbitrage</option></select></label>
+      <label>Keep at least (%)<input id="g-battery_safety" type="number" min="0" max="100" step="1" value="10"></label>
+      <label>Backup (hours)<input id="g-battery_backup_hours" type="number" min="0" max="168" step="1" value="0"></label>
+      <label class="switch"><input id="g-battery_ev_from_battery" type="checkbox" checked>EV may use battery</label>
+    </div>
+    <details><summary>More settings</summary><div class="fields">
+      <label>Device profile<select id="g-battery_profile"><option value="generic_power">generic power</option><option value="generic_slots">generic slots</option><option value="generic_reserve">generic reserve</option><option value="deye_sun">Deye SUN slots</option></select></label>
+      <label>Reserve for EV (kWh)<input id="g-battery_reserve_ev" type="number" min="0" step="0.5" value="0"></label>
+      <label>Reserve for flex (kWh)<input id="g-battery_reserve_flex" type="number" min="0" step="0.5" value="0"></label>
+      <label>Grid cap (W)<input id="g-battery_grid_cap_w" type="number" min="0" step="100" value="0"></label>
+      <label>Max charge (W AC)<input id="g-battery_max_w" type="number" min="1" step="100" value="5000"></label>
+      <label>Max discharge (W AC)<input id="g-battery_max_discharge_w" type="number" min="1" step="100" value="5000"></label>
+      <label>Slots<input id="g-battery_slot_count" type="number" min="1" max="12" step="1" value="6"></label>
+      <label class="switch"><input id="g-battery_charge_positive" type="checkbox" checked>Charging is positive</label>
+    </div></details>
+    <details><summary>What the controller does now</summary><pre id="battery-readback" class="readback">battery telemetry: waiting for the first cycle…</pre></details></section>
+  <section class="card half device" data-tabs="goals"><div class="device-h"><h2>Hot water</h2><label class="switch"><input id="g-dhw_enabled" type="checkbox" aria-label="Hot water control"></label></div>
+    <div class="fields">
+      <label>Showers<input id="g-dhw_showers" type="number" min="0" max="20" step="0.5" value="2"></label>
+      <label>Minutes each<input id="g-dhw_minutes" type="number" min="0" max="120" step="0.5" value="8"></label>
+      <label>Ready by<input id="g-dhw_ready_by" type="text" value="18:30:00"></label>
+      <label>Until<input id="g-dhw_until" type="text" value="21:30:00"></label>
+    </div>
+    <details><summary>More settings</summary><div class="fields">
+      <label class="switch"><input id="g-dhw_plan_enabled" type="checkbox" checked>Plan for the shower deadline</label>
+      <label>Weekend ready by<input id="g-dhw_ready_by_weekend" type="text" placeholder="same"></label>
+      <label>Weekend until<input id="g-dhw_until_weekend" type="text" placeholder="same"></label>
+      <label>Lowest (°C)<input id="g-dhw_min_c" type="number" min="20" max="90" step="0.5" value="45"></label>
+      <label>Highest (°C)<input id="g-dhw_max_c" type="number" min="20" max="90" step="0.5" value="60"></label>
+      <label>Comfort floor (°C)<input id="g-dhw_comfort_floor_c" type="number" min="20" max="90" step="0.5" value="50"></label>
+      <label>Lukewarm below (°C)<input id="g-dhw_floor_c" type="number" min="20" max="90" step="0.5" value="42"></label>
+      <label>Heat pump max (°C)<input id="g-dhw_hp_max_c" type="number" min="20" max="90" step="0.5" value="55"></label>
+      <label>Lead time (h)<input id="g-dhw_lead_h" type="number" min="0" max="168" step="0.5" value="10"></label>
+    </div></details></section>
+  <section class="card half device" data-tabs="goals"><div class="device-h"><h2>Ventilation</h2><label class="switch"><input id="g-ventilation_enabled" type="checkbox" aria-label="Ventilation control"></label></div>
+    <div class="fields">
+      <label>Air mode<select id="g-ventilation_air_mode"><option value="Ruim">generous</option><option value="Normaal" selected>normal</option><option value="Zuinig">economical</option></select></label>
+      <label>CO₂ limit (ppm)<input id="g-ventilation_co2_guard_ppm" type="number" min="300" max="5000" value="1200"></label>
+      <label>Humidity rise (%)<input id="g-ventilation_rh_guard_delta" type="number" min="0" max="100" step="0.5" value="10"></label>
+    </div>
+    <details><summary>More settings</summary><div class="fields">
+      <label>Levels (%)<input id="g-ventilation_levels" type="text" value="20,35,50,75,100"></label>
+      <label>Demand guard (%)<input id="g-ventilation_demand_guard" type="number" min="0" max="100" value="99"></label>
+      <label>m³/h per %<input id="g-ventilation_qv_per_pct" type="number" min="0.001" step="0.01" value="1.89"></label>
+      <label>Flow offset<input id="g-ventilation_qv_offset" type="number" step="1" value="0"></label>
+      <label>House volume (m³)<input id="g-ventilation_volume" type="number" min="1" step="1" value="268"></label>
+      <label>Infiltration (m³/h)<input id="g-ventilation_infiltration" type="number" min="0" step="1" value="45"></label>
+    </div></details></section>
+  <section class="card half device" data-tabs="goals"><div class="device-h"><h2>Cooling</h2><label class="switch"><input id="g-cooling_enabled" type="checkbox" aria-label="Cooling control"></label></div>
+    <div class="fields">
+      <label>Mode<select id="g-cooling_cv_mode"><option value="Auto" selected>automatic</option><option value="Verwarmen">heating</option><option value="Koelen">cooling</option><option value="Uit">off</option></select></label>
+      <label>Dew-point margin (K)<input id="g-cooling_dew_margin_k" type="number" min="0" max="15" step="0.5" value="3"></label>
+      <label>Coldest supply (°C)<input id="g-cooling_supply_min" type="number" min="5" max="30" step="0.5" value="12"></label>
+    </div>
+    <details><summary>More settings</summary><div class="fields">
+      <label>Warmest supply (°C)<input id="g-cooling_supply_max" type="number" min="5" max="30" step="0.5" value="20"></label>
+      <label>Summer on, mean °C<input id="g-cooling_summer_trm_on" type="number" step="0.5" value="18"></label>
+      <label>Summer off, mean °C<input id="g-cooling_summer_trm_off" type="number" step="0.5" value="15"></label>
+      <label>Hold (h)<input id="g-cooling_persist_h" type="number" min="0" max="168" step="0.5" value="12"></label>
+    </div></details></section>
+  <section class="card half device" data-tabs="goals"><div class="device-h"><h2>Blinds</h2><label class="switch"><input id="g-blinds_enabled" type="checkbox" aria-label="Blinds control"></label></div>
+    <div class="fields">
+      <label>Room<select id="g-blinds_zone"><option value="living_room">Living room</option><option value="kitchen">kitchen</option><option value="bedroom">bedroom</option><option value="study">study</option></select></label>
+      <label>Shade above (°C)<input id="g-blinds_shade_tout" type="number" step="0.5" value="15"></label>
+      <label class="switch"><input id="g-blinds_night_closed" type="checkbox" checked>Closed at night</label>
+    </div>
+    <details><summary>More settings</summary><div class="fields">
+      <label>Positions (%)<input id="g-blinds_levels" type="text" value="0,25,50,75,100"></label>
+      <label>Daytime minimum (%)<input id="g-blinds_min_day" type="number" min="0" max="100" value="100"></label>
+      <label>Min. between moves (min)<input id="g-blinds_min_move_minutes" type="number" min="0" step="1" value="60"></label>
+    </div></details></section>
+  <section class="card" data-tabs="goals"><h2>Hot water, ventilation, cooling and blinds — what the controller does now</h2>
+    <pre id="device-readback" class="readback">device capabilities: disabled or waiting for the first cycle…</pre>
+    <div class="note">Requested and measured values are kept apart. Everything here is synthetic: no real device is read or written.</div></section>
+
+  <section class="card" data-tabs="model"><h2>Now</h2><div id="perfstats" class="stats"></div></section>
+  <section class="card half" data-tabs="model"><h2>Where the heat goes <small id="heat-title"></small></h2><div id="heat-bars" class="bars"></div><div id="heat-note" class="note"></div></section>
+  <section class="card half" data-tabs="model"><h2>Safety checks</h2><div id="viol" class="text">waiting for data…</div></section>
+  <section class="card" data-tabs="model"><h2>Heat balance per room <small>W, live model state of the latest cycle; + is into the room</small></h2><div id="heat-rooms" class="scroll"></div></section>
+  <section class="card half" data-tabs="model"><h2>Prediction error per room <small>running RMSE, one step ahead</small></h2><canvas id="c-rmse" height="180" data-hover></canvas><div class="legend" id="rmselegend"></div></section>
+  <section class="card half" data-tabs="model"><h2>Measured minus predicted <small>last 600 cycles</small></h2><canvas id="c-res" height="180" data-hover></canvas><div class="legend" id="reslegend"></div></section>
+  <section class="card half" data-tabs="model"><h2>Active goals and engine flags</h2><div id="modes" class="text">…</div></section>
+  <section class="card half" data-tabs="model"><h2>Control log</h2><pre id="ctllog" class="log">no control events yet…</pre></section>
+
+  <section class="card" id="boptest" data-tabs="experiments"><h2>BOPTEST experiments <small>benchmark buildings with and without MPC</small></h2>
+    <div id="b-connection" class="note" role="status">connecting to MCP…</div>
+    <div id="b-offline" hidden>
+      <p>The benchmark runner is not connected. Start it next to this page:</p>
+      <pre class="readback">moprecont-mcp --data ./mcp-runtime
+moprecont-replay --mcp-data ./mcp-runtime --data ./replay-runtime</pre>
+      <p><button id="b-retry" class="btn" type="button">Try again</button></p>
+    </div>
+    <form id="b-form" class="fields">
+      <label>Building<select id="b-testcase" required></select></label>
+      <label>Scenario<select id="b-scenario" required></select></label>
+      <label>Start day<input id="b-start-day" type="number" min="0" max="365" step="0.25" value="350" required></label>
+      <label>Days to measure<input id="b-eval-days" type="number" min="0.25" max="7" step="0.25" value="7" required></label>
+      <label class="switch"><input id="b-gate" type="checkbox" checked>Check against the gate</label>
+      <button id="b-run" class="btn primary" type="button" disabled>▶ Start</button>
+      <details style="flex-basis:100%"><summary>Learning, step size and several scenarios at once</summary><div class="fields">
+        <label>Days to learn<input id="b-ident-days" type="number" min="0.5" max="3" step="0.25" value="3" required></label>
+        <label>Step (s)<select id="b-step" required><option selected>900</option><option>1800</option><option>2700</option><option>3600</option></select></label>
+        <label>Fit candidate<select id="b-fit-candidate"><option>auto</option><option>no_anchor</option><option>cm_target</option><option>prior</option></select></label>
+        <label class="switch"><input id="b-no-fit" type="checkbox">Without fit</label>
+        <label class="switch"><input id="b-lumped-fit" type="checkbox">Lumped fit</label>
+      </div>
+      <div class="note">Pick up to four scenarios to run them one after another with the settings above.</div>
+      <div id="b-sweep-chips" class="chips"></div>
+      <select id="b-sweep-scenarios" multiple hidden aria-label="Select one to four scenarios for a sweep with the shared form settings"></select>
+      <p><button id="b-sweep" class="btn" type="button" disabled>▶ Start these scenarios</button></p></details>
+    </form>
+    <div id="b-status" class="note" aria-live="polite">No BOPTEST job selected.</div>
+    <div id="b-kpis"></div>
+    <div id="b-gate-result" class="note"></div>
+    <details><summary>Logs and full report</summary>
+      <h3>Baseline log</h3><pre id="b-log-base" class="log">no run selected</pre>
+      <h3>MPC log</h3><pre id="b-log-mpc" class="log">no run selected</pre>
+      <h3>Report (log tails are bounded)</h3><pre id="b-report" class="log"></pre></details>
   </section>
-  <section class="wide"><h2>Invariants & incidents</h2><div id="viol">waiting for data…</div></section>
+  <section class="card" data-tabs="experiments"><div class="device-h"><h2>Stored runs</h2><button id="b-refresh" class="btn" type="button">↻ Refresh</button></div>
+    <div id="b-runlist" class="scroll"></div>
+    <select id="b-runs" hidden aria-label="Recent runs"><option value="">select a run…</option></select>
+    <select id="b-compare-runs" multiple hidden aria-label="Select one to ten completed runs to compare"></select>
+    <div class="chips" style="margin-top:10px"><button id="b-compare" class="btn primary" type="button">Compare selected</button>
+      <button id="b-export-json" class="btn" type="button" disabled>Export JSON</button><button id="b-export-png" class="btn" type="button" disabled>Export PNG</button></div>
+    <div id="b-compare-status" class="note" role="status">select 1–10 completed runs for a comparison</div>
+    <div id="b-compare-kpis"></div>
+    <details><summary>Comparison details</summary><pre id="b-compare-details" class="log"></pre></details>
+    <div class="note">Cost and energy are the totals of the benchmark environment; baseline and MPC each have their own building. Runs of different cases are shown side by side and never added up.</div>
+  </section>
 </main>
-<div class="foot">polls <code>live.jsonl</code> + <code>live.jsonl.plan</code> · control API: <code>GET /api/status · POST /api/pause /api/resume /api/restart?days=D&amp;step_s=S&amp;seed=N&amp;workers=W&amp;outlook=B&amp;thermal=B /api/case</code> · BOPTEST API: <code>GET /api/boptest/options|runs|run|job|compare · POST /api/boptest/run|sweep</code> · report: <code>replay_year.json</code> in the runtime data directory</div>
+<div id="savebar" hidden><b>Unsaved goals</b><span class="dim">nothing changes in the simulation until you apply</span><span class="spacer"></span><button id="btn-revert" class="btn" type="button">Undo</button><button id="btn-apply" class="btn primary" type="button">Apply from the next cycle</button></div>
+<div id="tipline" hidden></div><div id="tip" role="status" hidden></div>
+<div class="foot">Synthetic house and synthetic devices: nothing here reads from or writes to a real Home Assistant. A research page, not full HA UI parity.</div>
 <script>
 "use strict";
+const $ = id => document.getElementById(id);
 const _css = getComputedStyle(document.documentElement);
 const V = n => _css.getPropertyValue(n).trim() || "#8fa1b3";
-const $ = id => document.getElementById(id);
-window.addEventListener("error", e => { const b = $("errbar"); b.style.display = "block"; b.textContent = "JS error: " + e.message + " @ " + (e.filename || "") + ":" + e.lineno; });
-window.addEventListener("unhandledrejection", e => { const b = $("errbar"); b.style.display = "block"; b.textContent = "unhandled rejection: " + (e.reason && (e.reason.stack || e.reason.message) || e.reason); });
-let data = [], doneRow = null, plan = null, rooms = [], roomSel = 0, lastLen = -1, planK = -1, POLL_MS = 1000, simPaused = false;
+function showError(text) { const b = $("errbar"); b.style.display = "block"; b.textContent = text; }
+window.addEventListener("error", e => showError("JS error: " + e.message + " @ " + (e.filename || "") + ":" + e.lineno));
+window.addEventListener("unhandledrejection", e => showError("unhandled rejection: " + (e.reason && (e.reason.stack || e.reason.message) || e.reason)));
+let data = [], doneRow = null, plan = null, rooms = [], roomSel = 0, planK = -1, POLL_MS = 1000, simPaused = false;
+let feedText = "", outlookKey = "";
 let runControlsDirty = false;
 let timeWindow = null, windowDrag = null, followHours = 0;
 let playbackIndex = null, playbackPlaying = false, playbackSpeed = 24, playbackLastTick = 0;
-const COLORS = ["#6ea8fe", "#8CCB9B", "#f2994a", "#56ccf2", "#f2c94c", "#eb5757", "#b28dff"];
+const HOUR = 3600, PLAN_STEP = 900;
 const fmtT = t => new Date(t * 1000).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
 const fmtDT = t => new Date(t * 1000).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
-const num = (v, d = 1) => v == null ? "–" : Number(v).toFixed(d);
+const fmtH = t => new Date(t * 1000).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+const num = (v, d = 1) => v == null || !Number.isFinite(Number(v)) ? "–" : Number(v).toFixed(d).replace(/^-(0(\.0+)?)$/, "$1").replace("-", "−");
+const signed = (v, d = 1) => v == null || !Number.isFinite(Number(v)) ? "–" : (Number(v) > 0 ? "+" : "") + num(v, d);
+const eur = v => (v < 0 ? "−" : "") + "€ " + num(v == null ? null : Math.abs(v), Math.abs(v) >= 1000 ? 0 : 2);
 const thin = rows => { const st = Math.max(1, Math.floor(rows.length / 3000)); return st === 1 ? rows : rows.filter((_, i) => i % st === 0); };
+const roomColor = i => V("--r" + (i % 5 + 1));
+function el(tag, cls = "", text = "") {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text !== "") node.textContent = text;
+  return node;
+}
+function fillTable(id, head, rows, caption = "", keep = false) {      // rows: {cells:[…], on:bool}
+  const target = $(id); if (!keep) target.textContent = "";
+  const table = el("table"), thead = el("thead"), tbody = el("tbody"), tr = el("tr");
+  head.forEach(text => tr.append(el("th", "", text)));
+  thead.append(tr);
+  rows.forEach(row => {
+    const line = el("tr", row.on ? "on" : "");
+    row.cells.forEach(cell => line.append(el("td", "", cell)));
+    tbody.append(line);
+  });
+  table.append(thead); table.append(tbody); target.append(table);
+  if (caption) target.append(el("div", "note", caption));
+}
+function fillLegend(id, items) {                         // items: [colour, label, "dash" | "sw" | ""]
+  const target = $(id); target.textContent = "";
+  items.forEach(([color, label, kind = ""]) => {
+    const item = el("span"), key = el("i", kind);
+    if (kind === "dash") key.style.cssText = `--c:${color}`; else key.style.background = color;
+    item.append(key); item.append(el("span", "", label)); target.append(item);
+  });
+}
 
+// ---- light / dark: follows the device, like Home Assistant, until chosen by hand
+function stored(key, value) {
+  try { if (value === undefined) return localStorage.getItem(key); localStorage.setItem(key, value); } catch (e) {}
+  return null;
+}
+function applyTheme(theme) { document.documentElement.dataset.theme = theme; outlookKey = ""; }
+function initTheme() {
+  const light = window.matchMedia ? window.matchMedia("(prefers-color-scheme: light)") : null;
+  applyTheme(stored("moprecont-theme") || (light && light.matches ? "light" : "dark"));
+  if (light) light.addEventListener("change", e => { if (!stored("moprecont-theme")) { applyTheme(e.matches ? "light" : "dark"); redraw(); } });
+}
+$("btn-theme").onclick = () => {
+  const next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
+  stored("moprecont-theme", next); applyTheme(next); redraw();
+};
+
+// ---- tabs: one page, each block names the tabs it belongs to
+const TABS = ["overview", "rooms", "energy", "outlook", "goals", "model", "experiments"];
+let activeTab = "overview";
+function showTab(name, remember = true) {
+  activeTab = TABS.includes(name) ? name : "overview";
+  TABS.forEach(tab => {
+    $("tab-" + tab).setAttribute("aria-selected", String(tab === activeTab));
+    $("tab-" + tab).tabIndex = tab === activeTab ? 0 : -1;
+  });
+  $("view").setAttribute("aria-labelledby", "tab-" + activeTab);
+  document.querySelectorAll("[data-tabs]").forEach(block => { block.hidden = !block.dataset.tabs.split(" ").includes(activeTab); });
+  hideTip(); outlookKey = "";
+  if (remember) {
+    history.replaceState(null, "", "#" + activeTab);
+    $("tab-" + activeTab).scrollIntoView({ block: "nearest", inline: "center" });
+    const top = $("view").offsetTop - $("tabs").offsetHeight;
+    if (window.scrollY > top) window.scrollTo(0, top);
+  }
+  redraw();
+}
+TABS.forEach(tab => { $("tab-" + tab).onclick = () => showTab(tab); });
+$("tabs").addEventListener("keydown", e => {
+  const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+  if (!step) return;
+  e.preventDefault();
+  showTab(TABS[(TABS.indexOf(activeTab) + step + TABS.length) % TABS.length]);
+  $("tab-" + activeTab).focus();
+});
+window.addEventListener("hashchange", () => showTab(location.hash.slice(1), false));
+$("btn-newrun").onclick = () => {
+  const open = $("ctrlbar").hidden;
+  $("ctrlbar").hidden = !open;
+  $("btn-newrun").setAttribute("aria-expanded", String(open));
+};
+function redraw() {
+  if (!data.length) return;
+  try { render(); $("errbar").style.display = "none"; } catch (e) { showError("render error: " + e.message + " | " + (e.stack || "").split("\n").slice(0, 3).join(" <- ")); }
+}
+window.addEventListener("resize", () => { outlookKey = ""; redraw(); });
+
+function readFeed(text) {                                // the feed only grows: parse just the new, complete lines
+  const complete = text.slice(0, text.lastIndexOf("\n") + 1);
+  const grown = feedText !== "" && complete.startsWith(feedText);
+  const rows = complete.slice(grown ? feedText.length : 0).split("\n").filter(Boolean)
+    .map(l => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+  if (!grown) { data = []; doneRow = null; }
+  feedText = complete;
+  // the closing {"done": true, report} line is status, not a cycle: keep it out of the series
+  data.push(...rows.filter(r => !r.done));
+  doneRow = rows.find(r => r.done) || doneRow;
+  return rows.length > 0 || !grown;
+}
 async function poll() {
+  const started = Date.now();
   try {
-    const r = await fetch("live.jsonl?x=" + Date.now());
-    const rows = (await r.text()).trim().split("\n").filter(Boolean)
-      .map(l => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
-    // the closing {"done": true, report} line is status, not a cycle: keep it out of the series
-    if (rows.length !== lastLen) { data = rows.filter(r => !r.done); doneRow = rows.find(r => r.done) || null; lastLen = rows.length; }
-    const rp = await fetch("live.jsonl.plan?x=" + Date.now());
-    const ptxt = (await rp.text()).trim();
-    if (ptxt) { try { const p = JSON.parse(ptxt); if (p.k !== planK) { plan = p; planK = p.k; } } catch (e) {} }
-    if (data.length) { try { render(); } catch (e) { const b = $("errbar"); b.style.display = "block"; b.textContent = "render error: " + e.message + " | " + (e.stack || "").split("\n").slice(0, 3).join(" <- "); } }
+    if (!document.hidden) {
+      let changed = readFeed(await (await fetch("live.jsonl?x=" + started)).text());
+      const ptxt = (await (await fetch("live.jsonl.plan?x=" + started)).text()).trim();
+      if (ptxt) { try { const p = JSON.parse(ptxt); if (p.k !== planK) { plan = p; planK = p.k; changed = true; } } catch (e) {} }
+      if (changed) redraw();
+    }
   } catch (e) { /* not there yet */ }
-  setTimeout(poll, POLL_MS);
+  setTimeout(poll, Math.max(POLL_MS, 3 * (Date.now() - started)));    // a long run must not keep the browser busy
 }
 function syncRunControls(s) {
   $("in-days").value = s.days;
@@ -394,7 +546,8 @@ async function pollStatus() {
     if (s.days != null && !runControlsDirty) syncRunControls(s);
     $("simstat").textContent = `sim: ${s.done ? "done ✓" : s.paused ? " paused ⏸" : s.running ? "running" : "stopped"} · ${s.days ?? "–"}d / ${s.step_s ?? "–"}s · seed ${s.seed_text ?? s.seed ?? "–"} · workers ${s.workers} · outlook ${s.outlook ? "on" : "off"} · thermal ${s.thermal ? "independent/realized" : "off"} · k ${s.k ?? "–"}/${s.n ?? "–"}`;
     simPaused = !!s.paused;
-    $("btn-pause").textContent = simPaused ? "▶ resume sim" : "⏸ pause sim";
+    $("btn-pause").textContent = simPaused ? "▶ Resume" : "⏸ Pause";
+    renderState(data.length ? data[data.length - 1] : null);
   } catch (e) {}
   try {
     const lg = await (await fetch("/api/log?x=" + Date.now())).json();
@@ -426,39 +579,76 @@ $("btn-restart").onclick = async () => {
     if (!response.ok || !result.ok) throw new Error(result.error || `HTTP ${response.status}`);
     syncRunControls(result);
   } catch (e) { $("simstat").textContent = "restart failed: " + e.message; return; }
-  lastLen = -1; data = []; doneRow = null; plan = null; planK = -1; timeWindow = null; windowDrag = null; followHours = 0;
+  feedText = ""; outlookKey = ""; data = []; doneRow = null; plan = null; planK = -1; timeWindow = null; windowDrag = null; followHours = 0;
   $("follow-window").value = "";
   playbackIndex = null; playbackPlaying = false; updatePlaybackControls([]);
+  $("ctrlbar").hidden = true; $("btn-newrun").setAttribute("aria-expanded", "false");
   pollStatus();
 };
 $("sel-speed").onchange = () => { POLL_MS = parseInt($("sel-speed").value, 10); };
 const MODE_BASE = { "Living room": 21, "kitchen": 21, "bedroom": 21, "study": 20.8 };
 const MODE_OFF = { eco: -1, comfort: 0, boost: 0.5 };
-let currentMode = "comfort", roomCardsBuilt = false;
-function buildRoomCards(zoneNames) {
-  const c = $("roomcards"); c.innerHTML = "";
-  zoneNames.forEach((r, i) => {
-    const d = document.createElement("div"); d.className = "roomcard";
-    d.innerHTML = `<div class="rc-name" style="color:${COLORS[i % COLORS.length]}">${r}</div>` +
-      `<div class="rc-meas"><b id="meas-${i}">–</b> °C measured</div>` +
-      `<div class="rc-sp"><button data-r="${r}" data-d="-0.5">−</button><input id="g-${r}" type="number" step="0.5" value="${MODE_BASE[r] ?? 21}">` +
-      `<button data-r="${r}" data-d="0.5">+</button></div>`;
-    c.append(d);
+let currentMode = "comfort", roomCardsBuilt = false, goalsDirty = false, quickTimer = 0;
+// Quick controls apply by themselves, as in Home Assistant; the detailed settings wait for the save bar.
+function goalsChanged(quick) {
+  clearTimeout(quickTimer);
+  if (quick && !goalsDirty) {
+    $("goalstat").textContent = "saving…";
+    quickTimer = setTimeout(applyGoals, 600);
+    return;
+  }
+  goalsDirty = true;
+  $("savebar").hidden = false;
+}
+function buildRoomCards(names, zoneNames) {
+  const c = $("roomcards"); c.textContent = "";
+  names.forEach((name, i) => {
+    const controlled = zoneNames.includes(name), card = el("div", "room"), head = el("div", "room-h"), row = el("div", "room-t");
+    const title = el("button", "", name); title.type = "button"; title.title = "Show this room";
+    title.onclick = () => { roomSel = i; showTab("rooms"); };
+    head.append(title); head.append(el("span", controlled ? "tag" : "tag off", controlled ? "MPC" : "no thermostat"));
+    const value = el("strong"); value.id = "meas-" + i; row.append(value);
+    if (controlled) {
+      const step = el("div", "step"), input = el("input");
+      input.id = "g-" + name; input.type = "number"; input.step = "0.5"; input.value = String(MODE_BASE[name] ?? 21);
+      input.setAttribute("aria-label", `Wanted temperature ${name}`);
+      input.onchange = () => goalsChanged(true);
+      const button = (text, delta, label) => {
+        const b = el("button", "", text); b.type = "button"; b.setAttribute("aria-label", `${label} ${name}`);
+        b.onclick = () => { input.value = (parseFloat(input.value || "21") + delta).toFixed(1); goalsChanged(true); };
+        return b;
+      };
+      step.append(button("−", -0.5, "Cooler:")); step.append(input); step.append(button("+", 0.5, "Warmer:"));
+      row.append(step);
+    }
+    const info = el("p"); info.id = "info-" + i;
+    const spark = el("canvas"); spark.id = "spark-" + i; bindHover(spark);
+    [head, row, info, spark].forEach(part => card.append(part));
+    c.append(card);
   });
-  Array.from(c.querySelectorAll("button[data-r]")).forEach(b => { b.onclick = () => {
-    const inp = $("g-" + b.getAttribute("data-r"));
-    inp.value = (parseFloat(inp.value || "21") + parseFloat(b.getAttribute("data-d"))).toFixed(1);
-  }; });
   roomCardsBuilt = true;
 }
-function setMode(m) {
+function markMode(m) {
   currentMode = m;
-  ["mb-eco", "mb-comfort", "mb-boost"].forEach(id => $(id).classList.toggle("on", id === "mb-" + m));
+  ["eco", "comfort", "boost"].forEach(name => $("mb-" + name).setAttribute("aria-pressed", String(name === m)));
+}
+function setMode(m) {
+  markMode(m);
   Object.keys(MODE_BASE).forEach(r => { const inp = $("g-" + r); if (inp) inp.value = (MODE_BASE[r] + MODE_OFF[m]).toFixed(1); });
+  goalsChanged(true);
 }
 $("mb-eco").onclick = () => setMode("eco");
 $("mb-comfort").onclick = () => setMode("comfort");
 $("mb-boost").onclick = () => setMode("boost");
+function markPresence(value) {
+  $("g-presence").value = value;
+  $("pb-home").setAttribute("aria-pressed", String(value === "home"));
+  $("pb-away").setAttribute("aria-pressed", String(value !== "home"));
+}
+$("pb-home").onclick = () => { markPresence("home"); goalsChanged(true); };
+$("pb-away").onclick = () => { markPresence("away"); goalsChanged(true); };
+["g-preheat", "g-precool"].forEach(id => { $(id).onchange = () => goalsChanged(true); });
+$("btn-revert").onclick = () => { goalsDirty = false; $("savebar").hidden = true; loadGoals(); };
 let currentCase = null;
 function updateSlotLimit() {
   const profile = $("g-battery_profile").value;
@@ -529,12 +719,12 @@ async function loadGoals() {
   ["preheat", "precool", "ev_enabled", "ev_connected", "battery_enabled", "battery_ev_from_battery", "battery_charge_positive"]
     .forEach(k => { const el = $("g-" + k); if (el && g[k] != null) el.checked = !!g[k]; });
   (g.ev_days || []).forEach((enabled, i) => { $("g-ev_day_" + i).checked = enabled; });
-  if (g.presence) $("g-presence").value = g.presence;
+  markPresence(g.presence || "home");
   loadDeviceControls();
   updateSlotLimit();
-  if (g.mode && MODE_OFF[g.mode] != null) setMode(g.mode);
+  markMode(MODE_OFF[g.mode] != null ? g.mode : "comfort");      // the button only: the rooms keep their own values
 }
-$("btn-apply").onclick = async () => {
+async function applyGoals() {
   if (!currentCase) { $("goalstat").textContent = "case is not loaded"; return; }
   const scenario = $("g-scenario").value || null;
   const scenarioChanged = currentCase.scenario !== scenario;
@@ -570,10 +760,12 @@ $("btn-apply").onclick = async () => {
     devices: { ...currentCase.devices, battery, ev, ...deviceControlsPayload() } };
   try {
     const r = await (await fetch("/api/case", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) })).json();
-    if (r.ok) currentCase = r.case;
-    $("goalstat").textContent = r.ok ? (scenarioChanged ? "applied — restart to use the new scenario ✓" : "applied — active from the next cycle ✓") : (r.error || "failed");
-  } catch (e) { $("goalstat").textContent = "fout: " + e; }
-};
+    if (r.ok) { currentCase = r.case; goalsDirty = false; $("savebar").hidden = true; }
+    $("goalstat").textContent = r.ok ? (scenarioChanged ? "applied ✓ — start a new run to use the new scenario" : "applied ✓ — active from the next cycle") : (r.error || "failed");
+  } catch (e) { $("goalstat").textContent = "could not save: " + e; }
+}
+$("btn-apply").onclick = applyGoals;
+document.querySelectorAll('[data-tabs="goals"] input,[data-tabs="goals"] select').forEach(field => field.addEventListener("input", () => goalsChanged(false)));
 
 let boptestSchema = null, boptestScenarios = {}, boptestConnected = false, boptestSweepConnected = false;
 let boptestJob = null, boptestStarting = false, boptestPollCount = 0;
@@ -586,10 +778,11 @@ async function boptestRequest(path, options = {}) {
   return result;
 }
 function updateBoptestButton() {
+  $("b-offline").hidden = boptestConnected; $("b-form").hidden = !boptestConnected;
   const busy = boptestStarting || boptestJob !== null;
   $("b-run").disabled = !boptestConnected || busy;
   $("b-sweep").disabled = !boptestConnected || !boptestSweepConnected || busy;
-  $("b-run").textContent = boptestJob ? "● BOPTEST running…" : boptestStarting ? "starting…" : "▶ start BOPTEST";
+  $("b-run").textContent = boptestJob ? "● Running…" : boptestStarting ? "Starting…" : "▶ Start";
 }
 function fillBoptestSelect(id, values, selected) {
   const select = $(id), previous = select.value;
@@ -605,6 +798,35 @@ function applyBoptestScenario() {
   const spec = boptestScenarios[$("b-scenario").value] || {};
   [["b-start-day", "start_day"], ["b-ident-days", "ident_days"], ["b-eval-days", "eval_days"]]
     .forEach(([id, key]) => { if (spec[key] != null) $(id).value = spec[key]; });
+}
+function buildSweepChips() {
+  const box = $("b-sweep-chips"); box.textContent = "";
+  Array.from($("b-sweep-scenarios").options).forEach(option => {
+    const chip = el("button", "chip", option.textContent); chip.type = "button";
+    chip.setAttribute("aria-pressed", String(!!option.selected));
+    chip.onclick = () => { option.selected = !option.selected; chip.setAttribute("aria-pressed", String(option.selected)); };
+    box.append(chip);
+  });
+}
+function renderBoptestRunList(runs) {
+  const target = $("b-runlist"), compare = $("b-compare-runs"); target.textContent = "";
+  if (!runs.length) { target.append(el("div", "note", "no stored runs yet")); return; }
+  const table = el("table"), head = el("tr"), body = el("tbody");
+  ["Building", "Scenario", "When", "Result", "Compare", ""].forEach(text => head.append(el("th", "", text)));
+  body.append(head);
+  runs.forEach(run => {
+    const line = el("tr"), option = Array.from(compare.options).find(o => o.value === run.run_id);
+    const done = run.status === "complete", pick = el("input"), open = el("button", "btn", "Open");
+    line.append(el("td", "", run.case_name || "unknown"), el("td", "", run.scenario || "–"));
+    line.append(el("td", "", run.created_at ? fmtDT(Date.parse(run.created_at) / 1000) : "–"));
+    line.append(el("td", !done ? "" : run.report_ok === false ? "poor" : "good", !done ? run.status : run.report_ok === false ? "✗ gate or report failed" : "✓ OK"));
+    pick.type = "checkbox"; pick.disabled = !done; pick.checked = !!option?.selected; pick.setAttribute("aria-label", `Compare ${run.run_id}`);
+    pick.onchange = () => { if (option) option.selected = pick.checked; };
+    open.type = "button"; open.onclick = () => { $("b-runs").value = run.run_id; loadBoptestRun(run.run_id); $("b-status").scrollIntoView({ block: "center" }); };
+    [pick, open].forEach(control => { const cell = el("td"); cell.append(control); line.append(cell); });
+    body.append(line);
+  });
+  table.append(body); target.append(table);
 }
 async function loadBoptestOptions() {
   $("b-connection").textContent = "connecting to MCP…";
@@ -628,6 +850,7 @@ async function loadBoptestOptions() {
       if (spec.maximum != null) $(id).max = spec.maximum;
     });
     applyBoptestScenario();
+    buildSweepChips();
     boptestConnected = true;
     $("b-connection").textContent = `MCP connected · ${$("b-testcase").options.length} cases · ${Object.keys(boptestScenarios).length} scenarios`;
   } catch (e) {
@@ -647,7 +870,7 @@ async function refreshBoptestRuns() {
     (data.runs || []).forEach(run => {
       const option = document.createElement("option");
       option.value = run.run_id;
-      option.textContent = `${run.created_at || run.run_id} · ${run.case_name || "unknown"} · ${run.status}${run.report_ok === false ? " · report/gate failed" : ""}`;
+      option.textContent = `${run.created_at || run.run_id} · ${boptestName(run)} · ${run.status}${run.report_ok === false ? " · report/gate failed" : ""}`;
       select.append(option);
       const compareOption = option.cloneNode(true);
       compareOption.disabled = run.status !== "complete";
@@ -655,6 +878,7 @@ async function refreshBoptestRuns() {
     });
     if (Array.from(select.options).some(option => option.value === previous)) select.value = previous;
     Array.from(compare.options).forEach(option => { option.selected = compared.includes(option.value) && !option.disabled; });
+    renderBoptestRunList(data.runs || []);
     boptestConnected = true;
     $("b-connection").textContent = `MCP connected · ${data.total ?? data.runs?.length ?? 0} stored runs`;
   } catch (e) {
@@ -663,6 +887,7 @@ async function refreshBoptestRuns() {
   }
   updateBoptestButton();
 }
+const boptestName = run => [run.case_name || "unknown", run.scenario].filter(Boolean).join(" · ");
 const boptestFmt = (value, digits = 2) => value == null || !Number.isFinite(Number(value)) ? "–" : Number(value).toFixed(digits);
 function boptestLog(entries) {
   return Array.isArray(entries) && entries.length ? entries.map(entry => JSON.stringify(entry)).join("\n") : "no log entries";
@@ -671,19 +896,16 @@ function renderBoptestRun(run) {
   const report = run.report || {}, base = report.baseline || {}, mpc = report.mpc || {};
   $("b-status").textContent = `run ${run.run_id} · ${run.status} · ${run.case_name || report.testcase || "unknown"} · report ok=${report.ok ?? run.report_ok ?? "–"}${run.log_tail ? " · bounded log tails" : ""}`;
   const cards = [
-    ["cost EUR", base.cost_eur, mpc.cost_eur, report.delta_cost_pct, "%"],
-    ["energy kWh", base.energy_kwh, mpc.energy_kwh, report.delta_energy_pct, "%"],
-    ["electric kWh", base.kwh, mpc.kwh, null, "kWh"],
-    ["comfort under Kh", base.kh_under, mpc.kh_under, null, "Kh"],
-    ["comfort over Kh", base.kh_over, mpc.kh_over, null, "Kh"],
+    ["cost", "EUR", base.cost_eur, mpc.cost_eur], ["energy", "kWh", base.energy_kwh, mpc.energy_kwh], ["electricity", "kWh", base.kwh, mpc.kwh],
+    ["too cold", "K·h", base.kh_under, mpc.kh_under], ["too warm", "K·h", base.kh_over, mpc.kh_over],
   ];
   const kpis = $("b-kpis"); kpis.innerHTML = "";
-  cards.forEach(([label, before, after, delta, unit]) => {
-    const card = document.createElement("div"); card.className = "stat";
-    let change = "";
-    if (delta != null && Number.isFinite(Number(delta))) change = ` (${Number(delta).toFixed(1)}${unit})`;
-    else if (before != null && after != null && Number.isFinite(Number(before)) && Number.isFinite(Number(after))) change = ` (${(Number(after) - Number(before)).toFixed(2)} ${unit})`;
-    card.textContent = `${label}: ${boptestFmt(before)} → ${boptestFmt(after)}${change}`;
+  cards.forEach(([label, unit, before, after]) => {
+    if (before == null || after == null) return;
+    const card = el("div", "stat"), delta = Number(after) - Number(before), hours = unit === "K·h";
+    const change = hours || Math.abs(before) < .005 ? `${signed(delta, 2)} ${unit}` : `${signed(100 * delta / Math.abs(before), 1)} %`;
+    card.append(el("b", Math.abs(delta) < .005 ? "" : delta < 0 ? "good" : "poor", change));
+    card.append(el("span", "", `${label}: ${boptestFmt(before)} → ${boptestFmt(after)} ${unit}`));
     kpis.append(card);
   });
   const fit = report.fit || {}, fitGate = fit.gate || {};
@@ -712,7 +934,7 @@ function boptestComparisonRows(comparison) {
   return (comparison.runs || []).map(run => {
     const cost = run.contract_cost || run.report_cost, energy = run.electric_energy || run.energy;
     const comfort = run.comfort || {};
-    return {run, title:`${run.case_name || "unknown"} · ${run.run_id}`,
+    return {run, title:`${boptestName(run)} · ${run.run_id}`,
       costText:`${boptestMetric(cost)} · ${cost?.basis || "no aligned cost"}`,
       energyText:`${boptestMetric(energy)} · ${energy?.basis || "–"}`,
       comfortText:boptestComfortText(comfort),
@@ -727,7 +949,7 @@ function renderBoptestComparison(comparison) {
   cards.innerHTML = "";
   rows.forEach(row => {
     const card = document.createElement("div");
-    card.className = "stat"; card.style.whiteSpace = "pre-wrap"; card.style.maxWidth = "460px";
+    card.className = "stat"; card.style.whiteSpace = "pre-wrap";
     card.textContent = `${row.title}\n${row.costText}\n${row.energyText}\n${row.comfortText}`;
     cards.append(card);
     lines.push(row.title, `  semantics: ${row.semantics}`, `  cost: ${row.costText}`,
@@ -739,7 +961,7 @@ function renderBoptestComparison(comparison) {
       costText = boptestMetric(a.contract_cost || a.report_cost),
       energyText = boptestMetric(a.electric_energy || a.energy), comfortText = boptestComfortText(a.comfort),
       semantics = `${a.cost_basis} · ${a.thermal_trajectories}`;
-    card.className = "stat"; card.style.whiteSpace = "pre-wrap"; card.style.maxWidth = "460px";
+    card.className = "stat"; card.style.whiteSpace = "pre-wrap";
     card.textContent = `aggregate · ${a.run_count ?? "?"} identical-case runs\ncost: ${costText}\nenergy: ${energyText}\ncomfort: ${comfortText}\n${semantics}`;
     cards.append(card);
     lines.unshift(`aggregate · ${a.run_count ?? "?"} identical-case runs · aligned final endpoints only`,
@@ -855,6 +1077,7 @@ async function pollBoptestJob() {
 }
 $("b-scenario").onchange = applyBoptestScenario;
 $("b-refresh").onclick = refreshBoptestRuns;
+$("b-retry").onclick = () => { loadBoptestOptions(); refreshBoptestRuns(); };
 $("b-runs").onchange = () => { if ($("b-runs").value) loadBoptestRun($("b-runs").value); };
 $("b-compare").onclick = compareBoptestRuns;
 $("b-export-json").onclick = exportBoptestComparisonJson;
@@ -909,82 +1132,151 @@ $("b-sweep").onclick = () => {
   });
 };
 
+// ---- charts: one y-axis each, with a tooltip that reads every series at the pointer
+const PAD = { l: 46, r: 12, t: 18, b: 22 }, FONT = "11px Roboto, sans-serif";
+const shown = id => $(id).clientWidth > 0;               // blocks on another tab have no width: skip them
 function canvas(id, h) {
   const c = $(id), dpr = window.devicePixelRatio || 1;
-  c.width = c.clientWidth * dpr; c.height = h * dpr;
+  c.width = c.clientWidth * dpr; c.height = h * dpr; c.style.height = h + "px";
   const x = c.getContext("2d"); x.setTransform(dpr, 0, 0, dpr, 0, 0);
-  x.clearRect(0, 0, c.clientWidth, h);
+  x.clearRect(0, 0, c.clientWidth, h); x.font = FONT;
   return [x, c.clientWidth, h];
 }
-function scales(rows, key, w, h, pad) {
-  const vs = rows.map(r => Array.isArray(r[key]) ? null : r[key]).filter(v => v != null);
-  if (!vs.length) return null;
-  const lo = Math.min(...vs), hi = Math.max(...vs), span = (hi - lo) || 1;
-  const x0 = pad.l, x1 = w - pad.r, y0 = pad.t, y1 = h - pad.b;
+function frame(rows, values, w, h, opts = {}) {
+  const pad = { ...PAD, ...(opts.pad || {}) };
+  let lo = Infinity, hi = -Infinity;
+  for (const v of values) if (Number.isFinite(v)) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+  if (lo > hi || !rows.length) return null;
+  if (opts.zero) { lo = Math.min(0, lo); hi = Math.max(0, hi); }
+  const span = Math.max(hi - lo, opts.minSpan || 0) || Math.abs(hi) * .1 || 1, mid = (lo + hi) / 2;
+  if (hi - lo < span) { if (opts.zero) hi = lo + span; else { lo = mid - span / 2; hi = mid + span / 2; } }
+  if (!(opts.zero && lo === 0)) lo -= span * .06;
+  if (!(opts.zero && hi === 0)) hi += span * .06;
+  const x0 = pad.l, x1 = Math.max(pad.l + 1, w - pad.r), y0 = pad.t, y1 = h - pad.b;
   const k0 = rows[0].k, k1 = rows[rows.length - 1].k;
-  const X = k => x0 + (x1 - x0) * (k - k0) / Math.max(1, k1 - k0);
-  const Y = v => y1 - (y1 - y0) * (v - lo) / span;
-  return { lo: lo - span * 0.05, hi: hi + span * 0.05, X, Y, x0, x1, y0, y1, w, h };
+  return { lo, hi, x0, x1, y0, y1, w, h, X: k => x0 + (x1 - x0) * (k - k0) / Math.max(1, k1 - k0),
+           Y: v => y1 - (y1 - y0) * (v - lo) / (hi - lo) };
 }
-function axes(x, s, yLabel, rows, xTicks = 6) {
-  x.strokeStyle = "#33404d"; x.fillStyle = "#8fa1b3"; x.font = "10px sans-serif"; x.lineWidth = 1;
-  for (let i = 0; i <= 4; i++) {
-    const v = s.lo + (s.hi - s.lo) * i / 4, y = s.Y(v);
+function niceTicks(lo, hi, count) {
+  const raw = (hi - lo) / count, mag = 10 ** Math.floor(Math.log10(raw)), f = raw / mag;
+  const step = (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * mag, ticks = [];
+  for (let i = Math.ceil(lo / step - 1e-9); i * step <= hi + step * 1e-9; i++) ticks.push(i * step);
+  return { ticks, digits: Math.max(0, -Math.floor(Math.log10(step) + 1e-9)) };
+}
+function timeTicks(t0, t1, count) {                      // on whole hours or midnights
+  const span = Math.max(1, t1 - t0), steps = [1, 2, 3, 6, 12, 24, 48, 96, 168, 336, 720].map(h => h * HOUR);
+  const step = steps.find(s => span / s <= count) || Math.ceil(span / count / (24 * HOUR)) * 24 * HOUR;
+  const offset = new Date(t0 * 1000).getTimezoneOffset() * 60, ticks = [];
+  for (let t = Math.ceil((t0 - offset) / step) * step + offset; t <= t1; t += step) ticks.push(t);
+  return { ticks, step };
+}
+function axes(x, s, unit, rows, yCount = 4) {
+  x.strokeStyle = V("--line"); x.fillStyle = V("--dim"); x.font = FONT; x.lineWidth = 1; x.textAlign = "right";
+  const { ticks, digits } = yCount ? niceTicks(s.lo, s.hi, yCount) : { ticks: [], digits: 0 };
+  ticks.forEach(v => {
+    const y = Math.round(s.Y(v)) + .5;
     x.beginPath(); x.moveTo(s.x0, y); x.lineTo(s.x1, y); x.stroke();
-    x.fillText(num(v, s.hi - s.lo > 20 ? 0 : 1), 2, y + 3);
-  }
-  const spanT = rows.length > 1 ? (rows[rows.length - 1].t - rows[0].t) : 0;
-  const nt = Math.max(2, Math.min(xTicks, Math.floor((s.x1 - s.x0) / 85)));
-  x.textAlign = "center";
-  for (let i = 0; i <= nt; i++) {
-    const ri = Math.min(rows.length - 1, Math.round((rows.length - 1) * i / nt));
-    const X = s.X(rows[ri].k);
-    x.strokeStyle = "#2a3642"; x.beginPath(); x.moveTo(X, s.y0); x.lineTo(X, s.y1); x.stroke();
-    x.fillStyle = "#8fa1b3";
-    x.fillText(spanT < 4 * 86400 ? fmtDT(rows[ri].t) : fmtT(rows[ri].t), X, s.h - 5);
-  }
+    x.fillText(num(v, digits), s.x0 - 6, y + 4);
+  });
   x.textAlign = "left";
-  if (yLabel) { x.save(); x.translate(10, (s.y0 + s.y1) / 2); x.rotate(-Math.PI / 2); x.textAlign = "center"; x.fillText(yLabel, 0, 0); x.restore(); }
+  if (unit) x.fillText(unit, 2, 11);
+  const first = rows[0], last = rows[rows.length - 1];
+  if (!first || first.t == null || last.t <= first.t) return;
+  const time = timeTicks(first.t, last.t, Math.max(2, Math.floor((s.x1 - s.x0) / 62)));
+  x.textAlign = "center";
+  time.ticks.forEach(t => {
+    const X = s.X(first.k + (last.k - first.k) * (t - first.t) / (last.t - first.t));
+    if (X < s.x0 + 14 || X > s.x1 - 12) return;
+    const midnight = time.step >= 24 * HOUR || fmtH(t) === "00:00";
+    x.fillText(midnight ? fmtT(t) : fmtH(t), X, s.h - 6);
+  });
+  x.textAlign = "left";
 }
-function rlabels(x, s, lo, hi) {
-  x.fillStyle = "#8fa1b3"; x.font = "10px sans-serif"; x.textAlign = "left";
-  for (let i = 0; i <= 4; i++) { const v = lo + (hi - lo) * i / 4; x.fillText(num(v, hi - lo > 20 ? 0 : 1), s.x1 + 4, s.Y(v) + 3); }
-}
-function line(x, s, rows, key, color, width = 1.6, dash = null) {
-  x.strokeStyle = color; x.lineWidth = width; x.setLineDash(dash || []); x.beginPath();
-  let started = false;
-  rows.forEach(r => { const v = r[key]; if (v == null || Array.isArray(v)) return; const X = s.X(r.k), Y = s.Y(v); started ? x.lineTo(X, Y) : x.moveTo(X, Y); started = true; });
+function drawLine(x, s, rows, l) {
+  x.strokeStyle = l.color; x.lineWidth = l.width || 2; x.lineJoin = "round"; x.setLineDash(l.dash || []); x.beginPath();
+  let previous = null;
+  rows.forEach(r => {
+    const v = l.get(r);
+    if (!Number.isFinite(v)) { previous = null; return; }
+    const X = s.X(r.k), Y = s.Y(v);
+    if (previous == null) x.moveTo(X, Y);
+    else { if (l.step) x.lineTo(X, previous); x.lineTo(X, Y); }
+    previous = Y;
+  });
   x.stroke(); x.setLineDash([]);
 }
-function lineArr(x, s, rows, key, zi, color, width = 1.4) {
-  x.strokeStyle = color; x.lineWidth = width; x.beginPath();
-  let started = false;
-  rows.forEach(r => { const a = r[key]; if (!a || a[zi] == null) return; const X = s.X(r.k), Y = s.Y(a[zi]); started ? x.lineTo(X, Y) : x.moveTo(X, Y); started = true; });
-  x.stroke();
+function fillBetween(x, s, rows, top, bottom, color) {   // clipped to the plot: a wide band must not set the scale
+  const clip = v => Math.max(s.y0, Math.min(s.y1, s.Y(v))), valid = rows.filter(r => Number.isFinite(top(r)) && Number.isFinite(bottom(r)));
+  if (valid.length < 2) return;
+  x.fillStyle = color; x.beginPath();
+  valid.forEach((r, i) => i ? x.lineTo(s.X(r.k), clip(top(r))) : x.moveTo(s.X(r.k), clip(top(r))));
+  [...valid].reverse().forEach(r => x.lineTo(s.X(r.k), clip(bottom(r))));
+  x.closePath(); x.fill();
 }
-function arrScales(rows, key, zi, w, h, pad) {
-  const vs = rows.map(r => r[key]?.[zi]).filter(v => v != null);
-  if (!vs.length) return null;
-  const lo = Math.min(...vs), hi = Math.max(...vs), span = (hi - lo) || 1;
-  const x0 = pad.l, x1 = w - pad.r, y0 = pad.t, y1 = h - pad.b;
-  const k0 = rows[0].k, k1 = rows[rows.length - 1].k;
-  return { lo: lo - span * 0.08, hi: hi + span * 0.08, X: k => x0 + (x1 - x0) * (k - k0) / Math.max(1, k1 - k0),
-           Y: v => y1 - (y1 - y0) * (v - lo) / span, x0, x1, y0, y1, w, h };
-}
-function hline(x, s, v, color, dash = [5, 4]) {
-  x.strokeStyle = color; x.setLineDash(dash); x.beginPath();
-  x.moveTo(s.x0, s.Y(v)); x.lineTo(s.x1, s.Y(v)); x.stroke(); x.setLineDash([]);
-}
-function stackArea(x, s, rows, keys, colors) {   // positive components stacked upward from 0
-  const cum = rows.map(() => 0);
-  keys.forEach((k, ki) => {
-    x.fillStyle = colors[ki]; x.beginPath();
-    x.moveTo(s.X(rows[0].k), s.Y(cum[0]));
-    rows.forEach((r, i) => { cum[i] += (r[k] || 0); x.lineTo(s.X(r.k), s.Y(cum[i])); });
-    for (let i = rows.length - 1; i >= 0; i--) { const c = cum[i] - (rows[i][k] || 0); x.lineTo(s.X(rows[i].k), s.Y(c)); cum[i] = c; }
-    x.closePath(); x.fill();
+function fillStack(x, s, rows, parts) {                  // stacked from zero, in the given order
+  let base = rows.map(() => 0);
+  parts.forEach(part => {
+    const top = rows.map((r, i) => base[i] + (part.get(r) || 0));
+    x.fillStyle = part.color; x.beginPath();
+    rows.forEach((r, i) => i ? x.lineTo(s.X(r.k), s.Y(top[i])) : x.moveTo(s.X(r.k), s.Y(top[i])));
+    for (let i = rows.length - 1; i >= 0; i--) x.lineTo(s.X(rows[i].k), s.Y(base[i]));
+    x.closePath(); x.fill(); base = top;
   });
 }
+function hline(x, s, v, color, label = "") {
+  if (v < s.lo || v > s.hi) return;
+  x.strokeStyle = color; x.lineWidth = 1.2; x.setLineDash([5, 4]); x.beginPath();
+  x.moveTo(s.x0, s.Y(v)); x.lineTo(s.x1, s.Y(v)); x.stroke(); x.setLineDash([]);
+  if (label) { x.fillStyle = V("--txt"); x.textAlign = "right"; x.fillText(label, s.x1 - 4, s.Y(v) - 5); x.textAlign = "left"; }
+}
+const charts = {};
+function chart(id, h, rows, unit, series, opts = {}) {
+  if (!shown(id)) return null;
+  const [x, w] = canvas(id, h);
+  const values = opts.values || rows.flatMap(r => series.map(l => l.get(r)));
+  const s = frame(rows, values, w, h, opts);
+  if (!s) { x.fillStyle = V("--dim"); x.fillText(opts.empty || "no data yet…", 10, 24); delete charts[id]; return null; }
+  if (opts.under) opts.under(x, s);
+  axes(x, s, unit, rows);
+  series.filter(l => !l.area).forEach(l => drawLine(x, s, rows, l));
+  if (opts.over) opts.over(x, s);
+  drawCursor(x, s, opts.cursor, rows);
+  series.forEach(l => drawCursorPoint(x, s, opts.cursor, l));
+  charts[id] = { s, rows, unit, series, cursor: opts.cursor ? opts.cursor.k : null };
+  return s;
+}
+function nearestRow(rows, s, px) {
+  let best = null, distance = Infinity;
+  rows.forEach(r => { const d = Math.abs(s.X(r.k) - px); if (d < distance) { distance = d; best = r; } });
+  return best;
+}
+function hideTip() { $("tip").hidden = true; $("tipline").hidden = true; }
+function showTip(c, e) {
+  const ch = charts[c.id];
+  if (!ch) { hideTip(); return; }
+  const box = c.getBoundingClientRect(), row = nearestRow(ch.rows, ch.s, e.clientX - box.left);
+  if (!row) { hideTip(); return; }
+  const tip = $("tip"), rule = $("tipline"); tip.textContent = "";
+  tip.append(el("div", "", fmtDT(row.t)));
+  ch.series.forEach(l => {
+    const v = l.get(row);
+    if (!Number.isFinite(v)) return;
+    const line = el("div"), key = el("i"); key.style.background = l.color;
+    line.append(key); line.append(el("b", "", `${num(v, l.digits ?? 1)} ${ch.unit}`)); line.append(el("span", "", l.name)); tip.append(line);
+  });
+  tip.hidden = false; rule.hidden = false;
+  const X = box.left + ch.s.X(row.k), flip = X + tip.offsetWidth + 20 > window.innerWidth;
+  tip.style.left = Math.max(4, flip ? X - tip.offsetWidth - 12 : X + 12) + "px";
+  tip.style.top = Math.max(4, Math.min(e.clientY - 20, window.innerHeight - tip.offsetHeight - 8)) + "px";
+  rule.style.left = X + "px"; rule.style.top = box.top + ch.s.y0 + "px"; rule.style.height = ch.s.y1 - ch.s.y0 + "px";
+}
+function bindHover(c) {
+  c.addEventListener("pointermove", e => showTip(c, e));
+  c.addEventListener("pointerdown", e => showTip(c, e));
+  c.addEventListener("pointerleave", hideTip);
+}
+document.querySelectorAll("canvas[data-hover]").forEach(bindHover);
+window.addEventListener("scroll", hideTip, { passive: true });
 
 function makeWindow(lo, hi, k0, k1) {
   const min = Math.min(1, Math.max(0, k1 - k0));
@@ -1048,7 +1340,7 @@ function timelineRows() {
   return data.filter(r => r.k != null && r.t != null);
 }
 function timelineScale(rows, w) {
-  const k0 = rows[0].k, k1 = rows[rows.length - 1].k, x0 = 48, x1 = Math.max(49, w - 16);
+  const k0 = rows[0].k, k1 = rows[rows.length - 1].k, x0 = PAD.l, x1 = Math.max(PAD.l + 1, w - PAD.r);
   return { k0, k1, x0, x1, X: k => x0 + (x1 - x0) * (k - k0) / Math.max(1, k1 - k0) };
 }
 function playbackRow(rows) {
@@ -1063,8 +1355,8 @@ function updatePlaybackControls(rows) {
   scrubber.value = String(playbackIndex == null ? Math.max(0, rows.length - 1) : playbackIndex);
   scrubber.disabled = rows.length === 0;
   const atEnd = playbackIndex != null && playbackIndex >= rows.length - 1;
-  $("btn-playback").textContent = playbackPlaying ? "⏸ pause playback" :
-    atEnd ? "↻ replay from start" : playbackIndex == null ? "▶ play history" : "▶ resume playback";
+  $("btn-playback").textContent = playbackPlaying ? "⏸ Pause playback" :
+    atEnd ? "↻ From the start" : playbackIndex == null ? "▶ Play history" : "▶ Continue";
   const cursor = playbackRow(rows);
   $("playback-status").textContent = cursor ?
     `${playbackPlaying ? "▶ playing" : "❚❚ paused"} · cycle ${cursor.k + 1}/${cursor.n} · ${fmtDT(cursor.t)} · ${playbackSpeed} sim h/s` :
@@ -1118,31 +1410,29 @@ function drawCursor(x, s, cursor, rows) {
   if (!s || !cursor || !rows.length || cursor.k < rows[0].k || cursor.k > rows[rows.length - 1].k) return;
   const X = s.X(cursor.k);
   if (X < s.x0 || X > s.x1) return;
-  x.strokeStyle = V("--pv"); x.lineWidth = 1.2; x.setLineDash([4, 3]);
-  x.beginPath(); x.moveTo(X, s.y0); x.lineTo(X, s.y1); x.stroke(); x.setLineDash([]);
-  x.fillStyle = V("--pv"); x.fillRect(X - 2, s.y0, 4, 4);
+  x.strokeStyle = V("--txt"); x.lineWidth = 1; x.setLineDash([]);
+  x.beginPath(); x.moveTo(X, s.y0); x.lineTo(X, s.y1); x.stroke();
 }
-function drawCursorPoint(x, s, cursor, key, color) {
-  if (!s || !cursor || !Number.isFinite(cursor[key])) return;
-  x.fillStyle = color; x.fillRect(s.X(cursor.k) - 2.5, s.Y(cursor[key]) - 2.5, 5, 5);
+function drawCursorPoint(x, s, cursor, l) {
+  const v = cursor && !l.area ? l.get(cursor) : null;
+  if (!s || !Number.isFinite(v)) return;
+  x.fillStyle = V("--panel"); x.fillRect(s.X(cursor.k) - 5, s.Y(v) - 5, 10, 10);
+  x.fillStyle = l.color; x.fillRect(s.X(cursor.k) - 3, s.Y(v) - 3, 6, 6);
 }
 function renderTimeline(rows) {
-  const [x, w, h] = canvas("c-timeline", 82), scale = timelineScale(rows, w), R = thin(rows);
-  const y0 = 8, y1 = h - 22, values = R.map(r => r.grid_w).filter(v => v != null && Number.isFinite(v));
-  const lo = values.length ? Math.min(...values) : 0, hi = values.length ? Math.max(...values) : 1;
-  const span = (hi - lo) || 1, ylo = lo - span * .05, yhi = hi + span * .05;
-  const s = { ...scale, lo: ylo, hi: yhi, Y: v => y1 - (y1 - y0) * (v - ylo) / (yhi - ylo),
-              y0, y1, w, h };
-  axes(x, s, "W", R, 8);
-  line(x, s, R, "grid_w", V("--grid"), 1.2);
+  if (!shown("c-timeline")) return;
+  const [x, w, h] = canvas("c-timeline", 64), scale = timelineScale(rows, w), R = thin(rows);
+  const framed = frame(R, R.map(r => r.grid_w / 1000), w, h, { pad: { t: 6 } });
+  if (!framed) return;
+  const s = { ...framed, ...scale };
+  axes(x, s, "", R, 0);
+  drawLine(x, s, R, { get: r => r.grid_w / 1000, color: V("--dim"), width: 1.3 });
   const win = timeWindow || { lo: scale.k0, hi: scale.k1 }, a = scale.X(win.lo), b = scale.X(win.hi);
-  x.fillStyle = "rgba(28,38,48,.68)";
-  if (a > scale.x0) x.fillRect(scale.x0, y0, a - scale.x0, y1 - y0);
-  if (b < scale.x1) x.fillRect(b, y0, scale.x1 - b, y1 - y0);
-  x.fillStyle = "rgba(110,168,254,.16)";
-  x.fillRect(a, y0, Math.max(1, b - a), y1 - y0);
-  x.fillStyle = V("--plan");
-  x.fillRect(a - 2, y0, 4, y1 - y0); x.fillRect(b - 2, y0, 4, y1 - y0);
+  x.fillStyle = V("--mask");
+  if (a > s.x0) x.fillRect(s.x0, s.y0, a - s.x0, s.y1 - s.y0);
+  if (b < s.x1) x.fillRect(b, s.y0, s.x1 - b, s.y1 - s.y0);
+  x.fillStyle = V("--accent");
+  x.fillRect(a - 1.5, s.y0, 3, s.y1 - s.y0); x.fillRect(b - 1.5, s.y0, 3, s.y1 - s.y0);
   drawCursor(x, s, playbackRow(rows), rows);
 }
 function pointerPosition(c, e, rows) {
@@ -1242,101 +1532,6 @@ function renderBatteryTelemetry(t) {
   target.textContent = lines.join("\n");
 }
 
-function renderOutlookDetails(o) {
-  const b = o?.battery || null;
-  const [x, w, h] = canvas("c-outlook-battery", 180);
-  const soc = b?.soc_kwh || [], floor = b?.floor_kwh || [], reasons = b?.reasons || [], power = b?.plan_w || [];
-  const n = Math.max(0, Math.min(soc.length, floor.length, o?.n ?? soc.length));
-  const t0 = o?.t0 ?? o?.t ?? 0, step = o?.step_s || 3600;
-  const rows = Array.from({length:n}, (_, i) => ({k:i, t:t0 + i * step, soc:soc[i], floor:floor[i]}));
-  $("outlook-battery").textContent = b ? [
-    `mode ${b.mode ?? "–"} · capacity ${num(b.cap_kwh, 1)} kWh · end SoC ${num(b.end_soc_kwh, 1)} kWh · planned saving ${num(b.week_saving_eur, 2)} €`,
-    `cost without / with ${num(b.cost_without_eur, 2)} / ${num(b.cost_with_eur, 2)} € · backup ${num(b.backup_hours, 1)} h · EV reserve ${num(b.reserve_ev_kwh, 1)} kWh · flex reserve ${num(b.reserve_flex_kwh, 1)} kWh · grid cap ${num(b.grid_cap_w, 0)} W`,
-    "planned battery economics; not realized savings or measured SoC",
-  ].join("\n") : "no battery plan in this outlook";
-  $("outlook-battery-reasons").textContent = reasons.length ?
-    `first ${Math.min(24, reasons.length)} h · time · planned power · reason\n` + reasons.slice(0, 24).map((r, i) =>
-      `${fmtDT(t0 + i * step)} · ${num(power[i], 0)} W · ${r || "–"}`).join("\n") :
-    b ? "no hourly reasons in this outlook" : "";
-  const pareto = o?.pareto || {}, profiles = pareto.rows || [];
-  $("outlook-pareto").textContent = profiles.length ?
-    `planned ${o?.plan_h ?? "?"} h · active marked * · plan terms, not realized savings or comfort\n` +
-    `profile · kWh · € · under / preference / over K·h · starts · CO₂ max\n` + profiles.map(r =>
-      `${r.profile}${r.active ? " *" : ""} · ${num(r.kwh, 2)} · ${num(r.energie, 2)} · ${num(r.kh_onder, 2)} / ${num(r.kh_voorkeur, 2)} / ${num(r.kh_boven, 2)} · ${num(r.starts, 0)} · ${r.co2_max == null ? "–" : num(r.co2_max, 0)}`
-    ).join("\n") : pareto.error ? `profile comparison error: ${pareto.error}` : "no profile comparison in this outlook";
-  const tradeoff = b?.tradeoff || {}, points = tradeoff.points || [];
-  $("outlook-tradeoff").textContent = points.length ?
-    `battery trade-off · planned economic result\ncurrent trading ${num(tradeoff.current?.trading, 2)} · safety ${num(tradeoff.current?.safety_pct, 1)} %\n` +
-    points.map(p => `trading ${num(p.trading, 2)} · safety ${num(p.safety_pct, 0)}% · saving ${num(p.saving_eur, 2)} € · kept ${num(p.kept_kwh, 1)} kWh · backup ${num(p.backup_h, 1)} h · cycles ${num(p.cycles, 1)}`).join("\n") :
-    tradeoff.error ? `battery trade-off error: ${tradeoff.error}` : "";
-  const cold = o?.cold_snap, alerts = o?.comfort_alerts || o?.alerts || [], autonomy = o?.autonomy, island = o?.island || [];
-  const riskLines = [];
-  if (cold) riskLines.push(`cold snap · strength ${num(cold.strength, 2)} · min p10 ${num(cold.min_p10, 1)} °C · at +${num(cold.at_h, 0)} h · drop ${num(cold.drop_k, 1)} K`);
-  else riskLines.push("cold snap · no data");
-  riskLines.push(`comfort alerts · p10 planned minimum below setpoint · ${alerts.length} zone-days`);
-  alerts.slice(0, 12).forEach(a => riskLines.push(`  ${a.name ?? a.zone ?? "?"} · ${a.date ?? "?"} · min p10 ${num(a.min_p10, 1)} °C · setpoint ${num(a.sp, 1)} °C`));
-  if (alerts.length > 12) riskLines.push(`  … ${alerts.length - 12} more`);
-  if (autonomy) riskLines.push(`autonomy now · coast ${num(autonomy.coast_h, 1)} h · battery ${num(autonomy.hours, 1)} h · no-heat ${num(autonomy.hours_noheat, 1)} h · Tmin ${num(autonomy.t_min, 1)} °C · battery energy ${num(autonomy.battery_kwh, 1)} kWh`);
-  if (island.length) {
-    riskLines.push("grid failure at day start · date · coast p50 / p10 h · powered p50 / p10 h");
-    island.forEach(r => riskLines.push(`  ${r.date ?? "?"} · ${num(r.coast_h_p50, 1)} / ${num(r.coast_h_p10, 1)} · ${num(r.hours_p50, 1)} / ${num(r.hours_p10, 1)}`));
-  }
-  riskLines.push("planned ensemble estimates; not measured comfort, realized savings or an autonomy guarantee");
-  $("outlook-risks").textContent = o ? riskLines.join("\n") : "";
-  if (!n) {
-    x.fillStyle = V("--dim"); x.font = "12px sans-serif"; x.fillText(b ? "no SoC/floor series…" : "no battery plan…", 10, 20);
-    return;
-  }
-  const values = rows.flatMap(r => [r.soc, r.floor]).filter(v => Number.isFinite(v));
-  if (!values.length) return;
-  const lo = Math.min(0, ...values), hi = Math.max(...values, Number(b.cap_kwh) || 0), span = (hi - lo) || 1;
-  const s = {lo:lo - span * .05, hi:hi + span * .05,
-             X:k => 48 + (w - 60) * k / Math.max(1, n - 1), Y:v => h - 20 - (h - 28) * (v - lo + span * .05) / (span * 1.1),
-             x0:48, x1:w - 12, y0:8, y1:h - 20, w, h};
-  axes(x, s, "kWh", rows, 7);
-  line(x, s, rows, "floor", V("--bad"), 1.3, [5, 4]);
-  line(x, s, rows, "soc", V("--soc"), 1.8);
-}
-
-function renderOutlook() {
-  const o = plan?.outlook, [x, w, h] = canvas("c-outlook", 220);
-  renderOutlookDetails(o);
-  if (!o) {
-    $("outlook-status").textContent = "no outlook yet; enable the outlook run control";
-    $("outlook-daily").textContent = "";
-    x.fillStyle = V("--dim"); x.font = "12px sans-serif"; x.fillText("no outlook data…", 10, 20);
-    return;
-  }
-  const n = Math.min(o.n ?? 0, o.load?.p10?.length ?? 0, o.load?.p50?.length ?? 0, o.load?.p90?.length ?? 0);
-  $("outlook-status").textContent = o.error ? `outlook error: ${o.error}` :
-    `${n} h · ${o.members ?? "?"} members · made ${o.t ? fmtDT(o.t) : "unknown"} · ${o.seconds ?? "?"} s · ` +
-    `${o.week_loaded ? "week loaded" : "week missing"} · ${o.alerts?.length ?? 0} comfort alerts`;
-  const daily = o.daily || [];
-  $("outlook-daily").textContent = daily.length ? "date · p10 / p50 / p90 kWh · planned cost\n" + daily.map(d =>
-    `${d.date}${d.partial ? " (partial)" : ""} · ${num(d.p10, 1)} / ${num(d.p50, 1)} / ${num(d.p90, 1)} kWh · €${num(d.cost, 2)}`
-  ).join("\n") : "";
-  if (o.error || !n) {
-    x.fillStyle = V("--dim"); x.font = "12px sans-serif"; x.fillText(o.error || "no hourly outlook data…", 10, 20);
-    return;
-  }
-  const rows = Array.from({length:n}, (_, i) => ({
-    k:i, t:o.t0 + i * (o.step_s || 3600), p10:o.load.p10[i], p50:o.load.p50[i], p90:o.load.p90[i],
-  }));
-  const values = rows.flatMap(r => [r.p10, r.p50, r.p90]).filter(v => Number.isFinite(v));
-  if (!values.length) return;
-  const lo = Math.min(...values), hi = Math.max(...values), span = (hi - lo) || 1;
-  const ylo = lo - span * .05, yhi = hi + span * .05;
-  const x0 = 48, x1 = w - 12, y0 = 8, y1 = h - 20, k0 = rows[0].k, k1 = rows[rows.length - 1].k;
-  const s = {lo:ylo, hi:yhi, X:k => x0 + (x1 - x0) * (k - k0) / Math.max(1, k1 - k0),
-             Y:v => y1 - (y1 - y0) * (v - ylo) / (yhi - ylo), x0, x1, y0, y1, w, h};
-  axes(x, s, "W", rows, 7);
-  x.fillStyle = "rgba(110,168,254,.18)"; x.beginPath();
-  rows.forEach((r, i) => i ? x.lineTo(s.X(r.k), s.Y(r.p90)) : x.moveTo(s.X(r.k), s.Y(r.p90)));
-  [...rows].reverse().forEach(r => x.lineTo(s.X(r.k), s.Y(r.p10)));
-  x.closePath(); x.fill();
-  line(x, s, rows, "p50", V("--plan"), 1.8);
-}
-
 function renderEvTelemetry(t) {
   const target = $("ev-readback");
   if (!t) { target.textContent = "EV telemetry: waiting for the first cycle…"; return; }
@@ -1384,6 +1579,199 @@ function renderDeviceTelemetry(telemetry) {
   target.textContent = lines.join("\n\n") + "\n\nrequested vs synthetic measured; no real device I/O or guaranteed follow-up";
 }
 
+function renderOutlookDetails(o) {
+  const b = o?.battery || null;
+  const soc = b?.soc_kwh || [], floor = b?.floor_kwh || [], reasons = b?.reasons || [], power = b?.plan_w || [];
+  const n = Math.max(0, Math.min(soc.length, floor.length, o?.n ?? soc.length));
+  const t0 = o?.t0 ?? o?.t ?? 0, step = o?.step_s || 3600;
+  const rows = Array.from({length:n}, (_, i) => ({k:i, t:t0 + i * step, soc:soc[i], floor:floor[i]}));
+  $("outlook-battery").textContent = b ? [
+    `planned saving ${eur(b.week_saving_eur)} this week (${eur(b.cost_with_eur)} instead of ${eur(b.cost_without_eur)}) · mode ${b.mode ?? "–"}`,
+    `capacity ${num(b.cap_kwh, 1)} kWh · at the end ${num(b.end_soc_kwh, 1)} kWh · backup ${num(b.backup_hours, 1)} h · EV reserve ${num(b.reserve_ev_kwh, 1)} kWh · flex reserve ${num(b.reserve_flex_kwh, 1)} kWh · grid cap ${num(b.grid_cap_w, 0)} W`,
+    "planned battery economics; not realized savings or measured SoC",
+  ].join("\n") : "no battery plan in this outlook";
+  $("outlook-battery-reasons").textContent = reasons.length ?
+    reasons.slice(0, 24).map((r, i) => `${fmtDT(t0 + i * step)} · ${num(power[i], 0)} W · ${r || "–"}`).join("\n") :
+    b ? "no hourly reasons in this outlook" : "";
+  const pareto = o?.pareto || {}, profiles = pareto.rows || [];
+  if (profiles.length) {
+    fillTable("outlook-pareto", ["profile", "kWh", "€", "too cold K·h", "below wish K·h", "too warm K·h", "starts"],
+      profiles.map(r => ({on: r.active, cells: [`${r.profile}${r.active ? " *" : ""}`, num(r.kwh, 1), num(r.energie, 2),
+        num(r.kh_onder, 1), num(r.kh_voorkeur, 1), num(r.kh_boven, 1), num(r.starts, 0)]})),
+      `* active profile · planned ${o?.plan_h ?? "?"} h · plan terms, not realized savings or comfort`
+      + (pareto.reused ? ` · only the active row is new: the others are from ${fmtDT(pareto.t)} and cover an earlier period, so do not compare them to the cent` : ""));
+  } else $("outlook-pareto").textContent = pareto.error ? `profile comparison error: ${pareto.error}` : "no profile comparison in this outlook";
+  const tradeoff = b?.tradeoff || {}, points = tradeoff.points || [];
+  if (points.length) {
+    const now = tradeoff.current || {};
+    fillTable("outlook-tradeoff", ["trading", "keep at least", "saving", "kept", "backup", "cycles"],
+      points.map(p => ({on: p.trading === now.trading && p.safety_pct === now.safety_pct, cells: [num(p.trading, 2), `${num(p.safety_pct, 0)} %`,
+        eur(p.saving_eur), `${num(p.kept_kwh, 1)} kWh`, `${num(p.backup_h, 1)} h`, num(p.cycles, 1)]})),
+      `now: trading ${num(now.trading, 2)}, keep at least ${num(now.safety_pct, 0)} % · planned economic result`);
+  } else $("outlook-tradeoff").textContent = tradeoff.error ? `battery trade-off error: ${tradeoff.error}` : "no battery trade-off in this outlook";
+  const cold = o?.cold_snap, alerts = o?.comfort_alerts || o?.alerts || [], autonomy = o?.autonomy, island = o?.island || [];
+  const risks = $("outlook-risks"); risks.textContent = "";
+  if (o) {
+    const line = text => risks.append(el("div", "", text));
+    line(cold ? `cold snap · strength ${num(cold.strength, 2)} · coldest (p10) ${num(cold.min_p10, 1)} °C in ${num(cold.at_h, 0)} h · drop ${num(cold.drop_k, 1)} K` : "cold snap · no data");
+    if (autonomy) line(`autonomy now · house stays above ${num(autonomy.t_min, 0)} °C for ${num(autonomy.coast_h, 1)} h without heating · battery ${num(autonomy.hours, 1)} h with heating, ${num(autonomy.hours_noheat, 1)} h without`);
+    const perRoom = new Map();
+    alerts.forEach(a => { const name = a.name ?? a.zone ?? "?"; perRoom.set(name, [...(perRoom.get(name) || []), a]); });
+    if (alerts.length) fillTable("outlook-risks", ["may get too cold (p10)", "days", "coldest", "setpoint"], [...perRoom].map(([name, list]) => {
+      const worst = list.reduce((a, b) => b.min_p10 < a.min_p10 ? b : a);
+      return {cells:[name, String(list.length), `${num(worst.min_p10, 1)} °C`, `${num(worst.sp, 1)} °C`]};
+    }), "", true);
+    else line("no room is expected to get too cold (p10 stays above the setpoint)");
+    if (island.length) fillTable("outlook-risks", ["grid failure at day start", "house stays warm", "cautious (p10)", "with battery", "cautious (p10)"], island.map(r => ({cells:[
+      r.date ?? "?", `${num(r.coast_h_p50, 1)} h`, `${num(r.coast_h_p10, 1)} h`, `${num(r.hours_p50, 1)} h`, `${num(r.hours_p10, 1)} h`]})), "", true);
+    risks.append(el("div", "note", "planned ensemble estimates; not measured comfort, realized savings or an autonomy guarantee"));
+  }
+  chart("c-outlook-battery", 190, rows, "kWh", [
+    {name:"planned charge", color:V("--e-bat"), get:r => r.soc},
+    {name:"reserve floor", color:V("--bad"), get:r => r.floor, dash:[5, 4], width:1.4},
+  ], {zero:true, empty:b ? "no SoC/floor series…" : "no battery plan…"});
+}
+
+function renderOutlook() {
+  const o = plan?.outlook;
+  renderOutlookDetails(o);
+  if (!o) {
+    $("outlook-status").textContent = "no outlook yet; enable “7-day outlook” under New run";
+    $("outlook-daily").textContent = "";
+    chart("c-outlook", 230, [], "kW", [], {empty:"no outlook data…"});
+    return;
+  }
+  const n = Math.min(o.n ?? 0, o.load?.p10?.length ?? 0, o.load?.p50?.length ?? 0, o.load?.p90?.length ?? 0);
+  $("outlook-status").textContent = o.error ? `outlook error: ${o.error}` :
+    `${n} h ahead · ${o.members ?? "?"} members · made ${o.t ? fmtDT(o.t) : "unknown"} · ${o.alerts?.length ?? 0} comfort alerts` +
+    (o.week_loaded ? "" : " · no week of history yet, so less certain");
+  const daily = o.daily || [];
+  if (daily.length) fillTable("outlook-daily", ["day", "low", "expected", "high", "planned cost"], daily.map(d => ({cells: [
+    new Date(d.date + "T12:00").toLocaleDateString("en-GB", {weekday:"short", day:"numeric", month:"short"}) + (d.partial ? " (rest of day)" : ""),
+    `${num(d.p10, 1)} kWh`, `${num(d.p50, 1)} kWh`, `${num(d.p90, 1)} kWh`, eur(d.cost)]})), "electricity for the heat pump");
+  else $("outlook-daily").textContent = "";
+  const rows = o.error ? [] : Array.from({length:n}, (_, i) => ({
+    k:i, t:o.t0 + i * (o.step_s || 3600), p10:o.load.p10[i] / 1000, p50:o.load.p50[i] / 1000, p90:o.load.p90[i] / 1000,
+  }));
+  chart("c-outlook", 230, rows, "kW", [
+    {name:"expected (p50)", color:V("--plan"), get:r => r.p50, digits:2},
+    {name:"high (p90)", color:V("--base"), get:r => r.p90, digits:2, area:true},
+    {name:"low (p10)", color:V("--base"), get:r => r.p10, digits:2, area:true},
+  ], {empty:o.error || "no hourly outlook data…", under:(x, s) => fillBetween(x, s, rows, r => r.p90, r => r.p10, V("--cone"))});
+}
+
+// ---- heat balance: every flow of the RC model at this moment, grouped the way people talk about a house
+const HEAT_GROUPS = [["radiator", "Radiators"], ["sun", "Sun"], ["internal", "People and devices"], ["vent", "Ventilation"],
+  ["walls", "Walls and windows"], ["roof", "Roof"], ["ground", "Ground"], ["rooms", "Other rooms"],
+  ["mass", "Floors and walls"], ["unexplained", "Unexplained"]];
+const INPUT_GROUP = {radiator:"radiator", zon:"sun", intern:"internal", ventilatie:"vent"};
+const OUTSIDE_GROUP = {dak:"roof", plafond:"roof", kruipruimte:"ground"};
+function heatBalance(network) {
+  const nodes = network?.nodes || [], isRoom = id => !!nodes.find(n => n.id === id && n.inputs);
+  const balance = new Map(nodes.map(n => [n.id, {}])), house = {};
+  const add = (target, group, watt) => { target[group] = (target[group] || 0) + watt; };
+  nodes.forEach(n => Object.entries(n.inputs || {}).forEach(([name, watt]) => {
+    const group = INPUT_GROUP[name] || "unexplained";
+    add(balance.get(n.id), group, watt || 0); add(house, group, watt || 0);
+  }));
+  (network?.edges || []).forEach(e => {                  // flow is positive from a to b
+    const outside = [e.a, e.b].some(id => id === "out" || id === "attic");
+    const group = outside ? OUTSIDE_GROUP[e.kind] || "walls" : isRoom(e.a) && isRoom(e.b) ? "rooms" : "mass";
+    if (balance.has(e.a)) { add(balance.get(e.a), group, -e.flow); if (outside) add(house, group, -e.flow); }
+    if (balance.has(e.b)) { add(balance.get(e.b), group, e.flow); if (outside) add(house, group, e.flow); }
+  });
+  const net = flows => Object.values(flows).reduce((sum, watt) => sum + watt, 0);
+  return {house, houseNet:net(house), rooms:nodes.filter(n => n.inputs).map(n => ({name:n.name, T:n.T, tau_h:n.tau_h, flows:balance.get(n.id), net:net(balance.get(n.id))}))};
+}
+function renderHeat() {
+  const network = plan?.network;
+  if (!network) { $("heat-bars").textContent = "no heat balance yet…"; $("heat-rooms").textContent = ""; $("heat-note").textContent = ""; return; }
+  const b = heatBalance(network), groups = HEAT_GROUPS.filter(([key]) => b.house[key] != null);
+  const largest = Math.max(1, ...groups.map(([key]) => Math.abs(b.house[key])));
+  const bars = $("heat-bars"); bars.textContent = "";
+  groups.forEach(([key, label]) => {
+    const watt = b.house[key], bar = el("i");
+    bar.style.visibility = Math.round(watt) ? "" : "hidden"; bar.style.width = `${100 * Math.abs(watt) / largest}%`; bar.style.background = watt >= 0 ? V("--e-hp") : V("--e-load");
+    bars.append(el("span", "", label)); bars.append(bar); bars.append(el("b", "", `${signed(watt, 0)} W`));
+  });
+  $("heat-title").textContent = `outside ${num(network.T_out, 1)} °C · heat loss ${num(network.H_tr, 0)} W per degree`;
+  $("heat-note").textContent = `Orange comes in, blue goes out. Together ${signed(b.houseNet, 0)} W, so the house is ${b.houseNet > 50 ? "warming up" : b.houseNet < -50 ? "cooling down" : "in balance"}. ` +
+    "“Unexplained” is what the Kalman filter adds to match the measured temperatures: large values mean that the model is off.";
+  const used = HEAT_GROUPS.filter(([key]) => b.rooms.some(r => r.flows[key] != null));
+  fillTable("heat-rooms", ["room", "°C", ...used.map(([, label]) => label), "together"], b.rooms.map(r => ({cells:
+    [r.name, num(r.T, 1), ...used.map(([key]) => signed(r.flows[key], 0)), signed(r.net, 0)]})));
+}
+function tile(id, value, label, tone = "") {
+  $("k-" + id).textContent = value; $("k-" + id).className = tone; $("k-" + id + "-label").textContent = label;
+}
+function renderState(last) {
+  const pill = $("statepill"), ok = doneRow?.report?.ok;
+  const [state, text] = doneRow ? (ok ? ["ok", "Finished, all checks passed"] : ["bad", "Finished, a check failed"]) :
+    simPaused ? ["paused", "Simulation paused"] : ["running", "Simulation running"];
+  pill.setAttribute("data-state", state); $("sim-state").textContent = text;
+  if (last) $("state-detail").textContent = ` · ${last.thermal_mode === "independent" ? "real comparison" : "plan figures only"} · ${(last.goals?.presence ?? "home") === "home" ? "home" : "away"}`;
+}
+function renderTiles(last, thermal) {
+  const kpi = last.kpi || {}, mpc = last.realized?.mpc, base = last.realized?.base;
+  const cp = last.cost_plan, cb = last.cost_base, percent = (a, b) => b ? 100 * (a - b) / Math.abs(b) : null;
+  const tone = d => d == null || Math.abs(d) < .5 ? "" : d < 0 ? "good" : "poor", dc = percent(cp, cb);
+  tile("cost", eur(cp), `${thermal ? "grid cost so far with MPC" : "planned cost with MPC, added up over the plans"}, baseline ${eur(cb)} (${signed(dc, 1)} %)`, tone(dc));
+  const kp = thermal ? mpc?.hp_kwh_cum : kpi.kwh_plan, kb = thermal ? base?.hp_kwh_cum : kpi.kwh_base, dk = percent(kp, kb);
+  tile("save", dk == null ? "–" : `${signed(dk, 1)} %`, `heat pump ${num(kp, 1)} kWh instead of ${num(kb, 1)} kWh${thermal ? " so far" : " in the current plan"}`, tone(dk));
+  const under = thermal ? last.realized?.mpc?.under_kh_cum : kpi.under_kh_plan, underBase = thermal ? base?.under_kh_cum : kpi.under_kh_base;
+  tile("kh", `${num(under, 1)} K·h`, `below the wanted temperature${thermal ? " so far" : " in the current plan"}, baseline ${num(underBase, 1)} K·h`, under != null && underBase != null && Math.abs(under - underBase) >= .5 ? (under < underBase ? "good" : "poor") : "");
+  tile("cop", `${num(last.rmse_all, 2)} K`, "prediction error of all rooms, one step ahead");
+  const failed = Object.values(last.viol || {}).reduce((a, b) => a + b, 0);
+  tile("viol", failed ? `✗ ${failed}` : "✓ OK", failed ? "safety checks failed, see Model" : "fuse, battery, comfort limits and cycles", failed ? "poor" : "good");
+}
+function renderSpark(i, room, zi, rows, last, live) {
+  const id = "spark-" + i;
+  if (!shown(id)) return;
+  const history = thin(rows.filter(r => r.t > last.t - 24 * HOUR && r.t <= last.t)).map(r => ({k:r.t, t:r.t,
+    measured:r.measured?.[room], base:r.base_measured?.[room], set:zi < 0 ? null : r.setpoints?.[Object.keys(r.setpoints || {})[zi]]}));
+  const T = live && zi >= 0 ? plan?.T_plan?.[zi] || [] : [], sp = plan?.sp_series?.[zi] || [];
+  const ahead = T.map((v, j) => ({k:plan.t + j * PLAN_STEP, t:plan.t + j * PLAN_STEP, plan:v, planSet:sp[j]})).filter(r => r.t >= last.t);
+  if (ahead.length && history.length) ahead[0] = {...ahead[0], measured:null};
+  const points = [...history, ...ahead], [x, w, h] = canvas(id, 104);
+  const series = [
+    {name:"baseline", color:V("--base"), get:r => r.base, width:1.2, dash:[4, 3]},
+    {name:"setpoint", color:V("--set"), get:r => r.set, width:1.4, step:true},
+    {name:"planned setpoint", color:V("--set"), get:r => r.planSet, width:1.4, step:true},
+    {name:"plan", color:V("--plan"), get:r => r.plan, width:2.4},
+    {name:"measured", color:V("--measured"), get:r => r.measured, width:2},
+  ];
+  const s = frame(points, points.flatMap(r => series.map(l => l.get(r))), w, h, {pad:{l:34, r:2, t:8, b:8}, minSpan:1});
+  if (!s) { delete charts[id]; return; }
+  const now = s.X(last.t);
+  if (ahead.length) { x.fillStyle = V("--shade"); x.fillRect(now, s.y0, s.x1 - now, s.y1 - s.y0); }
+  x.strokeStyle = V("--line"); x.lineWidth = 1; x.fillStyle = V("--dim"); x.textAlign = "right";
+  [s.lo, s.hi].forEach(v => { x.beginPath(); x.moveTo(s.x0, s.Y(v)); x.lineTo(s.x1, s.Y(v)); x.stroke(); x.fillText(num(v, 1), s.x0 - 5, s.Y(v) + 4); });
+  x.textAlign = "left";
+  series.forEach(l => drawLine(x, s, points, l));
+  if (ahead.length) { x.strokeStyle = V("--dim"); x.beginPath(); x.moveTo(now, s.y0); x.lineTo(now, s.y1); x.stroke(); }
+  charts[id] = {s, rows:points, unit:"°C", series, cursor:null};
+}
+function renderRoomCards(rows, last, zoneNames, live) {
+  rooms.forEach((room, i) => {
+    const zi = zoneNames.indexOf(room), T = last.measured?.[room], base = last.base_measured?.[room];
+    const value = $("meas-" + i); value.textContent = num(T, 1); value.append(el("small", "", " °C"));
+    $("info-" + i).textContent = zi < 0 ? "MPC predicts this room and takes it into account for its neighbours" :
+      [`set ${num(last.setpoints?.[room], 1)} °C`, live && plan?.sp_series?.[zi] ? `plan ${num(plan.sp_series[zi][0], 1)} °C` : null,
+       base != null ? `without MPC ${num(base, 1)} °C` : null].filter(Boolean).join(" · ");
+    renderSpark(i, room, zi, rows, last, live);
+  });
+}
+function predictedRows(rows, room, zi) {
+  // res = temperature at the start of a cycle minus what the previous plan expected for that moment;
+  // a run with two houses stores the temperature at the end of a cycle, so it belongs to the row before
+  const out = [];
+  rows.forEach((r, i) => {
+    const res = r.res?.[zi], at = r.thermal_mode === "independent" ? rows[i - 1] : r;
+    if (res == null || !at || (at !== r && at.k !== r.k - 1) || at.measured?.[room] == null) return;
+    out.push({k:at.k, t:at.t, measured:at.measured[room], predicted:at.measured[room] - res});
+  });
+  return out;
+}
 function render() {
   const allRows = timelineRows();
   if (!allRows.length) return;
@@ -1395,248 +1783,136 @@ function render() {
   }
   let rows = rowsInWindow(allRows, timeWindow);
   if (!rows.length) { timeWindow = null; rows = allRows; }
-  const windowLast = rows[rows.length - 1], last = cursor || windowLast;
+  const windowLast = rows[rows.length - 1], last = cursor || windowLast, live = !cursor && windowLast === liveLast;
   renderTimeline(allRows);
-  $("time-window-label").textContent = (followHours ? `follow ${followHours} h · ` : timeWindow ? "manual · " : "full run · ") +
-    `${fmtDT(rows[0].t)} — ${fmtDT(windowLast.t)} · ${rows.length} cycles` +
+  $("time-window-label").textContent = `${fmtDT(rows[0].t)} — ${fmtDT(windowLast.t)} · ${rows.length} cycles` +
     (cursor ? ` · cursor ${fmtDT(cursor.t)} (cycle ${cursor.k + 1})` : "");
+  $("btn-window-reset").hidden = !timeWindow || !!followHours;
   updatePlaybackControls(allRows);
   if (!rooms.length && last.measured) rooms = Object.keys(last.measured);
   if (roomSel >= rooms.length) roomSel = 0;
   const zoneNames = Object.keys(last.setpoints || {});
-  const zsel = Math.min(roomSel, Math.max(0, zoneNames.length - 1));
-  if (!roomCardsBuilt && zoneNames.length) { buildRoomCards(zoneNames); loadGoals(); }
-  rooms.forEach((rm, i) => { const el = $("meas-" + i); if (el) el.textContent = num(last.measured?.[rm], 1); });
-  // ---- header
+  if (!roomCardsBuilt && zoneNames.length) { buildRoomCards(rooms, zoneNames); loadGoals(); }
+  const thermal = last.thermal_mode === "independent", R = thin(rows);
+  const kw = key => r => r[key] == null ? null : r[key] / 1000;
+
+  // ---- header and key figures
   $("k-cycle").textContent = `${Math.min(last.k + 1, last.n)} / ${last.n}`;
   $("k-date").textContent = fmtDT(last.t);
-  const thermal = last.thermal_mode === "independent";
-  $("k-cost-label").textContent = thermal ? "realized grid cost vs base" : "cost plan vs base";
-  $("k-save-label").textContent = thermal ? "realized delta" : "saving";
-  $("k-kh-label").textContent = thermal ? "MPC under Kh (realized)" : "comfort K·u";
-  $("cost-title").textContent = thermal ?
-    "Cumulative realized grid cost — independent base/MPC € (green = lower MPC cost)" :
-    "Cumulative cost — plan vs baseline € (green = saving)";
-  $("rooms-title").textContent = thermal ?
-    "Rooms — independent MPC/base trajectories, setpoint & comfort band" :
-    "Rooms — measured, setpoint & comfort band";
-  $("hp-title").textContent = thermal ?
-    "Heat pump power — realized electric (MPC/base) & thermal" :
-    "Heat pump power — electric (plan/meas/baseline) & thermal";
-  $("hp-legend").innerHTML = thermal ?
-    `<span><i style="background:var(--plan)"></i>P el MPC realized</span><span><i style="background:var(--base)"></i>P el base realized (dashed)</span><span><i style="background:var(--pv)"></i>Q th realized</span>` :
-    `<span><i style="background:var(--plan)"></i>P el plan</span><span><i style="background:var(--price)"></i>P el measured</span><span><i style="background:var(--base)"></i>P el baseline (dashed)</span><span><i style="background:var(--pv)"></i>Q th (P×COP)</span>`;
-  const save = (last.cost_base ?? 0) - (last.cost_plan ?? 0);
-  $("k-cost").innerHTML = `${num(last.cost_plan, 0)} <small>vs ${num(last.cost_base, 0)} €</small>`;
-  $("k-save").textContent = num(save, 0) + " €"; $("k-save").style.color = save >= 0 ? V("--ok") : V("--bad");
-  $("k-grid").innerHTML = `${num(last.grid_w, 0)} <small>/ ${num(last.fuse_w, 0)} W</small>`;
-  $("k-kh").textContent = thermal ? num(last.realized?.mpc?.under_kh_cum, 2) : num(last.kpi?.under_kh_plan, 2);
-  $("k-cop").innerHTML = `${num(last.cop_now, 2)} <small>RMSE ${num(last.rmse_all, 3)} °C</small>`;
-  const vtot = Object.values(last.viol || {}).reduce((a, b) => a + b, 0);
-  $("k-viol").textContent = vtot; $("k-viol").style.color = vtot ? V("--bad") : V("--ok");
-  const bs = $("b-status");
-  if (doneRow) { bs.textContent = "done"; bs.className = "badge " + (doneRow.report?.ok ? "ok" : "bad"); }
-  else if (simPaused) { bs.textContent = "paused"; bs.className = "badge paused"; }
-  else { bs.textContent = "running"; bs.className = "badge ok"; }
-  const eta = liveLast.elapsed_s && liveLast.k ? (liveLast.elapsed_s / (liveLast.k + 1)) * (liveLast.n - liveLast.k - 1) : null;
-  $("k-time").textContent = `${num(liveLast.elapsed_s / 60, 0)} min` + (eta ? ` / ETA ${num(eta / 3600, 1)} h` : "");
+  const eta = !doneRow && liveLast.elapsed_s && liveLast.k ? (liveLast.elapsed_s / (liveLast.k + 1)) * (liveLast.n - liveLast.k - 1) : null;
+  $("k-time").textContent = eta == null ? `${num(liveLast.elapsed_s / 60, 0)} min` : eta > 5400 ? `${num(eta / 3600, 1)} h to go` : `${num(eta / 60, 0)} min to go`;
   $("prog").firstElementChild.style.width = (100 * Math.min(liveLast.k + 1, liveLast.n) / liveLast.n) + "%";
-  const R = thin(rows);
-  // ---- energy flow (stacked)
-  { const [x, w, h] = canvas("c-power", 220);
-    let hi = last.fuse_w || 17250, lo = 0;
-    rows.forEach(r => {
-      hi = Math.max(hi, (r.base || 0) + (r.hp_meas_w || 0) + (r.ev_w || 0) + Math.max(0, r.bat_p || 0), r.grid_w ?? hi);
-      lo = Math.min(lo, -(r.solar || 0), r.grid_w ?? 0, Math.min(0, r.bat_p || 0));
-    });
-    const pad = { l: 48, r: 40, t: 8, b: 18 }, x0 = pad.l, x1 = w - pad.r, y0 = pad.t, y1 = h - pad.b;
-    const k0 = rows[0].k, k1 = rows[rows.length - 1].k, span = (hi - lo) || 1;
-    const s = { lo: lo - span * .05, hi: hi + span * .05, X: k => x0 + (x1 - x0) * (k - k0) / Math.max(1, k1 - k0),
-                Y: v => y1 - (y1 - y0) * (v - lo) / span, x0, x1, y0, y1, w, h };
-    axes(x, s, "W", R);
-    // solar as negative area
-    x.fillStyle = "rgba(140,203,155,.55)"; x.beginPath(); x.moveTo(s.X(R[0].k), s.Y(0));
-    R.forEach(r => x.lineTo(s.X(r.k), s.Y(-(r.solar || 0))));
-    for (let i = R.length - 1; i >= 0; i--) x.lineTo(s.X(R[i].k), s.Y(0));
-    x.closePath(); x.fill();
-    stackArea(x, s, R, ["base", "hp_meas_w", "ev_w"], [V("--load"), V("--price"), V("--pv")]);
-    // battery signed bars
-    x.fillStyle = V("--bat");
-    R.forEach(r => { if (r.bat_p == null) return; const X = s.X(r.k), Y0 = s.Y(0), Y1 = s.Y(r.bat_p);
-      x.fillRect(X - 1.5, Math.min(Y0, Y1), 3, Math.abs(Y0 - Y1) || 1); });
-    line(x, s, R, "grid_base_w", V("--base"), 1.3, [6, 4]);
-    line(x, s, R, "grid_w", V("--grid"), 2.0);
-    hline(x, s, last.fuse_w, V("--bad"));
-    x.fillStyle = V("--bad"); x.font = "10px sans-serif"; x.fillText("fuse " + num(last.fuse_w, 0) + " W", s.x1 - 92, s.Y(last.fuse_w) - 4);
-    const socs = rows.map(r => r.soc_pct).filter(v => v != null);
-    if (socs.length) {
-      const socS = { X: s.X, Y: v => s.y1 - (s.y1 - s.y0) * v / 100, x1: s.x1, x0: s.x0 };
-      rlabels(x, socS, 0, 100);
-      x.strokeStyle = V("--soc"); x.lineWidth = 1.2; x.beginPath();
-      R.forEach(r => { if (r.soc_pct == null) return; x.lineTo(socS.X(r.k), socS.Y(r.soc_pct)); });
-      x.stroke();
-      x.fillStyle = V("--soc"); x.fillText("SoC%", s.x1 + 4, s.y0 + 8);
-    }
-    drawCursor(x, s, cursor, rows);
-    drawCursorPoint(x, s, cursor, "grid_w", V("--grid"));
-    drawCursorPoint(x, s, cursor, "grid_base_w", V("--base"));
-  }
-  // ---- weather
-  { const [x, w, h] = canvas("c-weather", 150); const s = scales(R, "t_out", w, h, { l: 34, r: 40, t: 8, b: 18 });
-    if (s) { axes(x, s, "°C", R);
-      line(x, s, R, "t_out", V("--water"));
-      const s2 = scales(R, "solar", w, h, { l: 34, r: 40, t: 8, b: 18 });
-      x.strokeStyle = V("--pv"); x.globalAlpha = .8; x.beginPath();
-      R.forEach(r => { if (r.solar == null) return; x.lineTo(s.X(r.k), s2.Y(r.solar)); });
-      x.stroke(); x.globalAlpha = 1; }
-    drawCursor(x, s, cursor, rows);
-  }
-  // ---- price
-  { const [x, w, h] = canvas("c-price", 130); const s = scales(R, "price", w, h, { l: 34, r: 8, t: 8, b: 18 });
-    if (s) { axes(x, s, "€/kWh", R); line(x, s, R, "price", V("--price")); }
-    drawCursor(x, s, cursor, rows);
-    drawCursorPoint(x, s, cursor, "price", V("--price"));
-  }
-  // ---- cost plan vs base (+ savings fill)
-  { const [x, w, h] = canvas("c-cost", 160); const s = scales(R, "cost_plan", w, h, { l: 44, r: 8, t: 8, b: 18 });
-    if (s) { axes(x, s, "€", R);
-      x.fillStyle = "rgba(140,203,155,.16)"; x.beginPath();
-      R.forEach((r, i) => { const v = r.cost_plan; if (v == null) return; i ? x.lineTo(s.X(r.k), s.Y(v)) : x.moveTo(s.X(r.k), s.Y(v)); });
-      [...R].reverse().forEach(r => { if (r.cost_base != null) x.lineTo(s.X(r.k), s.Y(r.cost_base)); });
-      x.closePath(); x.fill();
-      line(x, s, R, "cost_base", V("--base"), 1.6);
-      line(x, s, R, "cost_plan", V("--plan"), 1.8); }
-    drawCursor(x, s, cursor, rows);
-    drawCursorPoint(x, s, cursor, "cost_base", V("--base"));
-    drawCursorPoint(x, s, cursor, "cost_plan", V("--plan"));
-  }
+  renderState(last);
+  renderTiles(last, thermal);
+  if (roomCardsBuilt) renderRoomCards(allRows, last, zoneNames, live);
+
   // ---- rooms
-  { const [x, w, h] = canvas("c-rooms", 200);
-    const measuredValues = rows.flatMap(r => [...Object.values(r.measured || {}), ...Object.values(r.base_measured || {})]).filter(v => v != null);
-    const tlo = Math.min(...measuredValues);
-    const thi = Math.max(...measuredValues);
-    const k0 = rows[0].k, kmax = Math.max(1, rows[rows.length - 1].k - k0);
-    const rs = { lo: tlo - 1, hi: thi + 1, X: k => 40 + (w - 50) * (k - k0) / kmax,
-                 Y: v => 8 + (h - 26) * (1 - (v - tlo + 1) / (thi - tlo + 2)), x0: 40, x1: w - 10, y0: 8, y1: h - 18, w, h };
-    axes(x, rs, "°C", R);
-    rooms.forEach((rm, i) => { const col = COLORS[i % COLORS.length];
-      x.strokeStyle = col; x.lineWidth = 1.6; x.beginPath();
-      R.forEach(r => { const v = r.measured?.[rm]; if (v == null) return; x.lineTo(rs.X(r.k), rs.Y(v)); });
-      x.stroke(); });
-    const rm = rooms[roomSel], zn = zoneNames[zsel] ?? rm;
-    if (thermal && rm) { x.strokeStyle = COLORS[roomSel % COLORS.length]; x.setLineDash([7, 4]); x.lineWidth = 1.2; x.beginPath();
-      R.forEach(r => { const v = r.base_measured?.[rm]; if (v == null) return; x.lineTo(rs.X(r.k), rs.Y(v)); });
-      x.stroke(); x.setLineDash([]); }
-    if (zn) { x.strokeStyle = V("--price"); x.setLineDash([4, 3]); x.lineWidth = 1.4; x.beginPath();
-      R.forEach(r => { const v = r.setpoints?.[zn]; if (v == null) return; x.lineTo(rs.X(r.k), rs.Y(v)); }); x.stroke(); x.setLineDash([]);
-      if (last.lower && last.upper) { const i = zsel;
-        x.fillStyle = "rgba(226,103,90,.12)"; x.beginPath();
-        R.forEach(r => { if (r.lower?.[i] == null) return; x.lineTo(rs.X(r.k), rs.Y(r.lower[i])); });
-        [...R].reverse().forEach(r => { if (r.upper?.[i] == null) return; x.lineTo(rs.X(r.k), rs.Y(r.upper[i])); });
-        x.closePath(); x.fill(); } }
-    const ch = $("roomchips"); ch.innerHTML = "";
-    rooms.forEach((rm, i) => { const b = document.createElement("button"); b.className = "chip"; b.textContent = rm;
-      b.setAttribute("aria-pressed", i === roomSel); b.style.borderColor = COLORS[i % COLORS.length];
-      b.onclick = () => { roomSel = i; render(); }; ch.append(b); });
-    $("roomlegend").innerHTML = rooms.map((r, i) => `<span><i style="background:${COLORS[i % COLORS.length]}"></i>${r}</span>`).join("") +
-      `<span><i style="background:var(--price)"></i>${zn} setpoint</span><span><i style="background:rgba(226,103,90,.5)"></i>comfort band</span>` +
-      (thermal ? `<span><i style="background:${COLORS[roomSel % COLORS.length]};opacity:.55"></i>${rm} base (dashed)</span>` : "");
-    drawCursor(x, rs, cursor, rows);
+  const roomChips = [...rooms, "All rooms"], selected = roomSel < 0 ? rooms.length : roomSel, chipKey = roomChips.join("|") + selected;
+  if ($("roomchips").chipKey !== chipKey) {
+    const box = $("roomchips"); box.chipKey = chipKey; box.textContent = "";
+    roomChips.forEach((name, i) => {
+      const b = el("button", "chip", name); b.type = "button"; b.setAttribute("aria-pressed", String(i === selected));
+      b.onclick = () => { roomSel = i < rooms.length ? i : -1; render(); }; box.append(b);
+    });
   }
-  // ---- performance section
-  { const stats = $("perfstats"); stats.innerHTML =
-      `<span class="stat"><span class="l">COP now</span><b>${num(last.cop_now, 2)}</b></span>` +
-      `<span class="stat"><span class="l">RMSE (all zones)</span><b>${num(last.rmse_all, 3)} °C</b></span>` +
-      `<span class="stat"><span class="l">${thermal ? "P el MPC / base realized" : "P el plan / meas"}</span><b>${num(last.hp_el_w, 0)} / ${num(thermal ? last.hp_base_w : last.hp_meas_w, 0)} W</b></span>` +
-      `<span class="stat"><span class="l">Q th now</span><b>${num(last.hp_th_w, 0)} W</b></span>` +
-      `<span class="stat"><span class="l">Tw supply</span><b>${num(last.tw_now, 1)} °C</b></span>` +
-      `<span class="stat"><span class="l">battery SoC</span><b>${num(last.soc_pct, 0)} %</b></span>` +
-      `<span class="stat"><span class="l">EV</span><b>${num(last.ev_w, 0)} W</b></span>`;
-    { const [x, w, h] = canvas("c-hp", 150); const s = scales(R, "hp_th_w", w, h, { l: 44, r: 8, t: 8, b: 18 });
-      if (s) { axes(x, s, "W", R);
-        line(x, s, R, "hp_th_w", V("--pv"), 1.6);
-        line(x, s, R, "hp_el_w", V("--plan"), 1.6);
-        line(x, s, R, "hp_base_w", V("--base"), 1.2, [6, 4]);
-        line(x, s, R, "hp_meas_w", V("--price"), 1.2); }
-      drawCursor(x, s, cursor, rows);
-      drawCursorPoint(x, s, cursor, "hp_base_w", V("--base"));
-      drawCursorPoint(x, s, cursor, "hp_el_w", V("--plan"));
-    }
-    { const [x, w, h] = canvas("c-cop", 150); const s = scales(R, "cop_now", w, h, { l: 34, r: 40, t: 8, b: 18 });
-      if (s) { axes(x, s, "COP", R);
-        line(x, s, R, "cop_now", V("--plan"), 1.8);
-        const tws = rows.map(r => r.tw_now).filter(v => v != null);
-        if (tws.length) {
-          const lo = Math.min(...tws), hi = Math.max(...tws), span = (hi - lo) || 1;
-          const twS = { X: s.X, Y: v => s.y1 - (s.y1 - s.y0) * (v - lo) / span, x1: s.x1, x0: s.x0 };
-          rlabels(x, twS, lo - span * .05, hi + span * .05);
-          x.strokeStyle = V("--water"); x.lineWidth = 1.4; x.beginPath();
-          R.forEach(r => { if (r.tw_now == null) return; x.lineTo(twS.X(r.k), twS.Y(r.tw_now)); });
-          x.stroke();
-        } }
-      drawCursor(x, s, cursor, rows);
-      drawCursorPoint(x, s, cursor, "cop_now", V("--plan"));
-    }
-    { const [x, w, h] = canvas("c-rmse", 150); const rrows = R.filter(r => r.rmse);
-      if (rrows.length) { const s = arrScales(rrows, "rmse", 0, w, h, { l: 34, r: 8, t: 8, b: 18 });
-        if (s) { axes(x, s, "°C", rrows);
-          zoneNames.forEach((zn, i) => lineArr(x, s, rrows, "rmse", i, COLORS[i % COLORS.length], 1.6));
-          $("rmselegend").innerHTML = zoneNames.map((zn, i) => `<span><i style="background:${COLORS[i % COLORS.length]}"></i>${zn}</span>`).join("");
-          drawCursor(x, s, cursor, rrows); } }
-      else { x.fillStyle = V("--dim"); x.font = "12px sans-serif"; x.fillText("no residuals yet…", 10, 20); } }
-    { const [x, w, h] = canvas("c-res", 150); const rrows = R.filter(r => r.res).slice(-600);
-      if (rrows.length > 1) { const s = arrScales(rrows, "res", 0, w, h, { l: 34, r: 8, t: 8, b: 18 });
-        if (s) { axes(x, s, "°C", rrows, 4);
-          hline(x, s, 0, V("--dim"), [2, 3]);
-          zoneNames.forEach((zn, i) => lineArr(x, s, rrows, "res", i, COLORS[i % COLORS.length], 1.2));
-          $("reslegend").innerHTML = zoneNames.map((zn, i) => `<span><i style="background:${COLORS[i % COLORS.length]}"></i>${zn}</span>`).join("");
-          drawCursor(x, s, cursor, rrows); } }
-      else { x.fillStyle = V("--dim"); x.font = "12px sans-serif"; x.fillText("no residuals yet…", 10, 20); } }
+  const all = roomSel < 0, rm = rooms[roomSel], zi = zoneNames.indexOf(rm);
+  $("rooms-title").textContent = all ? "All rooms — measured" : `${rm} — ${thermal ? "independent MPC/base trajectories, setpoint & comfort band" : "measured, setpoint & comfort band"}`;
+  if (all) {
+    chart("c-rooms", 260, R, "°C", rooms.map((name, i) => ({name, color:roomColor(i), get:r => r.measured?.[name]})), {cursor});
+    fillLegend("roomlegend", rooms.map((name, i) => [roomColor(i), name]));
+  } else {
+    const series = [
+      {name:"without MPC", color:V("--base"), get:r => r.base_measured?.[rm], dash:[6, 4], width:1.6},
+      {name:"setpoint", color:V("--set"), get:r => r.setpoints?.[rm], step:true, width:1.6},
+      {name:thermal ? "with MPC" : "measured", color:V("--measured"), get:r => r.measured?.[rm]},
+    ].filter(l => R.some(r => Number.isFinite(l.get(r))));
+    chart("c-rooms", 260, R, "°C", series, {cursor, minSpan:1, values:zi < 0 ? null : R.flatMap(r => [...series.map(l => l.get(r)), r.lower?.[zi]]),
+      under:(x, s) => { if (zi >= 0) fillBetween(x, s, R, r => r.upper?.[zi], r => r.lower?.[zi], V("--band")); }});
+    fillLegend("roomlegend", [...series.map(l => [l.color, l.name, l.dash ? "dash" : ""]), ...(zi < 0 ? [] : [[V("--band"), "comfort band", "sw"]])]);
   }
+  { const pairs = all || zi < 0 ? [] : thin(predictedRows(rows, rm, zi));
+    chart("c-pred", 200, pairs, "°C", [
+      {name:"predicted", color:V("--plan"), get:r => r.predicted, digits:2},
+      {name:"measured", color:V("--measured"), get:r => r.measured, digits:2, width:1.6},
+    ], {cursor, minSpan:.5, empty:all ? "choose one room" : zi < 0 ? "no thermostat, so no own prediction in the feed" : "no comparison yet…"}); }
+
+  // ---- energy
+  $("cost-title").textContent = thermal ? "Cumulative realized grid cost — with and without MPC" : "Cumulative plan cost — plan vs baseline, not realized";
+  chart("c-cost", 190, R, "€", [
+    {name:"baseline", color:V("--base"), get:r => r.cost_base, digits:2},
+    {name:"with MPC", color:V("--plan"), get:r => r.cost_plan, digits:2},
+  ], {cursor, zero:true, under:(x, s) => fillBetween(x, s, R, r => r.cost_base, r => r.cost_plan, V("--save"))});
+  { const use = [["base load", "--e-load", kw("base")], ["heat pump", "--e-hp", kw("hp_meas_w")], ["EV", "--e-ev", kw("ev_w")], ["battery charges", "--e-bat", r => Math.max(0, r.bat_p || 0) / 1000]];
+    const supply = [["solar", "--e-pv", r => -(r.solar || 0) / 1000], ["battery supplies", "--e-bat", r => Math.min(0, r.bat_p || 0) / 1000]];
+    const parts = list => list.map(([name, color, get]) => ({name, color:V(color), get, digits:2, area:true}));
+    const up = parts(use), down = parts(supply), total = (list, r) => list.reduce((sum, l) => sum + (l.get(r) || 0), 0);
+    const fuse = (last.fuse_w || 17250) / 1000;
+    const lines = [{name:"grid baseline", color:V("--base"), get:kw("grid_base_w"), digits:2, width:1.4, dash:[6, 4]}, {name:"grid with MPC", color:V("--grid"), get:kw("grid_w"), digits:2}];
+    const values = R.flatMap(r => [total(up, r), total(down, r), ...lines.map(l => l.get(r))]);
+    const near = values.some(v => v > .6 * fuse);
+    chart("c-power", 260, R, "kW", [...up, ...down, ...lines], {cursor, zero:true, values:near ? [...values, fuse] : values,
+      under:(x, s) => { fillStack(x, s, R, up); fillStack(x, s, R, down); }, over:(x, s) => hline(x, s, fuse, V("--bad"), "main fuse")});
+    $("fuse-note").textContent = near ? "" : `main fuse ${num(fuse, 1)} kW, far above this scale`; }
+  chart("c-price", 160, R, "€/kWh", [{name:"price", color:V("--measured"), get:r => r.price, digits:3, step:true}], {cursor});
+  chart("c-soc", 160, R, "%", [{name:"charge", color:V("--e-bat"), get:r => r.soc_pct, digits:0}], {cursor, zero:true, values:[0, 100], empty:"no battery"});
+  chart("c-weather", 160, R, "°C", [{name:"outside", color:V("--water"), get:r => r.t_out}], {cursor});
+  chart("c-solar", 160, R, "kW", [{name:"solar", color:V("--e-pv"), get:kw("solar"), digits:2}], {cursor, zero:true});
+  { $("hp-title").textContent = thermal ? "Heat pump power — realized, with and without MPC" : "Heat pump power — plan, measured and baseline";
+    const lines = [{name:thermal ? "heat delivered" : "heat (power × COP)", color:V("--e-pv"), get:kw("hp_th_w"), digits:2, width:1.6},
+      {name:thermal ? "electricity without MPC" : "electricity baseline", color:V("--base"), get:kw("hp_base_w"), digits:2, dash:[6, 4], width:1.6},
+      ...(thermal ? [] : [{name:"electricity measured", color:V("--measured"), get:kw("hp_meas_w"), digits:2, width:1.4}]),
+      {name:thermal ? "electricity with MPC" : "electricity plan", color:V("--plan"), get:kw("hp_el_w"), digits:2}];
+    chart("c-hp", 190, R, "kW", lines, {cursor, zero:true});
+    fillLegend("hp-legend", lines.map(l => [l.color, l.name, l.dash ? "dash" : ""])); }
+  chart("c-cop", 160, R, "", [{name:"COP", color:V("--plan"), get:r => r.cop_now}], {cursor});
+  chart("c-tw", 160, R, "°C", [{name:"supply water", color:V("--plan"), get:r => r.tw_now}], {cursor, minSpan:2});
+
+  // ---- model
+  { const perZone = key => zoneNames.map((name, i) => ({name, color:roomColor(i), get:r => r[key]?.[i], digits:2, width:1.6}));
+    chart("c-rmse", 180, R.filter(r => r.rmse), "K", perZone("rmse"), {cursor, zero:true, empty:"no prediction errors yet…"});
+    chart("c-res", 180, R.filter(r => r.res).slice(-600), "K", perZone("res"), {cursor, zero:true, empty:"no prediction errors yet…"});
+    ["rmselegend", "reslegend"].forEach(id => fillLegend(id, zoneNames.map((name, i) => [roomColor(i), name]))); }
+  { const stats = $("perfstats"); stats.textContent = "";
+    [["grid", `${num(last.grid_w, 0)} W`], ["heat pump", `${num(last.hp_el_w, 0)} W`], [thermal ? "without MPC" : "measured", `${num(thermal ? last.hp_base_w : last.hp_meas_w, 0)} W`],
+     ["heat", `${num(last.hp_th_w, 0)} W`], ["COP", num(last.cop_now, 2)], ["supply water", `${num(last.tw_now, 1)} °C`], ["price", `€ ${num(last.price, 3)}`],
+     ["battery", `${num(last.soc_pct, 0)} %`], ["EV", `${num(last.ev_w, 0)} W`]]
+      .forEach(([label, value]) => { const item = el("span"); item.append(el("b", "", value)); item.append(el("span", "", label)); stats.append(item); }); }
+
   // ---- plan horizon
-  { const [px, pw, ph] = canvas("c-plan", 170);
-    const sp = plan?.sp_series?.[zsel], T = plan?.T_plan?.[zsel];
-    if (sp && T) {
-      const stepH = 0.25, H = Math.max(sp.length, T.length), x0 = 40, x1 = pw - 10;
-      const all = [...sp, ...T, ...(liveLast.lower ? [liveLast.lower[zsel]] : []), ...(liveLast.upper ? [liveLast.upper[zsel]] : [])].filter(v => v != null);
-      const lo = Math.min(...all) - .5, hi = Math.max(...all) + .5;
-      const X = i => x0 + (x1 - x0) * (i * stepH) / ((H - 1) * stepH || 1), Y = v => 8 + (ph - 26) * (1 - (v - lo) / (hi - lo));
-      px.strokeStyle = "#33404d"; px.fillStyle = "#8fa1b3"; px.font = "10px sans-serif";
-      for (let i = 0; i <= 4; i++) { const v = lo + (hi - lo) * i / 4; px.beginPath(); px.moveTo(x0, Y(v)); px.lineTo(x1, Y(v)); px.stroke(); px.fillText(num(v, 1), 2, Y(v) + 3); }
-      for (let i = 0; i < H; i += Math.max(1, Math.round((H - 1) / 8))) { px.fillText("+" + num(i * stepH, 0) + "h", X(i) - 8, ph - 4); }
-      if (liveLast.lower?.[zsel] != null && liveLast.upper?.[zsel] != null) {
-        px.fillStyle = "rgba(226,103,90,.12)"; px.fillRect(x0, Y(liveLast.upper[zsel]), x1 - x0, Y(liveLast.lower[zsel]) - Y(liveLast.upper[zsel]));
-        px.strokeStyle = V("--bad"); px.setLineDash([4, 3]);
-        px.beginPath(); px.moveTo(x0, Y(liveLast.lower[zsel])); px.lineTo(x1, Y(liveLast.lower[zsel])); px.stroke();
-        px.beginPath(); px.moveTo(x0, Y(liveLast.upper[zsel])); px.lineTo(x1, Y(liveLast.upper[zsel])); px.stroke(); px.setLineDash([]);
-      }
-      px.strokeStyle = V("--plan"); px.lineWidth = 1.8; px.beginPath();
-      T.forEach((v, i) => i ? px.lineTo(X(i), Y(v)) : px.moveTo(X(i), Y(v))); px.stroke();
-      px.strokeStyle = V("--price"); px.setLineDash([4, 3]); px.beginPath();
-      sp.forEach((v, i) => i ? px.lineTo(X(i), Y(v)) : px.moveTo(X(i), Y(v))); px.stroke(); px.setLineDash([]);
-      px.fillStyle = V("--dim"); px.fillText((zoneNames[zsel] ?? "") + " — live plan horizon (sim now " + fmtDT(liveLast.t) + ", cycle " + (plan?.k ?? "?") + ")", x0, 12);
-    } else { px.fillStyle = V("--dim"); px.font = "12px sans-serif"; px.fillText("no plan data…", 10, 20); } }
-  renderOutlook();
+  { const T = all || zi < 0 ? null : plan?.T_plan?.[zi], sp = plan?.sp_series?.[zi] || [];
+    const ahead = (T || []).map((v, i) => ({k:i, t:plan.t + i * PLAN_STEP, T:v, sp:sp[i], lower:liveLast.lower?.[zi], upper:liveLast.upper?.[zi]}));
+    $("plan-title").textContent = T ? `${rm}, made at ${fmtDT(plan.t)}` : "";
+    chart("c-plan", 200, ahead, "°C", [
+      {name:"planned setpoint", color:V("--set"), get:r => r.sp, step:true, width:1.6},
+      {name:"predicted", color:V("--plan"), get:r => r.T},
+    ], {minSpan:1, empty:all ? "choose one room" : rm && zi < 0 ? "no thermostat, so no own plan" : "no plan data…",
+        under:(x, s) => fillBetween(x, s, ahead, r => r.upper, r => r.lower, V("--band"))}); }
+  // the outlook and heat balance only change with a new plan: leave them alone otherwise (scroll, selection)
+  const key = `${plan?.k}|${activeTab}`;
+  if (key !== outlookKey) { outlookKey = key; renderOutlook(); renderHeat(); }
+
   // ---- active modes (house goals + engine flags, as of the selected cycle)
-  { const g = last.goals || {};
-    const sp = g.setpoints ? Object.entries(g.setpoints).map(([r, v]) => `${r} ${v}°`).join(" · ") : "–";
-    $("modes").innerHTML =
-      `goals @ cycle ${last.k}: mode <b>${g.mode ?? "comfort"}</b> · <b>${sp}</b> · presence <b>${g.presence ?? "home"}</b> (away −${g.away_k ?? 2} K)` +
-      ` · preheat ${g.preheat ? "<b>on</b>" : "off"} · precool ${g.precool ? "<b>on</b>" : "off"}` +
-      `<br>electric: EV target ${g.ev_target ?? "–"}% / min ${g.ev_min ?? "–"}% / ready ${g.ev_ready ?? "–"}` +
-      ` · battery mode <b>${g.battery_mode ?? "–"}</b> (safety ${g.battery_safety ?? "–"}%) · HP supply ${g.hp_supply ?? "–"}°C` +
-      `<br>engine: gate_veto=${last.gate_veto ?? "–"} · no_reading=${last.no_reading ?? "–"} · hp_off=${last.hp_off ?? "–"} · incidents=${last.incidents ?? 0} · plan supply=${num(last.sup_plan, 1)}°C`;
+  { const g = last.goals || {}, flag = v => v == null || v === "" || (Array.isArray(v) && !v.length) ? "none" : String(v);
+    $("modes").textContent = [
+      `cycle ${last.k + 1}: ${g.mode ?? "comfort"}, ${g.presence ?? "home"} (away lowers ${g.away_k ?? 2} K) · pre-heat ${g.preheat ? "on" : "off"} · pre-cool ${g.precool ? "on" : "off"}`,
+      `wanted: ${Object.entries(g.setpoints || {}).map(([r, v]) => `${r} ${v}°`).join(" · ") || "–"}`,
+      `EV to ${g.ev_target ?? "–"} % (at least ${g.ev_min ?? "–"} %) by ${g.ev_ready ?? "–"} · battery ${g.battery_mode ?? "–"}, keeps ${g.battery_safety ?? "–"} %`,
+      `engine: gate veto ${flag(last.gate_veto)} · rooms without reading ${flag(last.no_reading)} · heat pump offline ${last.hp_off ? "yes" : "no"} · incidents ${last.incidents ?? 0} · planned supply ${num(last.sup_plan, 1)} °C`,
+    ].join("\n");
     renderBatteryTelemetry(last.battery_telemetry);
     renderEvTelemetry(last.ev_telemetry);
     renderDeviceTelemetry(last.device_telemetry); }
-  // ---- violations
-  const v = last.viol || {};
-  const names = { fuse: "main-fuse clamp", backup: "backup/power cut", comfort_lo: "setpoint below band", comfort_hi: "setpoint > pref+0.9", errors: "cycle errors" };
-  $("viol").innerHTML = Object.entries(names).map(([k, l]) =>
-    `<span class="${(v[k] || 0) ? "bad" : "ok"}">${(v[k] || 0) ? "✗" : "✓"} ${l}: ${v[k] || 0}</span>`).join("  ·  ") +
-    `  ·  incidents: ${last.incidents ?? 0}  ·  cycle ${num(last.cycle_s, 1)} s` +
-    (last.done ? `\n\nDONE — ok=${last.report.ok}, cost ${last.report.cost_plan} vs ${last.report.cost_base} EUR (${last.report.delta_cost_pct}%), ${last.report.seconds}s wall, workers=${last.report.workers ?? 1}` : "");
+  // ---- safety checks
+  { const v = last.viol || {}, box = $("viol"); box.textContent = "";
+    [["fuse", "Main fuse never overloaded"], ["battery_power", "Battery within its power limit"], ["comfort_lo", "No setpoint below the comfort band"],
+     ["comfort_hi", "No setpoint more than 0.9 K above the wish"], ["backup", "No false power-cut alarm"], ["errors", "No failed cycles"]].forEach(([key, label]) => {
+      const count = v[key] || 0; box.append(el("div", count ? "poor" : "good", `${count ? "✗" : "✓"} ${label}${count ? ` — ${count} times` : ""}`));
+    });
+    const report = doneRow?.report;
+    if (report) box.append(el("div", "", `Finished: ${eur(report.cost_plan)} with MPC against ${eur(report.cost_base)} (${signed(report.delta_cost_pct, 1)} %) in ${num(report.seconds / 60, 1)} min.`)); }
 }
+initTheme();
+showTab(String(window.location?.hash || "").slice(1), false);
 updatePlaybackControls([]);
 setInterval(playbackTick, 100);
 poll(); pollStatus(); loadGoals(); loadBoptestOptions(); refreshBoptestRuns();

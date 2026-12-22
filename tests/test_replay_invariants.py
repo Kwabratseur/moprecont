@@ -20,6 +20,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 
 from bench import replay as rp  # noqa: E402
+from moprecont import simcase  # noqa: E402
+from moprecont.core import mpc_core as mc  # noqa: E402
 
 DAYS = 2
 STEP_S = 3600
@@ -28,8 +30,24 @@ _CACHE = {}
 
 def _run():
     if "a" not in _CACHE:
-        _CACHE["a"] = rp.replay(DAYS, STEP_S)
+        scores, optimise = [], mc.optimise
+
+        def recording(*args, **kwargs):
+            plan = optimise(*args, **kwargs)
+            scores.append((plan["terms"]["totaal"] + plan["terminal"], plan["base_terms"]["totaal"]))
+            return plan
+
+        mc.optimise = recording
+        try:
+            _CACHE["a"] = rp.replay(DAYS, STEP_S)
+        finally:
+            mc.optimise = optimise
+        _CACHE["scores"] = scores
     return _CACHE["a"]
+
+
+def _total(outs, key):
+    return sum(float((o.get("kpi") or {}).get(key) or 0.0) for o in outs)
 
 
 def test_replay_runs_clean_and_invariants_hold():
@@ -44,8 +62,24 @@ def test_replay_runs_clean_and_invariants_hold():
     assert any((o.get("series") or {}).get("sp") is not None for o in outs)
     inc = eng._act.get("incidents") or []
     assert not [x for x in inc if x.get("kind") in ("power_cut", "doubt")], inc
-    cost_plan = sum(float((o.get("kpi") or {}).get("cost_plan") or 0.0) for o in outs)
-    cost_base = sum(float((o.get("kpi") or {}).get("cost_base") or 0.0) for o in outs)
+    # with someone home the reference lets the rooms get cold, so its cost alone is no yardstick: the
+    # plan has to win on the whole score (energy, comfort, wear and the heat left in the house), every cycle
+    scores = _CACHE["scores"]
+    assert len(scores) == len(outs)
+    worse = {k: score for k, score in enumerate(scores) if score[0] > score[1] + 1e-6}
+    assert not worse, worse
+    assert _total(outs, "under_kh_plan") < _total(outs, "under_kh_base")
+
+
+def test_plan_costs_no_more_than_the_reference_at_equal_comfort():
+    """In the away setback both keep the house warm enough, so there the cost can be compared directly."""
+    case = simcase.normalize_case(None)
+    case["goals"]["presence"] = "away"
+    _eng, outs, _series = rp.replay(DAYS, STEP_S, goals=case)
+    assert not [o["error"] for o in outs if "error" in o]
+    hours = len(outs) * len(outs[0]["setpoints"])
+    assert max(_total(outs, "under_kh_plan"), _total(outs, "under_kh_base")) < 0.05 * hours
+    cost_plan, cost_base = _total(outs, "cost_plan"), _total(outs, "cost_base")
     assert cost_plan <= cost_base * 1.05 + 1e-9, (cost_plan, cost_base)
 
 
