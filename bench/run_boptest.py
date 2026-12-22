@@ -55,6 +55,11 @@ GATE_COMFORT_REL_MARGIN = 0.25
 GATE_COMFORT_ABS_MARGIN_KH = 2.0
 
 
+def change_pct(value, base):
+    """Change against the baseline in %; NaN when the baseline used nothing (a window of a few hours)."""
+    return 100.0 * (value - base) / base if base > 1e-3 else float("nan")
+
+
 def benchmark_gate(testcase, delta_cost_pct, delta_energy_pct, kpi_base, kpi_mpc):
     """Three-axis gate. "passed" is True only when every axis passes and None when the case has no
     limits; a non-finite value fails its axis."""
@@ -323,8 +328,8 @@ def main():
            "fit": fit_block(sc, p_fit, gate_info, tau_est, tau_mass_h_fit, args.fit_candidate),
            "plant": plant_info, "plan_s": round(plan_s, 3),
            "baseline": kpi_base, "mpc": kpi_mpc, "ok": True,
-           "delta_energy_pct": 100 * (kpi_mpc["energy_kwh"] - kpi_base["energy_kwh"]) / kpi_base["energy_kwh"],
-           "delta_cost_pct": 100 * (kpi_mpc["cost_eur"] - kpi_base["cost_eur"]) / kpi_base["cost_eur"],
+           "delta_energy_pct": change_pct(kpi_mpc["energy_kwh"], kpi_base["energy_kwh"]),
+           "delta_cost_pct": change_pct(kpi_mpc["cost_eur"], kpi_base["cost_eur"]),
            "logs": {"baseline": log_base, "mpc": log_mpc}}
     gate_result = None
     if args.gate:

@@ -274,6 +274,12 @@ def test_gate_needs_cost_energy_and_comfort():
         assert g["passed"] is False and [k for k, a in g["axes"].items() if not a["passed"]] == [axis]
 
 
+def test_a_baseline_that_used_nothing_has_no_percentage():
+    assert rb.change_pct(9.0, 10.0) == -10.0
+    for nothing in (0.0, 1e-20):
+        assert np.isnan(rb.change_pct(2.4, nothing))
+
+
 def test_gate_limits_per_case_and_non_finite_values():
     assert _gate(cost=19.0, case="bestest_hydronic")["passed"] is True
     assert set(rb.GATE_MAX_DELTA_COST_PCT.values()) == {0.0, 20.0}
