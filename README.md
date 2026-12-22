@@ -440,6 +440,29 @@ draw from it, so a higher supply in cheap hours stores heat for later, and the w
 end of the horizon counts in the terminal value. Without the block the model is unchanged. The
 standing loss is not fitted yet (default or `ua_w_k`).
 
+## Building model and planner (1.19)
+
+Optional parts, all off by default; an option that is not set changes nothing:
+
+| option | where | what it adds |
+|---|---|---|
+| `sun_to_mass` | building / `house:` block, 0..1 | share of the sunlight that first warms floors and walls instead of the air (ISO 13790: about 0.6) |
+| `T_cool`, `eer` | forecast inputs / plant | a cooling system that runs by itself keeps rooms at `T_cool`; its electricity is part of the plan |
+| `pump_w` | plant | power of a variable-speed pump at full flow, when the measured power does not contain it: hotter water then costs less pumping |
+| `lead_set`, `align` | planning context | optimal start: how long before a rise of the schedule heating begins, with blocks that follow price and schedule changes |
+| `comfort_ref` | planning context | the temperatures the house would have had anyway, as the yardstick for the hard comfort limit |
+
+What changes for every house:
+
+- **Fit.** Nobody measures the temperature of floors and walls. The fit now derives it from the measured
+  history (`mass_history`) instead of guessing it at the start of every segment, and the nightly check
+  compares the old and the new model with the days before the validation stretch as a run-up.
+- **Thermostat offset.** The lowest and highest setpoint a plan may use follow the offset measured for that
+  room, where the fit has one, instead of the common default of 0.15 K.
+- **Gas.** The heat of passive radiators is part of the gas bill in the plan.
+- **Water storage.** A trial change halfway the horizon continues from the water temperature at that moment,
+  not from the one at the start.
+
 ## Benchmarking against BOPTEST
 
 `bench/` contains a Docker-free BOPTEST harness: the test-case FMUs (committed in the

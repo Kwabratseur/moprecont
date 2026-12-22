@@ -604,7 +604,7 @@ class EngineCore:
         None when the model or the estimator is not ready (the filter then predicts without inputs).
         """
         mc = plan_mod.mc
-        est = self._est
+        est, self._sun_now = self._est, None
         if est is None or est.x is None or self._p is None or self._plant is None or t_out is None:
             return None
         try:
@@ -650,6 +650,7 @@ class EngineCore:
             known, hv = mc.zone_heat_inputs(self._p, first("S"), first("I"), first("Qv", 60.0), Tm, Sh=sh_now, Tp=tp_now)
             vent = np.asarray(hv, float).ravel()[:mc.NZ] * (float(t_out) - Tm)
             known = np.asarray(known, float).ravel()[:mc.NZ]
+            self._sun_now = np.asarray(self._p["g"], float) * first("S")
             self._act["kalman_in"] = {"t": int(time.time()), "ok": True,
                                       "radiators": round(float(q[:mc.NC].sum()), 0),
                                       "passive": round(float(q[mc.NC:].sum()), 0),
@@ -1109,6 +1110,7 @@ class EngineCore:
             init = self._shift_decisions() if getattr(self, "_plan_h", PLAN_H) == plan_h else None
             self._plan_h = plan_h
             plant_run, inp = self._with_storage(cfg, inp, n, grid)
+            q_known = self._kalman_inputs(temps, t_out, inp)
             out = plan_mod.run_shadow_plan(self.house, self.floor_envelope, self.calibration,
                                            temps, sps, t_out, t_out + 5.0, price=price,
                                            horizon_h=plan_h, est=self._est, p=self._p,
@@ -1117,7 +1119,7 @@ class EngineCore:
                                            init=init,
                                            supply_control=bool(cfg.get("supply_setpoint")),
                                            ctx=ctx, weights=(cr or {}).get("w"),
-                                           q_known=self._kalman_inputs(temps, t_out, inp))
+                                           q_known=q_known, q_sun=self._sun_now)
             self._criteria = cr
             self._est, self._p = out["est"], out["p"]
             self._plant = {k: v for k, v in (out["plant"] or {}).items() if not str(k).startswith("storage_")}
@@ -2258,7 +2260,7 @@ class EngineCore:
             price_s = (inp or {}).get("price")
             price_s = np.asarray(price_s, float) if price_s is not None else np.full(len(grid), float(price))
             new, info, moff = learn_mod.apply(
-                mc, opt, out["ctx"], grid, inp, fixed, price_s, sysd=(self._est.Ad, self._est.Bd), p=self._p,
+                mc, opt, out["ctx"], grid, inp, fixed, price_s, sysd=self._est.system, p=self._p,
                 plant=self._plant, x0=self._est.T, d0=self._est.d, track=self._track,
                 auto_cfg=self._learn_auto_cfg(), active=self._mpc_active(),
                 master_gate=self._track.get("master_gate"), has_master=bool(cfg.get("master")),
@@ -2807,7 +2809,7 @@ class EngineCore:
         elif lp and self._est is not None:
             try:
                 out["pareto"] = pareto_mod.compute_pareto_rows(
-                    (self._est.Ad, self._est.Bd), self._p, self._plant, self._est.T, self._est.d,
+                    self._est.system, self._p, self._plant, self._est.T, self._est.d,
                     lp["inp"], lp["sp_base"], lp["sup_base"], lp["ctx"],
                     active_profile=lp["profile"], active_terms=lp["terms"],
                     weights_override=cfg.get("weights"),
@@ -2852,7 +2854,7 @@ class EngineCore:
                "pv50": None if pv is None else pv[0], "pv10": None if pv is None else pv[1],
                "pv90": None if pv is None else pv[2],
                "base_w": self._base_series(cfg, grid),
-               "dhw_P": dhw_P, "ev": ev, "sysd": (self._est.Ad, self._est.Bd), "p": self._p, "plant": self._sun_plant(cfg),
+               "dhw_P": dhw_P, "ev": ev, "sysd": self._est.system, "p": self._p, "plant": self._sun_plant(cfg),
                "x0": np.asarray(self._est.T, float), "d0": np.asarray(self._est.d, float), "Pdd": Pd, "sd_b": sd_b,
                "zones": [{"id": z["id"], "name": z["name"]} for z in self.house.get("zones", [])],
                "cfg": {**ocfg, "pv_policy": self._pv_policy(cfg)}, "cal": (st.get("outlook_cal") or {}).get("factor") or {},

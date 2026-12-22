@@ -369,7 +369,7 @@ class LearnMixin:
                                f"Autoleermodus gepauzeerd: dagbudget € {budget:.2f} bereikt "
                                f"(€ {float(acc.get('cost_eur', 0.0)):.2f} geleerd vandaag)"}
             return opt
-        sysd = (self.est.Ad, self.est.Bd)
+        sysd = self.est.system
         w = self.last_plan["criteria"]["w"] if self.last_plan and self.last_plan.get("criteria") else None
         base_kh = opt["terms"]["kh_onder"]
         base_warm = opt["terms"].get("kh_warm", 0.0)

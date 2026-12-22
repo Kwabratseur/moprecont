@@ -25,6 +25,7 @@ Heat delivery layer (what links setpoints to heat):
     P_el    = (sum Q + Q_loss) / COP + P_standby,  COP = eta * (T_w+273.15) / (T_w - T_o + lift)
 """
 import math
+import warnings
 
 import numpy as np
 
@@ -90,10 +91,12 @@ def configure(building=None):
     have several emitters; "floor" routes a fitted share `fs` of the emitter heat into the floor slab mass
     first instead of the room air). The house-level floor_heating=True sets ["floor"] for every room.
     Rooms on the top floor exchange heat with the attic/roof boundary (T_att).
+    sun_to_mass (house level, 0..1, default 0): share of the sunlight that first warms floors and walls instead of
+    the room air (ISO 13790 puts it at about 0.6). At 0 sunlight follows the emitters' share, as it always did.
 
     Controlled zones must come first: index 0..NC-1 are the zones with a setpoint, NC..NZ-1 the uncontrolled
     rooms. Setpoints, emitter heat and capacities (UA) have NC columns; temperatures and states have NZ."""
-    global SHOWER, PLANT, PASSIVE, MEASURED, ZONES, NZ, NC, CTRL, ATTIC, FLOOR, FLOOR_LEVELS, NF, TOP, NEIGH, NEIGH_V, H_AIR_PRIOR, H_FLOOR_PRIOR, INT_SHARE, SOL_PRIOR, NX, \
+    global SUN_TO_MASS, SHOWER, PLANT, PASSIVE, MEASURED, ZONES, NZ, NC, CTRL, ATTIC, FLOOR, FLOOR_LEVELS, NF, TOP, NEIGH, NEIGH_V, H_AIR_PRIOR, H_FLOOR_PRIOR, INT_SHARE, SOL_PRIOR, NX, \
         PARAM_SPEC, EMITTER_TYPES
     b = dict(DEFAULT_BUILDING, **(building or {}))
     zs = list(b["zones"])
@@ -101,6 +104,7 @@ def configure(building=None):
     if any(c and not ctrl[i - 1] for i, c in enumerate(ctrl) if i):
         raise ValueError("controlled zones must come before uncontrolled rooms")
     ZONES = [z["id"] for z in zs]
+    SUN_TO_MASS = min(max(float(b.get("sun_to_mass") or 0.0), 0.0), 1.0)
     ATTIC = bool(b.get("attic", True))       # False: no attic node, T_att is the outdoor air (roof of the top floor)
     NZ = len(zs)
     NC = int(sum(ctrl))
@@ -225,7 +229,8 @@ def pack(p):
     out = []
     for name, n, _, tr, _ in PARAM_SPEC:
         v = np.asarray(p[name], float).reshape(n)
-        out.append(np.log(v) if tr == "log" else v)
+        # a share may be exactly 0 (a room without sun): keep the fit vector finite
+        out.append(np.log(np.maximum(v, 1e-9)) if tr == "log" else v)
     return np.concatenate(out)
 
 
@@ -317,6 +322,12 @@ def params_from_json(d, old_rooms=None, old_floors=None):
 
 
 # ----------------------------------------------------------------------------- network
+class System(tuple):
+    """(Ad, Bd) of the discrete model. ``sun`` (NX, NZ) is what sunlight does differently from emitter heat:
+    add ``sun @ W`` for the share that lands on floors and walls (building option sun_to_mass), None = nothing."""
+    sun = None
+
+
 def build_system(p):
     """Discrete system x+ = Ad x + Bd u,  u = [T_o, T_att, q_1..q_NZ]."""
     G = np.zeros((NX, NX))        # conductances between states
@@ -344,19 +355,25 @@ def build_system(p):
     gb[NZ, 0] += p["H_floor"][0]                 # ground-floor mass to crawl space / soil
     C = np.concatenate([p["Cz"], p["Cm"]])
     A = (G - np.diag(G.sum(axis=1) + gb.sum(axis=1))) / C[:, None]
-    B = np.zeros((NX, 2 + NZ))
+    B = np.zeros((NX, 2 + NZ * (2 if SUN_TO_MASS else 1)))
     B[:, :2] = gb / C[:, None]
     fs = np.clip(np.asarray(p["fs"], float), 0.0, 1.0)   # per-zone share of emitter heat into the floor slab
     for z in range(NZ):
         m = NZ + FLOOR[z]
         B[z, 2 + z] = (1.0 - fs[z]) / C[z]
         B[m, 2 + z] += fs[z] / C[m]
+        if SUN_TO_MASS:
+            B[z, 2 + NZ + z] = (1.0 - SUN_TO_MASS) / C[z]
+            B[m, 2 + NZ + z] += SUN_TO_MASS / C[m]
     n, m = NX, B.shape[1]
     M = np.zeros((n + m, n + m))
     M[:n, :n] = A * DT
     M[:n, n:] = B * DT
     E = expm(M)
-    return E[:n, :n], E[:n, n:]
+    out = System((E[:n, :n], E[:n, n:n + 2 + NZ]))
+    if SUN_TO_MASS:
+        out.sun = E[:n, n + 2 + NZ:] - E[:n, n + 2:n + 2 + NZ]
+    return out
 
 
 def network_edges(p):
@@ -515,13 +532,15 @@ def simulate(sys, p, plant, x0, d0, inp, sp, sup, tau_d=6 * 3600.0):
     Args:
         sys: Discrete system (Ad, Bd) from :func:`build_system`.
         p: Building parameters.
-        plant: Plant parameters (UA, stooklijn, eta, lift, q_loss, q_max, standby, th_offset).
+        plant: Plant parameters (UA, stooklijn, eta, lift, q_loss, q_max, standby, th_offset; optional pump_w, the
+            power of a variable-speed pump at full flow when P does not contain it, and eer of the cooling).
         x0: Start state, temperatures of zones then mass nodes (°C).
         d0: Start disturbance per zone (W).
         inp: dict of arrays of length N: T_o, T_att (°C), S (W solar into the house), I (W internal),
             Qv (m³/h mechanical ventilation); optional Fsol (N, NZ) solar factor per zone and
             dH (N, NZ) reduction of the heat-loss coefficient (W/K), both for blinds, and Iz (N, NZ)
-            per-zone heat in W from accepted appliance links (fase 3; cooling appliances negative).
+            per-zone heat in W from accepted appliance links (fase 3; cooling appliances negative);
+            T_cool (N, NC) setpoint of a cooling system that runs by itself (its electricity: plant["eer"]).
         sp: Zone setpoints (N, NC), controlled zones only.
         sup: Supply setpoints (N,).
         tau_d: Fade-out time constant of the disturbance (s).
@@ -548,7 +567,8 @@ def simulate(sys, p, plant, x0, d0, inp, sp, sup, tau_d=6 * 3600.0):
     S = np.asarray(inp["S"][:N], float)[:, None]
     if inp.get("Fsol") is not None:                      # shading per zone (blinds), 1 = no shading
         S = S * np.asarray(inp["Fsol"][:N], float)
-    known = p["g"] * S + p["kI"][0] * INT_SHARE * np.asarray(inp["I"][:N], float)[:, None] + p["b"]
+    sun = np.broadcast_to(p["g"] * S, (N, NZ))
+    known = sun + p["kI"][0] * INT_SHARE * np.asarray(inp["I"][:N], float)[:, None] + p["b"]
     if inp.get("Iz") is not None:            # per-zone apparaat-giften (fase 3), (N, NZ) W
         known = known + np.asarray(inp["Iz"][:N], float)
     if inp.get("Sh") is not None:            # hot water drawn in the shower room (W)
@@ -561,6 +581,8 @@ def simulate(sys, p, plant, x0, d0, inp, sp, sup, tau_d=6 * 3600.0):
     if inp.get("dH") is not None:
         hv = hv - np.asarray(inp["dH"][:N], float)
     ext = np.outer(T_o, Bd[:, 0]) + np.outer(np.asarray(inp["T_att"][:N], float), Bd[:, 1]) + known @ Bq.T
+    if getattr(sys, "sun", None) is not None:
+        ext = ext + sun @ sys.sun.T
     target = np.asarray(sp, float)[:N] - np.asarray(plant.get("th_offset") or THERMOSTAT_OFFSET, float)
     qcap = plant["q_max"]
     # share of each step the heat pump is free for space heating: the boiler (tap water) has priority
@@ -568,6 +590,9 @@ def simulate(sys, p, plant, x0, d0, inp, sp, sup, tau_d=6 * 3600.0):
     leak = float(plant.get("leak", 0.0))
     upa = passive_ua(plant)                                # passive radiators of uncontrolled rooms
     has_p = bool(upa.any())
+    # rooms with their own cooling never get warmer than its setpoint; it costs electricity (plant["eer"])
+    cool = None if inp.get("T_cool") is None else np.asarray(inp["T_cool"], float)[:N]
+    Qcool = np.zeros((N, NC))
     Bp = Bq[:, NC:]
     zp = np.zeros(NZ - NC)
     Qp = np.zeros((N, NZ - NC))
@@ -611,18 +636,35 @@ def simulate(sys, p, plant, x0, d0, inp, sp, sup, tau_d=6 * 3600.0):
             f = cap_k / (tot + qp.sum()) if tot + qp.sum() > 0 else 0.0
             qz, qp = qz * f, qp * f
         x = free + Bc @ qz + (Bp @ qp if has_p else 0.0)
+        if cool is not None:
+            qc = np.maximum(Minv @ (x[:NC] - cool[k]), 0.0)
+            x = x - Bc @ qc
+            Qcool[k] = qc
         T[k + 1] = x
         Q[k] = qz
         Qp[k] = qp
+
+    def aux():
+        """Electricity beside the heat source, only for what the house has: its own cooling and the pump."""
+        out = {}
+        if cool is not None:
+            out["Pcool"] = Qcool.sum(axis=1) / float(plant.get("eer", 3.0))
+        if plant.get("pump_w"):
+            # the room that needs the largest part of what its emitter can give sets the flow
+            can = UA * np.maximum(Tw[:, None] - T[:N, :NC], 0.0)
+            out["Ppump"] = float(plant["pump_w"]) * np.max(np.where(can > 1.0, Q / np.maximum(can, 1.0), 0.0), axis=1)
+        return out
+
     tot = Q.sum(axis=1) + Qp.sum(axis=1)
     if Cs > 0:
         q_hp = q_src + np.where(q_src > 1, plant["q_loss"], 0.0)
         # the source works at the charge temperature (the higher of the target and the water)
         P = q_hp / cop(plant, np.maximum(Tw_tgt, Tw), T_o) + plant["standby"]
-        return {"T": T, "Q": Q, "Qp": Qp, "P": P, "Tw": Tw, "Tw_end": tw, "Qsrc": q_src}
+        out = {"T": T, "Q": Q, "Qp": Qp, "P": P, "Tw": Tw, "Tw_end": tw, "Qsrc": q_src}
+        return dict(out, **aux())
     q_hp = tot + np.where(tot > 1, plant["q_loss"], 0.0)
     P = q_hp / cop(plant, Tw, T_o) + plant["standby"]
-    return {"T": T, "Q": Q, "Qp": Qp, "P": P, "Tw": Tw}
+    return dict({"T": T, "Q": Q, "Qp": Qp, "P": P, "Tw": Tw}, **aux())
 
 
 def co2_sim(C0, E, Qv, qinf=45.0, V=268.0, cout=420.0):
@@ -711,7 +753,6 @@ def pad_rows(rows, n=None):
 
 def nanmean0(a, axis=0):
     """np.nanmean without the 'Mean of empty slice' warning for all-NaN columns (they stay NaN)."""
-    import warnings
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", category=RuntimeWarning)
         return np.nanmean(a, axis=axis)
@@ -727,23 +768,90 @@ def pad_q(Q):
     return out
 
 
+MASS_GAIN = 0.05     # share of a room's one-step surprise that is put down to its mass (observer gain)
+
+
+def drive_rows(sys, p, data):
+    """What every step adds to the state apart from the temperatures themselves, for a whole dataset: (n, NX), and
+    the ventilation loss (n, 1) in W/K that still has to be charged against the room temperature."""
+    Bd = sys[1]
+    known, hv = zone_heat_inputs(p, data["S"][:, None], data["I"][:, None], data["Qv"][:, None], None)
+    if data.get("Sh") is not None:
+        known = known + shower_gain(p, np.asarray(data["Sh"], float))
+    if data.get("Tp") is not None:
+        known = known + plant_gain(p, np.asarray(data["Tp"], float))
+    q = pad_q(data["Qrad"]) + known + hv * data["T_o"][:, None]
+    rows = np.outer(data["T_o"], Bd[:, 0]) + np.outer(data["T_att"], Bd[:, 1]) + q @ Bd[:, 2:].T
+    if getattr(sys, "sun", None) is not None:
+        rows = rows + (np.asarray(data["S"], float)[:, None] * p["g"]) @ sys.sun.T
+    return rows, hv
+
+
+def fill_rooms(Tz):
+    """Room temperatures without gaps: a missing reading is the mean of its floor, else of the house, else the last
+    known value of that room (20 °C when there never was one)."""
+    Tz = np.asarray(Tz, float)
+    if np.isfinite(Tz).all():
+        return Tz
+    Tz = Tz.copy()
+    for f in range(NF):
+        z = np.flatnonzero(FLOOR == f)
+        Tz[:, z] = np.where(np.isfinite(Tz[:, z]), Tz[:, z], nanmean0(Tz[:, z], axis=1)[:, None])
+    Tz = np.where(np.isfinite(Tz), Tz, nanmean0(Tz, axis=1)[:, None])
+    for z in range(NZ):
+        ok = np.flatnonzero(np.isfinite(Tz[:, z]))
+        Tz[:, z] = Tz[ok[np.maximum(np.searchsorted(ok, np.arange(len(Tz)), side="right") - 1, 0)], z] if len(ok) else 20.0
+    return Tz
+
+
+def mass_history(sys, p, data, drive=None):
+    """Mass temperature per floor at every step (n, NF), from the measured rooms and heat before it.
+
+    Nobody measures the mass, but the history gives it away: a floor that was heated until just now is warm,
+    whatever the rooms say. The model runs along with the rooms held at their measured temperature, and a small
+    share of what it did not expect in the rooms corrects the mass. A missing room reading (fill_rooms) corrects
+    nothing; over a step without weather or heat data the mass keeps its temperature. drive: drive_rows(), when
+    the caller has it already."""
+    Ad, Bd = sys
+    n, seen = len(data["Tz"]), np.isfinite(np.asarray(data["Tz"], float))
+    Tz = data["Tz_full"] if data.get("Tz_full") is not None else fill_rooms(data["Tz"])
+    rows, hv = drive or drive_rows(sys, p, data)
+    drive = rows + Tz @ Ad[:, :NZ].T - (hv * Tz) @ Bd[:, 2:].T
+    gain = np.zeros((NF, NZ))
+    for f in range(NF):
+        gain[f, FLOOR == f] = MASS_GAIN / max(int((FLOOR == f).sum()), 1)
+    # x[k+1] = Amm x[k] + drive_m[k] + gain * (Tz[k+1] - Azm x[k] - drive_z[k]): one linear recursion
+    usable = np.isfinite(drive[:-1]).all(axis=1)
+    if seen.all() and usable.all():
+        A = Ad[NZ:, NZ:] - gain @ Ad[:NZ, NZ:]
+        push = drive[:-1, NZ:] + (Tz[1:] - drive[:-1, :NZ]) @ gain.T
+        steps = ((A, b) for b in push)
+    else:
+        G = gain[None] * seen[1:, None, :]
+        A = Ad[NZ:, NZ:] - G @ Ad[:NZ, NZ:]
+        push = drive[:-1, NZ:] + np.einsum("kfz,kz->kf", G, Tz[1:] - drive[:-1, :NZ])
+        A[~usable], push[~usable] = np.eye(NF), 0.0
+        steps = zip(A, push)
+    out = np.empty((n, NF))
+    x = out[0] = start_state(Tz, 0)[NZ:]              # gaps filled: the log may start without a single reading
+    for k, (a, b) in enumerate(steps, 1):
+        x = out[k] = a @ x + b
+    return out
+
+
 def segment_sim(sys, p, data, starts, L):
     """Open-loop simulation with measured emitter heat, batched over segments. Returns predicted T_z (S, L, NZ)."""
     Ad, Bd = sys
-    Bq = Bd[:, 2:]
     S = len(starts)
-    x = np.array([start_state(data["Tz"], s) for s in starts]).reshape(S, NX)
-    Qrad = pad_q(data["Qrad"])
+    if data.get("Tz_full") is None:
+        data = dict(data, Tz_full=fill_rooms(data["Tz"]))
+    rows, hv = drive_rows(sys, p, data)
+    x = np.hstack([data["Tz_full"][starts], mass_history(sys, p, data, (rows, hv))[starts]]) if S else np.zeros((0, NX))
+    step, vent = Ad.T, Bd[:, 2:].T
     out = np.empty((S, L, NZ))
     for k in range(L):
         idx = starts + k
-        known, hv = zone_heat_inputs(p, data["S"][idx][:, None], data["I"][idx][:, None], data["Qv"][idx][:, None], x[:, :NZ])
-        if data.get("Sh") is not None:
-            known = known + shower_gain(p, np.asarray(data["Sh"], float)[idx])
-        if data.get("Tp") is not None:
-            known = known + plant_gain(p, np.asarray(data["Tp"], float)[idx])
-        q = Qrad[idx] + known + hv * (data["T_o"][idx][:, None] - x[:, :NZ])
-        x = x @ Ad.T + np.outer(data["T_o"][idx], Bd[:, 0]) + np.outer(data["T_att"][idx], Bd[:, 1]) + q @ Bq.T
+        x = x @ step + rows[idx] - (hv[idx] * x[:, :NZ]) @ vent
         out[:, k] = x[:, :NZ]
     return out
 
@@ -869,6 +977,7 @@ def fit_building(data, p_init=None, L=4 * 24, stride=4 * 12, iters=25, w_prior=N
     starts = make_segments(n - 1, L, stride, valid)
     if len(starts) < 3:
         raise ValueError(f"too little data for a fit ({len(starts)} segments of 24 h)")
+    data = dict(data, Tz_full=fill_rooms(data["Tz"]))            # the same for every trial
     p0 = p_init or default_params()
     theta = pack(p0)
     theta0 = pack(default_params())
@@ -935,7 +1044,8 @@ def learned_ratio(JtJ, sig, w_prior):
 
 
 def score(p, data, starts=None, L=4 * 24, leads=(4, 24)):
-    """RMSE per zone at given lead times (steps) for 24 h free-run segments."""
+    """RMSE per zone at given lead times (steps) for 24 h free-run segments. To judge a held-out stretch, pass
+    all data with the starts in that stretch: what came before it warms up the mass temperature."""
     n = len(data["T_o"])
     if starts is None:
         valid = ~np.isnan(data["Tz"][:, :NC]).any(axis=1)
@@ -949,7 +1059,7 @@ def score(p, data, starts=None, L=4 * 24, leads=(4, 24)):
     out = {"n": int(len(starts)), "rmse_all": float(np.sqrt(np.nanmean(err ** 2)))}
     for lead in leads:
         e = err[:, lead - 1, :]
-        out[f"rmse_{lead // STEPS_PER_H}h"] = [float(np.sqrt(np.nanmean(e[:, z] ** 2))) for z in range(NZ)]
+        out[f"rmse_{lead // STEPS_PER_H}h"] = [float(v) for v in np.sqrt(nanmean0(e ** 2))]
     return out
 
 
@@ -1084,12 +1194,14 @@ def solar_gain_forecast(plant, grid, pv):
 
 def closed_loop_score(p, plant, data, starts, L=4 * 24):
     """RMSE of closed-loop predictions (emulated thermostats, real setpoints and supply setpoint) over 24 h
-    segments: exactly what the MPC relies on."""
+    segments: exactly what the MPC relies on. Data before the first start warms up the mass temperature."""
     sysd = build_system(p)
+    mass = mass_history(sysd, p, data) if len(starts) else None
     errs = []
     for s0 in starts:
         sl = slice(s0, s0 + L)
         x0 = start_state(data["Tz"], s0)
+        x0[NZ:] = mass[s0]
         inp = {k: data[k][sl] for k in ("T_o", "T_att", "S", "I", "Qv")}
         res = simulate(sysd, p, plant, x0, np.zeros(NZ), inp, data["sp"][sl], data["sup_sp"][sl])
         errs.append(res["T"][1:, :NZ] - data["Tz"][s0 + 1:s0 + 1 + L])
@@ -1164,11 +1276,13 @@ def calibrate_emitters(p, plant, data, L=4 * 24, factors=(0.5, 0.7, 1.0, 1.4, 2.
                 "leak": best_leak, **({"UA_p": pl["UA_p"]} if pl.get("UA_p") and any(pl["UA_p"]) else {})}
 
 
-def thermostat_offsets(data, min_steps=40):
+def thermostat_offsets(data, min_steps=40, max_spread=None):
     """Where each zone thermostat really holds the temperature: median of (setpoint - T) over the steps in
     which it is cycling (valve open part of the hour, setpoint unchanged for 1 h, no tap water).
     An on/off thermostat with a cold tolerance hovers a bit under its setpoint; that is what the
-    prediction should aim for. Returns (offsets, counts); None for zones without enough data."""
+    prediction should aim for. Returns (offsets, counts); None for zones without enough data.
+    max_spread (K): also None when the middle half of the samples is wider than this. A room that is still
+    warming up or cooling down (a heavy floor) is not held, and its median says nothing about the thermostat."""
     sp, T, v = data["sp"], data["Tz"], data["valve"]
     n = len(T)
     out, cnt = [], []
@@ -1181,7 +1295,8 @@ def thermostat_offsets(data, min_steps=40):
         e = (sp[:, z] - T[:, z])[ok]
         e = e[np.abs(e) < 1.5]
         cnt.append(int(len(e)))
-        out.append(float(np.clip(np.median(e), -0.2, 0.7)) if len(e) >= min_steps else None)
+        held = len(e) >= min_steps and (max_spread is None or np.subtract(*np.percentile(e, [75, 25])) <= max_spread)
+        out.append(float(np.clip(np.median(e), -0.2, 0.7)) if held else None)
     return out, cnt
 
 
@@ -1264,7 +1379,9 @@ class Estimator:
     def set_model(self, p):
         """Rebuild the augmented system [T, d] for new parameters (after a refit)."""
         self.p = p
-        Ad, Bd = build_system(p)
+        self.system = build_system(p)
+        self.sun = self.system.sun
+        Ad, Bd = self.system
         self.Ad, self.Bd = Ad, Bd
         n = NX + NZ
         F = np.eye(n)
@@ -1289,11 +1406,14 @@ class Estimator:
         self.P = np.diag([0.1 if MEASURED[z] else 1.0 for z in range(NZ)] + [1.0] * NF
                          + [300.0 ** 2 if MEASURED[z] else 0.0 for z in range(NZ)])
 
-    def step(self, u_To, u_Tatt, q_known, y):
-        """Predict with known inputs, then update with measurement y (NaN entries skipped). Returns innovation."""
+    def step(self, u_To, u_Tatt, q_known, y, sun=None):
+        """Predict with known inputs, then update with measurement y (NaN entries skipped). Returns innovation.
+        sun: the part of q_known that is sunlight (W per zone), for houses with sun_to_mass."""
         x, Bd = self.x, self.Bd
         xp = self.F @ x
         xp[:NX] += Bd[:, 0] * u_To + Bd[:, 1] * u_Tatt + Bd[:, 2:] @ q_known
+        if self.sun is not None and sun is not None:
+            xp[:NX] += self.sun @ np.asarray(sun, float)
         Pp = self.F @ self.P @ self.F.T + self.Qn
         y = np.asarray(y, float)
         ok = ~np.isnan(y)
@@ -1421,16 +1541,17 @@ def plan_terms(res, ctx, w):
     N = len(res["P"])
     dth = DT / 3600.0
     T = res["T"][1:, :NC]
-    P = res["P"] + res.get("Pfan", 0.0)
+    aux = res.get("Pfan", 0.0) + res.get("Pcool", 0.0) + res.get("Ppump", 0.0)
+    P = res["P"] + aux
     if ctx.get("heat_carrier") == "gas" and ctx.get("price_gas") is not None:
         # gas boiler: delivered heat is priced per kWh_thermal at the gas price; only auxiliary
-        # electric (fans) stays on the electricity price. kWh reported as thermal kWh.
+        # electric (fans, cooling, pump) stays on the electricity price. kWh reported as thermal kWh.
         eta = float(ctx.get("gas_eta", 0.95))
         qloss = float(ctx.get("q_loss_w", 0.0))
-        q_th = res["Q"].sum(axis=1) + qloss
+        q_th = res["Q"].sum(axis=1) + (res["Qp"].sum(axis=1) if res.get("Qp") is not None else 0.0) + qloss
         kwh = float(np.sum(q_th / eta) * DT / 3.6e6)
         energy = float(np.sum(np.asarray(ctx["price_gas"][:N], float) * q_th / eta) * DT / 3.6e6)
-        energy += float(np.sum(ctx["price_eff"][:N] * np.asarray(res.get("Pfan", 0.0))) * DT / 3.6e6)
+        energy += float(np.sum(ctx["price_eff"][:N] * np.asarray(aux)) * DT / 3.6e6)
     else:
         kwh = float(np.sum(P) * DT / 3.6e6)
         energy = float(np.sum(ctx["price_eff"][:N] * P) * DT / 3.6e6)
@@ -1566,6 +1687,28 @@ def evaluate_plan(sys, p, plant, x0, d0, inp, sp, sup, ctx, fan_pct=None, blind_
     return res, plan_terms(res, ctx, w)
 
 
+def block_starts(n, length, events=()):
+    """First step of every decision block over n steps: a new block at every event and at least every
+    ``length`` steps. Without events: 0, length, 2*length, ..."""
+    cuts = sorted({0, int(n), *(int(e) for e in events if 0 < e < n)})
+    if len(cuts) == 2:
+        return np.arange(0, n, length)
+    out = []
+    for a, b in zip(cuts[:-1], cuts[1:]):
+        parts = int(math.ceil((b - a) / length))
+        out += [a + (b - a) * i // parts for i in range(parts)]
+    return np.array(out)
+
+
+def price_steps(price, most=8):
+    """Steps at which the price really changes: jumps of more than a quarter of its range over the
+    horizon, at most the ``most`` largest. Returns (all steps, steps where it goes up)."""
+    jump = np.diff(np.asarray(price, float))
+    k = np.flatnonzero(np.abs(jump) > 0.25 * max(float(np.ptp(price)), 1e-9))
+    k = np.sort(k[np.argsort(-np.abs(jump[k]), kind="stable")][:most])
+    return k + 1, k[jump[k] > 0] + 1
+
+
 def optimise(sys, p, plant, x0, d0, inp, sp_base, sup_base, ctx, *,
              block_h=2, shift_set=(-3.0, -2.0, -1.5, -1.0, -0.5, 0.0, 0.5, 1.0, 1.5),
              sup_delta=(-10, -8, -6, -4, -2, 0, 2, 4), sup_limits=(28.0, 55.0), fixed_zones=None,
@@ -1577,28 +1720,70 @@ def optimise(sys, p, plant, x0, d0, inp, sp_base, sup_base, ctx, *,
        blind  blind position (%, 100 = open)           when ctx["blind"] is set
     ctx: pref/lower/upper (N, NC) temperatures of the controlled zones, price_eff (N), optional co2 / fan / blind models.
     A trial change in block b only re-simulates from the start of that block.
-    init: decisions of an earlier solution to start from (warm start)."""
+    init: decisions of an earlier solution to start from (warm start).
+    Optional, off by default:
+       ctx["lead_set"]  optimal start: for every rise of the schedule, how many steps earlier the higher
+                        setpoint applies, and whether it pauses from the last price rise before it
+       ctx["align"]     start a new block at price jumps and schedule changes, so that "warm until the
+                        price goes up" is a plan that exists; init["age"] = steps since that solution."""
     w = dict(DEFAULT_WEIGHTS, **(weights or {}))
     N = len(sup_base)
     bl = block_h * STEPS_PER_H
-    nb = int(math.ceil(N / bl))
+    gas = ctx.get("heat_carrier") == "gas" and ctx.get("price_gas") is not None
+    jumps, dearer = price_steps((ctx["price_gas"] if gas else ctx["price_eff"])[:N])
+    sched = 1 + np.flatnonzero((np.abs(np.diff(sp_base[:N], axis=0)) > 0.3).any(axis=1))
+    bs = block_starts(N, bl, [*jumps, *sched] if ctx.get("align") else ())
+    nb = len(bs)
+    be = np.append(bs[1:], N)                        # end of every block
+    bi = np.repeat(np.arange(nb), be - bs)           # block of every step
     fixed = np.zeros(NC, bool) if fixed_zones is None else np.asarray(fixed_zones, bool)
     fan, blind, co2 = ctx.get("fan"), ctx.get("blind"), ctx.get("co2")
-    sp_lo = ctx["lower"][:N] + THERMOSTAT_OFFSET
-    sp_hi = np.maximum(ctx["upper"][:N] + THERMOSTAT_OFFSET, sp_base)
+    # the setpoint that keeps a room on a limit lies the thermostat's own offset above it: measured per
+    # room when the fit knows it, the common default otherwise
+    th_off = np.asarray(plant.get("th_offset") or THERMOSTAT_OFFSET, float)
+    # Rooms may lag behind the limit (comfort_ref), but the thermostat keeps asking for it: a lower setpoint with
+    # hotter water looks as good in the model, while a slow floor stores that heat and overshoots.
+    sp_lo = np.minimum(ctx["lower"][:N] + th_off, sp_base)       # normal control is always allowed
+    sp_hi = np.maximum(ctx["upper"][:N] + th_off, sp_base)
     if ctx.get("sp_cap") is not None:
         # no pre-heating far above the normal setpoint (and none at all in sunny hours): the ATG upper limit
         # is ~25 °C in winter, which is allowed but not what anyone expects from their thermostat
         sp_hi = np.maximum(np.minimum(sp_hi, ctx["sp_cap"][:N]), sp_base)
-    first = lambda arr, b: arr[min(b * bl, N - 1)]
+    # optimal start (ctx["lead_set"], quarters): per rise of the schedule, how long before it the higher
+    # setpoint already applies. Without it the schedule itself is followed, as before.
+    leads = tuple(int(v) for v in (ctx.get("lead_set") or ()))
+    edges = (1 + np.flatnonzero((np.diff(sp_base[:N], axis=0) > 0.3).any(axis=1))) if leads else np.array([], int)
+
+    def early(arr, lead, pause):
+        out = np.array(arr[:N], float)
+        for e, L, P in zip(edges, lead, pause):
+            a, b = max(0, int(e - L)), max(0, int(e - P))
+            out[a:b] = np.maximum(out[a:b], arr[e])
+        return out
+
+    first = lambda arr, b: arr[bs[b]]
     snap = lambda v, levels: float(min(levels, key=lambda L: abs(L - v)))
 
     dec = {"shift": np.zeros(nb), "sup": np.array([first(sup_base, b) for b in range(nb)], float), "zoff": np.zeros(NC)}
+    if len(edges):
+        dec["lead"], dec["pause"] = np.zeros(len(edges)), np.zeros(len(edges))
     if fan:
         dec["fan"] = np.array([snap(first(fan["base"], b), fan["levels"]) for b in range(nb)])
     if blind:
         dec["blind"] = np.array([snap(first(blind["base"], b), blind["levels"]) for b in range(nb)])
-    if init:
+    normal = {k: v.copy() for k, v in dec.items()}
+    if init and init.get("starts") is not None:
+        # an aligned plan: look up what it decided for the same moment, age steps ago
+        old, age = np.asarray(init["starts"]), int(init.get("age", 0))
+        for k in ("shift", "sup", "fan", "blind"):
+            if k in dec and init.get(k) is not None:
+                dec[k] = np.asarray(init[k], float)[np.searchsorted(old, np.minimum(bs + age, N - 1), side="right") - 1]
+        dec["zoff"] = np.array(init["zoff"], float)
+        was = {int(e) - age: i for i, e in enumerate(init.get("edges", ()))}
+        for i, e in enumerate(edges):
+            if int(e) in was:
+                dec["lead"][i], dec["pause"][i] = init["lead"][was[int(e)]], init["pause"][was[int(e)]]
+    elif init:
         for k, v in init.items():
             if k in dec and len(v) == len(dec[k]):
                 dec[k] = np.array(v, float)
@@ -1609,15 +1794,19 @@ def optimise(sys, p, plant, x0, d0, inp, sp_base, sup_base, ctx, *,
             sp = sp_base
             su = np.clip(sup_base, *sup_limits)
         else:
-            s = np.repeat(d["shift"], bl)[:N]
-            sp = np.where(fixed[None, :], sp_base, np.clip(sp_base + s[:, None] + d["zoff"][None, :], sp_lo, sp_hi))
-            su = np.clip(np.repeat(d["sup"], bl)[:N], *sup_limits)
+            s = d["shift"][bi]
+            b0, lo, hi = sp_base, sp_lo, sp_hi
+            if len(edges) and d["lead"].any():
+                b0, lo = early(sp_base, d["lead"], d["pause"]), early(sp_lo, d["lead"], d["pause"])
+                hi = np.maximum(sp_hi, b0)
+            sp = np.where(fixed[None, :], sp_base, np.clip(b0 + s[:, None] + d["zoff"][None, :], lo, hi))
+            su = np.clip(d["sup"][bi], *sup_limits)
         out = {"sp": sp, "sup": su}
         if fan:
-            f = fan["base"] if base else np.repeat(d["fan"], bl)[:N]
+            f = fan["base"] if base else d["fan"][bi]
             out["fan"] = np.where(np.isnan(fan["fixed"]), f, fan["fixed"])
         if blind:
-            b_ = blind["base"] if base else np.repeat(d["blind"], bl)[:N]
+            b_ = blind["base"] if base else d["blind"][bi]
             out["blind"] = np.where(np.isnan(blind["fixed"]), b_, blind["fixed"])
         return out
 
@@ -1631,11 +1820,18 @@ def optimise(sys, p, plant, x0, d0, inp, sp_base, sup_base, ctx, *,
             ik["Fsol"], ik["dH"] = blind_effect(blind, a["blind"], N)
         if k0:
             ik = {k: (v[k0:] if hasattr(v, "__len__") and len(v) == N else v) for k, v in ik.items()}
-            r = simulate(sys, p, plant, prev["T"][k0], np.asarray(d0) * math.exp(-k0 * DT / tau_d), ik,
+            pl = dict(plant, storage_T0=float(prev["Tw"][k0])) if plant.get("storage_c") else plant
+            r = simulate(sys, p, pl, prev["T"][k0], np.asarray(d0) * math.exp(-k0 * DT / tau_d), ik,
                          a["sp"][k0:], a["sup"][k0:], tau_d)
             res = {"T": np.vstack([prev["T"][:k0], r["T"]]), "Q": np.vstack([prev["Q"][:k0], r["Q"]]),
                    "Qp": np.vstack([prev["Qp"][:k0], r["Qp"]]),
                    "P": np.concatenate([prev["P"][:k0], r["P"]]), "Tw": np.concatenate([prev["Tw"][:k0], r["Tw"]])}
+            if "Tw_end" in r:
+                res["Tw_end"] = r["Tw_end"]
+                res["Qsrc"] = np.concatenate([prev["Qsrc"][:k0], r["Qsrc"]])
+            for part in ("Pcool", "Ppump"):
+                if part in r:
+                    res[part] = np.concatenate([prev[part][:k0], r[part]])
         else:
             res = simulate(sys, p, plant, x0, d0, ik, a["sp"], a["sup"], tau_d)
         res["Pfan"] = Pfan if np.ndim(Pfan) else np.zeros(N)
@@ -1656,10 +1852,14 @@ def optimise(sys, p, plant, x0, d0, inp, sp_base, sup_base, ctx, *,
     # the hard comfort limit never asks more than normal control would achieve: a zone that cannot reach its
     # setpoint anyway (small emitter, tap-water run, model error) must not drive the whole plan to its maximum.
     # Below the setpoint, inside that, only the mild linear preference (w_track) applies.
-    ctx = dict(ctx, lower=np.minimum(ctx["lower"][:N], base_res["T"][1:, :NC] - 0.05))
+    # ctx["comfort_ref"] (n, NC) replaces that yardstick: the temperatures the house would have had if the existing
+    # control had simply kept running, so that a plan never uses the cold it caused itself as an excuse.
+    ref = ctx.get("comfort_ref")
+    ref = base_res["T"][1:, :NC] if ref is None else np.asarray(ref, float)[:N]
+    ctx = dict(ctx, lower=np.minimum(ctx["lower"][:N], ref - 0.05))
     Cap = np.concatenate([p["Cz"], p["Cm"]])
     tail = slice(max(0, N - 12 * STEPS_PER_H), N)
-    if ctx.get("heat_carrier") == "gas" and ctx.get("price_gas") is not None:
+    if gas:
         # gas boiler: heat left in the building at the horizon end is valued at the gas price
         # (per kWh_thermal over boiler efficiency), so the plan pre-charges before a gas peak
         p_end = float(np.mean(np.asarray(ctx["price_gas"], float)[:N][tail]))
@@ -1714,12 +1914,12 @@ def optimise(sys, p, plant, x0, d0, inp, sp_base, sup_base, ctx, *,
                 return []
             opts = list(shift_set)
         elif var == "fan":
-            sl = slice(b * bl, min(N, (b + 1) * bl))
+            sl = slice(bs[b], be[b])
             if not np.isnan(fan["fixed"][sl]).any():
                 return []
             opts = list(fan["levels"])
         else:
-            sl = slice(b * bl, min(N, (b + 1) * bl))
+            sl = slice(bs[b], be[b])
             if not np.isnan(blind["fixed"][sl]).any():
                 return []
             day = blind["day"][sl].mean() > 0.5
@@ -1732,9 +1932,30 @@ def optimise(sys, p, plant, x0, d0, inp, sp_base, sup_base, ctx, *,
         i = min(range(len(opts)), key=lambda j: abs(opts[j] - dec[var][b])) if opts else 0
         return opts[max(0, i - 2): i + 3]
 
+    def lead_moves(rises):
+        """(lead, pause) to try before these schedule rises: hold on from the start, or pause while the price is
+        up; for several rises at once the pauses are taken from the first one."""
+        if not len(rises):
+            return []
+        pauses = sorted({0, *(int(rises[0]) - int(j) for j in dearer)})
+        return [(v, q) for v in leads for q in pauses if 0 <= q < max(v, 1)]
+
     order = ["sup", "shift"] + (["fan"] if fan else []) + (["blind"] if blind else [])
     for pass_no in range(passes):
         changed = False
+        # optimal start before anything else, and from the normal programme: once the search has settled on
+        # another level for the whole day, a start time that needs the normal level is never found any more.
+        # Together with the water temperature, because an early start is what makes cooler water possible.
+        water = sorted({0, *sup_delta[::2]})
+        for v, pause, dsup in ([(*m, ds) for m in lead_moves(edges) for ds in water] if pass_no == 0 else ()):
+            trial = {k: a.copy() for k, a in normal.items()}
+            trial["lead"][:], trial["pause"][:] = v, pause
+            trial["sup"] = np.clip(normal["sup"] + dsup, *sup_limits)
+            res = run(arrays(trial))
+            c = total(trial, res)[0]
+            n_eval += 1
+            if c < best - 1e-5:
+                best, dec, cur_res, changed = c, trial, res, True
         # global moves first: the same offset for every block (a level change that only pays off as a whole
         # is never found block by block, because each single block pays the move penalty twice)
         for var, opts in (("shift", shift_set if not fixed.all() else ()), ("sup", sup_delta)):
@@ -1747,6 +1968,19 @@ def optimise(sys, p, plant, x0, d0, inp, sp_base, sup_base, ctx, *,
                 if np.allclose(trial[var], dec[var]):
                     continue
                 res = run(arrays(trial))
+                c = total(trial, res)[0]
+                n_eval += 1
+                if c < best - 1e-5:
+                    best, dec, cur_res, changed = c, trial, res, True
+        for i, e in enumerate(edges):
+            k0 = max(0, int(e) - max(leads))
+            # hold on from the start, or pause while the price is up
+            for v, pause in lead_moves([e]):
+                if (v, pause) == (dec["lead"][i], dec["pause"][i]):
+                    continue
+                trial = {k: a.copy() for k, a in dec.items()}
+                trial["lead"][i], trial["pause"][i] = v, pause
+                res = run(arrays(trial), k0, cur_res)
                 c = total(trial, res)[0]
                 n_eval += 1
                 if c < best - 1e-5:
@@ -1771,7 +2005,7 @@ def optimise(sys, p, plant, x0, d0, inp, sp_base, sup_base, ctx, *,
             # instance) is never found block by block: every single block pays the move penalty
             # at its borders. So try, for ALL blocks at once, the need-based base pattern and
             # every constant level - exactly like the global sup / shift moves above.
-            base_blocks = np.asarray(fan["base"])[[min(b * bl, N - 1) for b in range(nb)]]
+            base_blocks = np.asarray(fan["base"])[bs]
             for cand in [base_blocks] + [np.full(nb, float(L)) for L in fan["levels"]]:
                 trial = {k: a.copy() for k, a in dec.items()}
                 trial["fan"] = np.array(cand, float)
@@ -1783,7 +2017,7 @@ def optimise(sys, p, plant, x0, d0, inp, sp_base, sup_base, ctx, *,
                 if c < best - 1e-5:
                     best, dec, cur_res, changed = c, trial, res, True
         for b in range(nb):
-            k0 = b * bl
+            k0 = int(bs[b])
             for var in order:
                 for v in candidates(var, b, pass_no):
                     if abs(v - dec[var][b]) < 1e-6:
@@ -1801,6 +2035,8 @@ def optimise(sys, p, plant, x0, d0, inp, sp_base, sup_base, ctx, *,
     res = run(a)
     cost, terms, term = total(dec, res)
     base_terms = plan_terms(base_res, ctx, w)
+    if ctx.get("align"):
+        dec["starts"], dec["edges"] = bs, edges
     return {"sp": a["sp"], "sup": a["sup"], "fan": a.get("fan"), "blind": a.get("blind"), "res": res,
             "cost": cost, "terms": terms, "terminal": term, "base_terms": base_terms,
             "energy_cost": terms["energie"], "comfort_cost": terms["comfort"],

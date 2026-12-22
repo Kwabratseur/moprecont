@@ -140,13 +140,18 @@ def run(mc, data, p_old, plant_old, caps, cfg, state, reason="nacht", now=None):
         out["error"] = str(err) or repr(err)
         return out
     fitted = bool(state.get("fitted"))
-    sc_new = mc.score(p_new, val, L=96)
-    val_old = dict(val, Qrad=mc.measured_emitter_heat(plant_old, val))
-    sc_old = mc.score(p_old, val_old, L=96) if fitted else {"rmse_all": float("inf")}
+    # both models are judged on the last two days, with the days before them as a run-up: nobody measures the
+    # mass temperature, so a validation that starts from nothing mostly measures the guess of its start state
+    whole = dict(data, Qrad=mc.measured_emitter_heat(plant, data))
+    whole_old = dict(data, Qrad=mc.measured_emitter_heat(plant_old, data))
+    first = len(data["T_o"]) - len(val["T_o"])
+    known = ~np.isnan(val["Tz"][:, :mc.NC]).any(axis=1)
+    starts = mc.make_segments(len(val["T_o"]) - 1, 96, 24, known)
+    sc_new = mc.score(p_new, whole, starts + first, L=96)
+    sc_old = mc.score(p_old, whole_old, starts + first, L=96) if fitted else {"rmse_all": float("inf")}
     new, old = sc_new.get("rmse_all", float("inf")), sc_old.get("rmse_all", float("inf"))
-    vstarts = mc.make_segments(len(val["T_o"]) - 1, 96, 24, ~np.isnan(val["Tz"][:, :mc.NC]).any(axis=1))
-    cl_new = mc.closed_loop_score(p_new, plant, val, vstarts) if len(vstarts) else float("nan")
-    cl_old = mc.closed_loop_score(p_old, plant_old, val, vstarts) if len(vstarts) and fitted else float("inf")
+    cl_new = mc.closed_loop_score(p_new, plant, whole, starts + first) if len(starts) else float("nan")
+    cl_old = mc.closed_loop_score(p_old, plant_old, whole_old, starts + first) if len(starts) and fitted else float("inf")
     sc_new["rmse_closed_loop"] = round(cl_new, 3) if math.isfinite(cl_new) else None
     pinfo["cl_val_new"] = sc_new["rmse_closed_loop"]
     pinfo["cl_val_old"] = round(cl_old, 3) if math.isfinite(cl_old) else None
