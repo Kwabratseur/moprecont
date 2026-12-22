@@ -29,7 +29,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from bench import boptest_mpc as bm  # noqa: E402
-from bench.boptest_env import BoptestEnv  # noqa: E402
+from bench.boptest_env import BoptestEnv, ensure_fmu  # noqa: E402
 import moprecont.core.mpc_core as mc  # noqa: E402
 
 DAY = 86400.0
@@ -296,6 +296,7 @@ def main():
             args.start_day = 340.0
 
     start, start_eval = args.start_day * DAY, (args.start_day + args.ident_days) * DAY
+    ensure_fmu(args.testcase)               # once, before three processes ask for it
     print("simulating: existing control before the take-over, identification, baseline ...", flush=True)
     jobs = {"watch": (bm.DT, start, 0.0), "identify": (bm.DT, start, args.ident_days),
             "baseline": (args.step, start_eval, args.eval_days)}

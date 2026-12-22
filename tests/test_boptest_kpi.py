@@ -6,6 +6,8 @@ Run: python3 -m pytest tests/test_boptest_kpi.py
 import json
 import os
 import sys
+import zipfile
+from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
 import pytest
@@ -13,6 +15,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from bench.boptest_data import K0, Resources  # noqa: E402
+from bench import boptest_env  # noqa: E402
 from bench.boptest_env import BOILER_MIN_LOAD, BoptestEnv  # noqa: E402
 
 H = 3600.0
@@ -147,6 +150,29 @@ def test_an_on_off_thermostat_stops_at_the_setpoint_and_can_be_switched_off(fold
     assert heats(19.8, on=False, heat=True) and heats(19.8, on=True, heat=True)
     assert not heats(20.0, on=True, heat=True) and not heats(20.4, on=True, heat=True)
     assert not heats(19.0, on=True, heat=False)
+
+
+def _fetch(url, cache):
+    """One process that needs the test case: what it finds the moment ensure_fmu() returns."""
+    boptest_env.FMU_URL = url
+    root = boptest_env.ensure_fmu("demo", cache)
+    return len(os.listdir(os.path.join(root, "binaries"))), os.path.getsize(os.path.join(root, "resources", "last.csv"))
+
+
+def test_processes_that_start_together_all_get_a_complete_case(tmp_path):
+    with zipfile.ZipFile(tmp_path / "wrapped.fmu", "w") as z:
+        for i in range(300):
+            z.writestr(f"binaries/{i}.so", b"x" * 2000)
+        z.writestr("resources/last.csv", b"y" * 3_000_000)
+    url, whole = (tmp_path / "wrapped.fmu").as_uri(), (300, 3_000_000)
+    for attempt in range(3):
+        cache = tmp_path / f"cache{attempt}"
+        with ProcessPoolExecutor(max_workers=6) as pool:
+            assert [f.result() for f in [pool.submit(_fetch, url, str(cache)) for _ in range(6)]] == [whole] * 6
+        assert sorted(os.listdir(cache)) == ["demo", "demo.fmu"]         # nothing temporary is left behind
+    broken = tmp_path / "interrupted"
+    (broken / "demo" / "resources").mkdir(parents=True)                   # an older version stopped halfway
+    assert _fetch(url, str(broken)) == whole
 
 
 def test_an_unchanged_overwrite_is_not_written_again(folder):

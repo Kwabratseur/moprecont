@@ -26,6 +26,7 @@ harness (weather scan + setpoint excitation) cannot drive them.
 """
 import ctypes
 import os
+import tempfile
 import urllib.request
 import zipfile
 
@@ -160,17 +161,30 @@ def _preload_libs(lib_dir):
 
 
 def ensure_fmu(testcase, cache_dir=None):
-    """Download (once) and extract the test-case FMU; returns the unzip directory."""
+    """Download (once) and extract the test-case FMU; returns the unzip directory.
+
+    Both happen under a temporary name, so that a process running at the same time, or the next one after
+    an interrupted download, never finds half a test case."""
     cache_dir = cache_dir or os.environ.get("MOPRECONT_BOPTEST_CACHE", DEFAULT_CACHE)
     unzipdir = os.path.join(cache_dir, testcase)
     if os.path.isdir(os.path.join(unzipdir, "binaries")):
         return unzipdir
     os.makedirs(cache_dir, exist_ok=True)
     fmu_path = os.path.join(cache_dir, testcase + ".fmu")
-    if not os.path.exists(fmu_path):
-        urllib.request.urlretrieve(FMU_URL.format(testcase=testcase), fmu_path)
-    with zipfile.ZipFile(fmu_path) as z:
-        z.extractall(unzipdir)
+    with tempfile.TemporaryDirectory(prefix=testcase + ".", dir=cache_dir) as tmp:
+        if not os.path.exists(fmu_path):
+            part = os.path.join(tmp, "download")
+            urllib.request.urlretrieve(FMU_URL.format(testcase=testcase), part)
+            os.replace(part, fmu_path)
+        ready = os.path.join(tmp, "case")
+        with zipfile.ZipFile(fmu_path) as z:
+            z.extractall(ready)
+        try:
+            os.rename(ready, unzipdir)
+        except OSError:                         # there is a folder already: another process was first, or
+            if not os.path.isdir(os.path.join(unzipdir, "binaries")):       # an older version was interrupted
+                os.rename(unzipdir, os.path.join(tmp, "incomplete"))
+                os.rename(ready, unzipdir)
     return unzipdir
 
 
