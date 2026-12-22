@@ -214,6 +214,15 @@ def test_a_heavier_mass_is_not_corrected_with_more_heat():
     assert abs(heat(0.5) / heat(1.0) - 0.5) < 0.05               # a lighter one keeps the share in degrees
 
 
+@pytest.mark.parametrize("factor, extra", [(2.5, 0.0), (1.6, 1500.0)])
+def test_a_fit_does_not_escape_to_an_endless_mass_when_the_heat_does_not_add_up(factor, extra):
+    p, d, _ = _history()
+    d["Qrad"] = d["Qrad"] * factor + extra                       # the heat meter reads far too much
+    found, _ = mc.fit_building(d, iters=12)
+    assert float(np.sum(found["Cm"])) < 2.5 * float(np.sum(p["Cm"]))          # was 5.3 and 4.3 times
+    assert mc.model_h(found) > 2.0 * mc.model_h(p)               # it ends up in the losses, where it belongs
+
+
 def test_a_log_that_starts_without_any_reading_can_still_be_judged():
     p, d, x = _history()
     last = np.array([len(x) - 1 - 2 * 96, len(x) - 1 - 96])
