@@ -20,7 +20,8 @@ _spec = _ilu.spec_from_file_location(
 mc = _ilu.module_from_spec(_spec)
 _spec.loader.exec_module(mc)
 
-from bench.run_boptest import excitation_setpoint, fit_with_gate  # noqa: E402
+from bench.boptest_mpc import excitation, stored_j  # noqa: E402
+from bench.run_boptest import fit_with_gate  # noqa: E402
 from bench import run_boptest as rb  # noqa: E402  (module alias: new helpers fail as attribute access on old code)
 import moprecont.core.mpc_core as shared_mc  # noqa: E402
 
@@ -46,8 +47,10 @@ def _dataset(p_true, days=3.0, seed=5):
     d["T_att"] = d["T_o"] + 3.0
     sysd = mc.build_system(p_true)
     x = mc.start_state(d["Tz"], 0)
+    plan = {}
     for k in range(n - 1):
-        sp, sup = excitation_setpoint(k, 900.0, 1, (20.0,))
+        act = excitation(k, 1, np.array([20.0]), 38.0, rng, plan)
+        sp, sup = act["setpoints"], act["supply"]
         d["sp"][k] = sp
         d["sup_sp"][k] = sup
         inp = {kk: d[kk][k:k + 1] for kk in ("T_o", "T_att", "S", "I", "Qv")}
@@ -62,14 +65,15 @@ def _dataset(p_true, days=3.0, seed=5):
     return d
 
 
-def test_excitation_has_daytime_heat_off_blocks():
-    off = [k for k in range(4 * 96)
-           if excitation_setpoint(k, 900.0, 1) == ([12.0], 5.0)
-           and 10 <= (k * 900.0 / 3600.0) % 24 < 16]
-    assert len(off) >= 4, "expected regular daytime heat-off blocks"
-    # and normal blocks still excite setpoint and supply
-    sp, sup = excitation_setpoint(24, 900.0, 1)    # block 1: shift +2, supply +5
-    assert sp[0] == 22.0 and sup == 33.0
+def test_excitation_varies_the_rooms_and_switches_the_heat_off_by_day_and_night():
+    rng, plan = np.random.default_rng(3), {}
+    acts = [excitation(k, 2, np.array([20.0, 19.0]), 45.0, rng, plan) for k in range(4 * 96)]
+    off = [(k / 4.0) % 24 for k, a in enumerate(acts) if not a["heat"]]
+    assert len(off) == len(acts) // 4
+    assert any(9 <= h < 17 for h in off) and any(h < 6 or h >= 22 for h in off)     # sun apart from losses
+    on = np.array([a["setpoints"] for a in acts if a["heat"]])
+    assert on.max() > 20.5 and len({tuple(v) for v in on}) >= 5
+    assert len({a["supply"] for a in acts}) == 3
 
 
 def test_gate_accepts_a_good_fit_and_keeps_it():
@@ -252,21 +256,39 @@ def test_fit_block_persists_gate_and_tau():
     json.dumps(blk0, allow_nan=False)
 
 
-def test_cost_gate_is_machine_readable_and_rejects_non_finite_deltas():
-    assert rb.cost_gate("twozone_apartment_hydronic", -1.0) == {
-        "limit_delta_cost_pct": 0.0, "passed": True,
-    }
-    assert rb.cost_gate("twozone_apartment_hydronic", 1.0)["passed"] is False
-    assert rb.cost_gate("twozone_apartment_hydronic", float("nan"))["passed"] is False
-    assert rb.cost_gate("unknown", 1.0) == {"limit_delta_cost_pct": None, "passed": None}
+BASE = {"kh_under": 8.0, "kh_over": 0.0}
 
 
-def test_horizon_stored_j_matches_terminal_term():
-    """horizon_stored_j is the mass heat the terminal value prices: Cap @ (T_end - base_T_end)."""
+def _gate(cost=-1.0, energy=0.0, under=8.0, over=0.0, case="multizone_residential_hydronic"):
+    return rb.benchmark_gate(case, cost, energy, BASE, {"kh_under": under, "kh_over": over})
+
+
+def test_gate_needs_cost_energy_and_comfort():
+    g = _gate()
+    assert g["passed"] is True and g["limit_delta_cost_pct"] == 0.0
+    assert g["axes"]["kh_under"] == {"base": 8.0, "mpc": 8.0, "limit": 12.0, "passed": True}
+    assert g["axes"]["kh_over"]["limit"] == 2.0
+    for bad, axis in (({"cost": 0.1}, "cost"), ({"energy": 10.1}, "energy"), ({"under": 12.1}, "kh_under"),
+                      ({"over": 2.1}, "kh_over")):
+        g = _gate(**bad)
+        assert g["passed"] is False and [k for k, a in g["axes"].items() if not a["passed"]] == [axis]
+
+
+def test_gate_limits_per_case_and_non_finite_values():
+    assert _gate(cost=19.0, case="bestest_hydronic")["passed"] is True
+    assert set(rb.GATE_MAX_DELTA_COST_PCT.values()) == {0.0, 20.0}
+    for bad in ("cost", "energy", "under", "over"):
+        assert _gate(**{bad: float("nan")})["passed"] is False
+    assert _gate(case="unknown") == {"axes": {}, "passed": None, "limit_delta_cost_pct": None}
+    json.dumps(_gate(), allow_nan=False)
+
+
+def test_stored_j_matches_terminal_term():
+    """stored_j is the mass heat the terminal value prices: Cap @ (T_end - base_T_end)."""
     p = dict(P)
     opt = {"res": {"T": np.zeros((5, mc.NX))}, "base_res": {"T": np.zeros((5, mc.NX))}}
     opt["res"]["T"][-1] = np.arange(mc.NX, dtype=float)
     cap = np.concatenate([p["Cz"], p["Cm"]])
     want = float(cap @ (opt["res"]["T"][-1] - opt["base_res"]["T"][-1]))
     assert want != 0.0
-    assert rb.horizon_stored_j(p, opt) == want
+    assert stored_j(p, opt) == want

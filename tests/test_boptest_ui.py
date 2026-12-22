@@ -129,7 +129,7 @@ def test_options_start_job_and_bounded_run_log_tail(fake_client):
     assert finished["status"] == "complete" and finished["run_id"] == RUN_ID
     name, arguments, timeout = next(call for call in fake_client.calls if call[0] == "boptest_run")
     assert timeout == 1250
-    assert arguments["step"] == 3600 and arguments["fit_candidate"] == "auto"
+    assert arguments["step"] == 900 and arguments["fit_candidate"] == "auto"
     assert arguments["no_fit"] is True and arguments["lumped_fit"] is False
     assert "scenario_spec" not in arguments and "boptest_tag" not in arguments
 

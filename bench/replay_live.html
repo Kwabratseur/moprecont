@@ -141,7 +141,7 @@
       <label>start day<input id="b-start-day" type="number" min="0" max="365" step="0.25" value="350" required></label>
       <label>ident days<input id="b-ident-days" type="number" min="0.5" max="3" step="0.25" value="3" required></label>
       <label>eval days<input id="b-eval-days" type="number" min="0.25" max="7" step="0.25" value="7" required></label>
-      <label>step s<select id="b-step" required><option>900</option><option>1800</option><option>2700</option><option selected>3600</option></select></label>
+      <label>step s<select id="b-step" required><option selected>900</option><option>1800</option><option>2700</option><option>3600</option></select></label>
       <label>fit candidate<select id="b-fit-candidate"><option>auto</option><option>no_anchor</option><option>cm_target</option><option>prior</option></select></label>
       <label>gate<input id="b-gate" type="checkbox" checked></label>
       <label>no fit<input id="b-no-fit" type="checkbox"></label>
@@ -617,7 +617,7 @@ async function loadBoptestOptions() {
     fillBoptestSelect("b-testcase", p.testcase?.enum || [], null);
     fillBoptestSelect("b-scenario", Object.keys(boptestScenarios).sort(), p.scenario?.default);
     fillBoptestSelect("b-sweep-scenarios", Object.keys(boptestScenarios).sort(), p.scenario?.default);
-    fillBoptestSelect("b-step", p.step?.enum || [900, 1800, 2700, 3600], p.step?.default || 3600);
+    fillBoptestSelect("b-step", p.step?.enum || [900, 1800, 2700, 3600], p.step?.default || 900);
     fillBoptestSelect("b-fit-candidate", p.fit_candidate?.enum || ["auto", "no_anchor", "cm_target", "prior"], p.fit_candidate?.default || "auto");
     $("b-gate").checked = p.gate?.default ?? true;
     $("b-no-fit").checked = p.no_fit?.default ?? false;
@@ -690,7 +690,11 @@ function renderBoptestRun(run) {
   const details = [`fit ${fit.fit_candidate || "–"}`, `accepted ${fitGate.accepted ?? "–"}`,
     `RMSE ${boptestFmt(fit.rmse_all, 3)}`, `tau ${boptestFmt(fit.tau_est?.tau_h, 1)} h`,
     `mass tau ${boptestFmt(fit.tau_mass_h, 1)} h`];
-  if (report.gate) details.push(`gate ${report.gate.passed ? "PASS" : "FAIL"} · limit ${boptestFmt(report.gate.limit_delta_cost_pct, 1)}%`);
+  if (report.gate) {
+    const failed = Object.entries(report.gate.axes || {}).filter(([, axis]) => !axis.passed).map(([name]) => name);
+    details.push(`gate ${report.gate.passed == null ? "–" : report.gate.passed ? "PASS" : "FAIL"}${failed.length ? ` (${failed.join(", ")})` : ""}`
+      + ` · cost limit ${boptestFmt(report.gate.limit_delta_cost_pct, 1)}%`);
+  }
   $("b-gate-result").textContent = details.join(" · ");
   $("b-log-base").textContent = boptestLog(report.logs?.baseline);
   $("b-log-mpc").textContent = boptestLog(report.logs?.mpc);

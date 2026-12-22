@@ -62,12 +62,11 @@ jobs:
         env:
           MOPRECONT_BOPTEST_LIBDIR: /tmp/gflib
         run: |
-          extra=""; scen=""
-          if [ "${{ matrix.testcase }}" = "multizone_residential_hydronic" ]; then extra="--lumped-fit"; fi
+          scen=""
           if [ -n "${{ matrix.scenario }}" ]; then scen="--scenario ${{ matrix.scenario }}"; fi
           tag="d${{ matrix.day }}"; [ -n "${{ matrix.scenario }}" ] && tag="${{ matrix.scenario }}"
           python -m bench.run_boptest --testcase "${{ matrix.testcase }}" --start-day ${{ matrix.day }} \
-              --ident-days 3 --eval-days 7 $scen --out "/tmp/bop_${{ matrix.testcase }}_${tag}.json" $extra
+              --ident-days 3 --eval-days 7 $scen --out "/tmp/bop_${{ matrix.testcase }}_${tag}.json"
           # the logs are large; the card needs only the summary
           python -c "import json,sys;p=sys.argv[1];d=json.load(open(p));d.pop('logs',None);json.dump(d,open(p,'w'))" \
               "/tmp/bop_${{ matrix.testcase }}_${tag}.json"

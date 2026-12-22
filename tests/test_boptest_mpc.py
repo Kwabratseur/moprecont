@@ -1,0 +1,127 @@
+"""FMU-free tests of the controller side of the BOPTEST benchmark (bench/boptest_mpc.py).
+
+Run: python3 -m pytest tests/test_boptest_mpc.py
+"""
+import os
+import sys
+
+import numpy as np
+import pytest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import moprecont.core.mpc_core as mc  # noqa: E402
+from bench import boptest_mpc as bm  # noqa: E402
+from bench.boptest_env import TESTCASES  # noqa: E402
+
+DAY = 86400.0
+
+
+@pytest.fixture(autouse=True)
+def keep_house():
+    """The core keeps one house at module level: give the next test file back the one it configured."""
+    before = {k: v for k, v in vars(mc).items() if k.isupper()}
+    yield
+    vars(mc).update(before)
+
+
+class Bands:
+    """Comfort limit 16 degC, 20 degC from 18:00 to 22:00."""
+
+    def band(self, zones, t0, n, dt=900.0):
+        h = ((t0 + dt * np.arange(n)) / 3600.0) % 24
+        lo = np.where((h >= 18) & (h < 22), 20.0, 16.0)
+        return np.repeat(lo[:, None], len(zones), axis=1), np.full((n, len(zones)), 24.0)
+
+
+class House:
+    """Stands in for the simulator: a room that is warm two hours after every rise of the limit."""
+
+    def __init__(self):
+        self.spec = {"zones": ["a", "b"], "comfort": ["A", "B", "Hall"]}
+        self.res, self.step_s, self.starts = Bands(), 900.0, []
+
+    def reset(self, start_time, period_s):
+        self.t, self.end = start_time, start_time + period_s
+        self.starts.append((start_time, period_s))
+
+    def step(self, action):
+        assert action is None                                  # only watching
+        self.t += self.step_s
+        h = (self.t / 3600.0) % 24
+        T = 18.0 + min(max(h - 18.0, 0.0), 2.0)
+        return {"fine": [{"temp_end": np.array([T, 20.0, 5.0])}]}, 0.0, self.t >= self.end, False, {}
+
+    def close(self):
+        pass
+
+
+def test_usual_shortage_is_what_the_existing_control_left_after_a_rise():
+    env = House()
+    usual = bm.usual_shortage(env, 30 * DAY)
+    assert list(usual) == [18 * 4]                                      # dated by the clock
+    short = usual[18 * 4]
+    assert short.shape == (96, 2)                                       # until the next rise
+    assert np.allclose(short[:8, 0], 2.0 - 0.25 * np.arange(1, 9))      # 18.25 after a quarter, 20 after two hours
+    assert short[8:].max() == 0.0 and short[:, 1].max() == 0.0
+    # two evenings, not two weeks; the last one is left out because its day is not over yet
+    assert env.starts == [(27 * DAY, 2.75 * DAY)]
+
+
+def test_usual_shortage_without_a_rise_is_none():
+    env = House()
+    env.res.band = lambda zones, t0, n, dt=900.0: (np.full((n, len(zones)), 20.0), None)
+    assert bm.usual_shortage(env, 30 * DAY) is None and env.starts == []
+
+
+def test_after_rise_lays_the_shortage_behind_every_rise():
+    env, short = House(), np.outer(np.arange(32, 0, -1), [0.1, 0.2])
+    usual = {18 * 4: short}
+    out = bm.after_rise(env, usual, 17.0 * 3600, 28 * 4)                # 17:00, over the rises of today and tomorrow
+    assert out[:4].max() == 0.0
+    assert np.allclose(out[4:36], short) and out[36:100].max() == 0.0
+    assert np.allclose(out[100:], short[:12])
+    # starting half an hour after the rise continues where the shortage is by then
+    assert np.allclose(bm.after_rise(env, usual, 18.5 * 3600, 8), short[2:10])
+    assert bm.after_rise(env, None, 17 * 3600.0, 8).max() == 0.0
+
+
+def test_every_rise_takes_the_shortage_of_its_own_time_of_day():
+    env = House()
+
+    def band(zones, t0, n, dt=900.0):
+        h = ((t0 + dt * np.arange(n)) / 3600.0) % 24
+        lo = np.where(h >= 18, 20.0, np.where(h >= 7, 18.0, 16.0))
+        return np.repeat(lo[:, None], len(zones), axis=1), None
+
+    env.res.band = band
+    usual = {6 * 4: np.full((44, 2), 0.3), 18 * 4: np.full((52, 2), 1.5)}    # the morning rise was seen at 06:00
+    out = bm.after_rise(env, usual, 5 * 3600.0, 96)
+    assert out[:8].max() == 1.5 and np.allclose(out[8:52], 0.3) and np.allclose(out[52:], 1.5)
+
+
+def test_heat_balance_and_priors_scale_with_the_house():
+    n = 96
+    d = {"Tz": np.full((n, 1), 20.0), "T_o": np.zeros(n), "Qrad": np.full((n, 1), 3000.0),
+         "S": np.full(n, 600.0), "I": np.full(n, 400.0)}
+    assert abs(bm.heat_balance(d) - 200.0) < 1e-9
+    for case, spec in TESTCASES.items():
+        p, _ = bm.build_house(spec, 200.0)
+        assert abs(mc.model_h(p) - 200.0) < 1.0, case
+        # without a measurement the loss follows the floor area
+        plain, _ = bm.build_house(spec)
+        ground = bm.GROUND_SHARE * bm.LOSS_PER_M2 * sum(bm.zone_areas(spec))
+        assert abs(float(plain["H_floor"][0]) - ground) < 1e-6, case
+
+
+def test_a_plan_equal_to_the_own_programme_leaves_the_thermostat_alone():
+    only = {"inputs": {"supply": None}}
+    assert bm.leave_alone(only, np.array([21.0, 19.5]), np.array([21.0, 21.0])) == [None, 19.5]
+    for more in ({"supply": "sup"}, {"supply": None, "heat_gate": {"base": "x"}}):
+        assert bm.leave_alone({"inputs": more}, np.array([21.0]), np.array([21.0])) == [21.0]
+
+
+def test_the_loop_knows_no_case_by_name():
+    source = open(bm.__file__).read()
+    assert not [case for case in TESTCASES if case in source]
