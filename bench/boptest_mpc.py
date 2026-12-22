@@ -123,8 +123,9 @@ def usual_shortage(env, before):
     """Watch the existing control before the take-over, as HeatMind does in a real house: how far (K) every
     room stays below its comfort limit after each rise of that limit, until the next rise (a day at most).
     Returns {quarter of the day of the rise: (quarters, zones)}, the mean over the last WATCH_DAYS days with a
-    rise before time ``before``, or None when the limit did not rise in two weeks."""
-    first = before - 14 * DAY
+    rise before time ``before``, or None when the limit did not rise in two weeks. Never looks back beyond the
+    start of the year: a test case that starts at a negative time hangs."""
+    first = max(before - 14 * DAY, 0.0)
     at = first + DT * np.flatnonzero(rises(env, first, int((before - first) / DT)))
     end = np.minimum(np.append(at[1:], np.inf), at + DAY)
     at, end = at[end <= before], end[end <= before]
@@ -132,7 +133,7 @@ def usual_shortage(env, before):
         return None
     seen = at >= DAY * np.unique(at // DAY)[-WATCH_DAYS:][0]
     at, end = at[seen], end[seen]
-    start = at[0] - 0.75 * DAY
+    start = max(at[0] - 0.75 * DAY, 0.0)
     env.reset(start_time=start, period_s=end[-1] - start)
     temp, done = [], False
     while not done:

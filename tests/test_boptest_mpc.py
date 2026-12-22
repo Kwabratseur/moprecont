@@ -75,6 +75,14 @@ def test_usual_shortage_without_a_rise_is_none():
     assert bm.usual_shortage(env, 30 * DAY) is None and env.starts == []
 
 
+def test_usual_shortage_never_starts_before_the_year():
+    for day in (0, 0.5, 2, 3):                                          # the simulator hangs on a negative time
+        env = House()
+        bm.usual_shortage(env, day * DAY)
+        assert all(start >= 0.0 for start, _ in env.starts), (day, env.starts)
+    assert bm.usual_shortage(House(), 0.0) is None                      # nothing was seen
+
+
 def test_after_rise_lays_the_shortage_behind_every_rise():
     env, short = House(), np.outer(np.arange(32, 0, -1), [0.1, 0.2])
     usual = {18 * 4: short}

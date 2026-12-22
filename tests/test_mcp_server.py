@@ -523,7 +523,7 @@ def test_real_boptest_run(tmp_path, gate):
         assert report["ok"] is report["gate"]["passed"]
     else:
         assert report["ok"] is True
-    assert result["contract_steps"] == 6
+    assert result["contract_steps"] == 24                          # a quarter-day in quarters
     assert result["contract_meta"]["thermal_trajectories"] == "independent"
     manifest = json.loads((tmp_path / "runs" / result["run_id"] / "run.json").read_text())
     assert manifest["status"] == "complete"
