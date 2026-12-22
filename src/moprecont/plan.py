@@ -19,7 +19,7 @@ def build_model(house, floor_envelope=3.0, calibration=1.0):
     """house dict (house.build_house output) -> (params p, plant dict)."""
     b = {"zones": house["rooms"], "floor_envelope": float(floor_envelope),
          "calibration": float(calibration), "attic": bool(house.get("attic_sensors"))}
-    for k in ("construction_year", "typology"):
+    for k in ("construction_year", "typology", "sun_to_mass"):
         if house.get(k) not in (None, ""):
             b[k] = house[k]
     mc.configure(b)
@@ -46,7 +46,7 @@ def build_ctx(n, setpoints, band=1.0, price=0.30, warm_k=1.0):
 def run_shadow_plan(house, floor_envelope, calibration, zone_temps, zone_setpoints,
                     t_out, t_att, price=0.30, horizon_h=24, est=None, p=None, plant=None,
                     inp=None, grid=None, sup_base=None, d_slow=None, init=None, supply_control=True,
-                    ctx=None, weights=None, fixed_zones=None, q_known=None):
+                    ctx=None, weights=None, fixed_zones=None, q_known=None, q_sun=None):
     """One shadow cycle: estimator step + MPC optimisation. Pure; keeps state via est/p/plant.
 
     ``inp`` (per-step forecast inputs, see forecast.make_forecast_inputs) and ``grid`` override
@@ -55,6 +55,7 @@ def run_shadow_plan(house, floor_envelope, calibration, zone_temps, zone_setpoin
     ``q_known`` (NZ,) is the heat into each room over the last step that the model knows about
     (radiators incl. passive ones, sun, internal gains, ventilation; engine._kalman_inputs). Without it
     the Kalman disturbance absorbs all of that, and the plan counts it twice in its first hours.
+    ``q_sun`` (NZ,) is the part of it that is sunlight, for houses with ``sun_to_mass``.
     Returns {"est", "p", "plant", "n", "plan"} where plan is the raw optimise() result, or a
     baseline simulation with "optimised": False on failure.
     """
@@ -68,7 +69,7 @@ def run_shadow_plan(house, floor_envelope, calibration, zone_temps, zone_setpoin
         est.init(tz[:mc.NZ])
     else:
         qk = np.zeros(mc.NZ) if q_known is None else np.nan_to_num(np.asarray(q_known, float)[:mc.NZ])
-        est.step(float(t_out), float(t_att), qk, tz[:mc.NZ])
+        est.step(float(t_out), float(t_att), qk, tz[:mc.NZ], sun=q_sun)
     if inp is None:
         inp = make_inputs(n, t_out, t_att)
     price_arr = inp.get("price") if inp else None
@@ -80,7 +81,7 @@ def run_shadow_plan(house, floor_envelope, calibration, zone_temps, zone_setpoin
         sup_base = sup_base[:n] if len(sup_base) >= n else np.pad(sup_base, (0, n - len(sup_base)), mode="edge")
     if ctx is None:
         ctx = build_ctx(n, zone_setpoints, price=price_arr if price_arr is not None else price)
-    sysd = (est.Ad, est.Bd)
+    sysd = est.system
     # the lasting part of the Kalman disturbance (24 h mean, d_slow) stays in the prediction as a
     # constant heat input; only the deviation from it fades out (tau 6 h). Without this the model
     # forgets heat it structurally misses and plans too much (AppDaemon persistent_disturbance).

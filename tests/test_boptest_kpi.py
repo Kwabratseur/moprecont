@@ -1,108 +1,205 @@
-"""FMU-free unit tests for the BOPTEST bench KPI logic (bench/boptest_env.py, PRs #33/#36/#37):
-price bands, time-varying thermal pricing (thermal_factor), schedule-based comfort KPIs vs the
-active-setpoint variant, and KPI accumulation. The env is stubbed (no FMU needed).
+"""FMU-free tests of the BOPTEST measurement: official resources (bench/boptest_data.py) and the KPI,
+price and overwrite logic of the environment (bench/boptest_env.py).
 
 Run: python3 -m pytest tests/test_boptest_kpi.py
 """
+import json
 import os
 import sys
+import zipfile
+from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
+import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from bench.boptest_env import BoptestEnv  # noqa: E402
+from bench.boptest_data import K0, Resources  # noqa: E402
+from bench import boptest_env  # noqa: E402
+from bench.boptest_env import BOILER_MIN_LOAD, BoptestEnv  # noqa: E402
+
+H = 3600.0
 
 
-def _env(**kw):
-    """BoptestEnv without an FMU: only the attributes _step_cost / price_at touch."""
+@pytest.fixture
+def folder(tmp_path):
+    """A test case folder with two rooms: "Liv" 16/20 degC (20 from 08:00 to 22:00), "Hal" always 18."""
+    root = tmp_path / "resources"
+    root.mkdir()
+    (root / "kpis.json").write_text(json.dumps({
+        "ElectricPower": ["pump_y"], "GasPower": ["boiler_y"],
+        "AirZoneTemperature[Liv]": ["TLiv_y"], "AirZoneTemperature[Hal]": ["THal_y"]}))
+    rows = ["time,LowerSetp[Liv],UpperSetp[Liv],LowerSetp[Hal],UpperSetp[Hal]"]
+    for h in range(0, 25):
+        low = 20.0 if 8 <= h % 24 < 22 else 16.0
+        rows.append(f"{h * H},{low + K0},{24.0 + K0},{18.0 + K0},{26.0 + K0}")
+    (root / "setpoints.csv").write_text("\n".join(rows) + "\n")
+    head = "time,TDryBul,HDirNor,HDifHor,HGloHor,solAlt,solDec,solHouAng,lat,InternalGainsCon[Liv]"
+    lat, dec = np.radians(50.0), np.radians(-23.0)
+    rows = [head]
+    for h in np.arange(0, 24.5, 0.5):
+        ha = np.radians(15.0 * (h - 12.0))
+        alt = np.arcsin(np.sin(lat) * np.sin(dec) + np.cos(lat) * np.cos(dec) * np.cos(ha))
+        dn = 600.0 if alt > 0.02 else 0.0
+        rows.append(f"{h * H},{K0 + 5.0},{dn},0,{dn * max(np.sin(alt), 0.0)},{alt},{dec},{ha},{lat},100")
+    (root / "weather.csv").write_text("\n".join(rows) + "\n")
+    (root / "days.json").write_text("{}")
+    return tmp_path
+
+
+class FakeFmu:
+    """Remembers what is written; every signal can be read back."""
+
+    def __init__(self, **values):
+        self.values, self.writes = values, []
+
+    def getReal(self, refs):
+        return [self.values.get(r, 0.0) for r in refs]
+
+    def setReal(self, refs, values):
+        self.writes.append(dict(zip(refs, values)))
+        self.values.update(zip(refs, values))
+
+
+def _env(folder, spec=None, **kw):
     e = object.__new__(BoptestEnv)
-    e.step_s = kw.get("step_s", 3600.0)
-    e.price_day, e.price_night, e.price_peak = 0.30, 0.15, 0.60
-    e.peak_hours = (17, 20)
-    e.thermal_price = kw.get("thermal_price", None)
-    e.thermal_factor = kw.get("thermal_factor", 0.5)
-    e.comfort_schedule = kw.get("comfort_schedule")
-    e.t = kw.get("t", 0.0)
-    e.n_steps = 0
-    e._kpi = {"energy_kwh": 0.0, "cost_eur": 0.0, "kh_under": 0.0, "kh_over": 0.0, "kwh": 0.0,
-              "kh_under_active": 0.0, "kh_over_active": 0.0}
+    e.res = Resources(str(folder))
+    e.price_day, e.price_night, e.price_peak, e.peak_hours = 0.30, 0.15, 0.60, (17, 20)
+    e.price_profile = kw.get("price_profile")
+    e.thermal_price, e.thermal_factor = kw.get("thermal_price"), 0.5
+    e.comfort_index = {0: "Liv", 1: "Hal"}
+    e.spec, e.fmu, e._written, e._supply = spec, FakeFmu(), {}, None
+    e.vr = type("Names", (dict,), {"__missing__": lambda self, k: k})()
+    e._kpi = dict.fromkeys(("energy_kwh", "cost_eur", "kh_under", "kh_over", "kwh"), 0.0)
     return e
 
 
-def _obs(temp=20.0, t_set=21.0, p_hp=0.0, p_pump=100.0, q=0.0):
-    return {"time": 0.0, "temp": np.array([temp]), "t_out": 5.0, "solar": 0.0,
-            "p_hp": p_hp, "p_pump": p_pump, "p_ele": 0.0, "q_energy": q, "qrad": np.zeros(1),
-            "internal": np.zeros(1), "t_set": np.array([t_set]), "t_sup": 40.0}
+def test_price_bands_and_profile(folder):
+    e = _env(folder)
+    assert [e.price_at(h * H) for h in (3, 12, 18, 21)] == [0.15, 0.30, 0.60, 0.30]
+    assert abs(e.price_mean(16.5 * H, H) - 0.45) < 1e-12          # half an hour at 0.30, half at 0.60
+    assert _env(folder, price_profile=np.arange(24.0)).price_at(26 * H) == 2.0
 
 
-def test_price_bands():
-    e = _env()
-    e.t = 3 * 3600.0          # 03:00 -> night
-    assert e.price_at(e.t) == 0.15
-    e.t = 12 * 3600.0         # 12:00 -> day
-    assert e.price_at(e.t) == 0.30
-    e.t = 18 * 3600.0         # 18:00 -> peak
-    assert e.price_at(e.t) == 0.60
-    e.t = 21 * 3600.0         # 21:00 -> day
-    assert e.price_at(e.t) == 0.30
+def test_gas_follows_the_price_signal_unless_a_flat_price_is_given(folder):
+    e = _env(folder)
+    e._add_energy(100.0, 1000.0, 18 * H, H)                        # peak: 0.1 kWh at 0.60, 1 kWh heat at 0.30
+    assert abs(e.kpis()["cost_eur"] - 0.36) < 1e-9
+    assert abs(e.kpis()["energy_kwh"] - 1.1) < 1e-9 and abs(e.kpis()["kwh"] - 0.1) < 1e-9
+    e = _env(folder, thermal_price=0.08)
+    e._add_energy(100.0, 1000.0, 18 * H, H)
+    assert abs(e.kpis()["cost_eur"] - 0.14) < 1e-9
 
 
-def test_thermal_price_follows_time_varying_signal():
-    e = _env(thermal_factor=0.5)
-    e.t = 18 * 3600.0                       # peak: elec 0.60, thermal 0.30
-    obs = _obs(q=1000.0, p_pump=100.0)      # 1 kW_th + 0.1 kW elec for 1 h
-    cost = -e._step_cost(obs) + 0.0         # reward = -(cost + comfort); comfort 0 here? no:
-    # call directly for the cost part:
-    e2 = _env(thermal_factor=0.5)
-    e2.t = 18 * 3600.0
-    e2._step_cost(obs)
-    assert abs(e2._kpi["cost_eur"] - (0.1 * 0.60 + 1.0 * 0.30)) < 1e-9
-    e3 = _env(thermal_factor=0.5)
-    e3.t = 3 * 3600.0                       # night: elec 0.15, thermal 0.075
-    e3._step_cost(obs)
-    assert abs(e3._kpi["cost_eur"] - (0.1 * 0.15 + 1.0 * 0.075)) < 1e-9
-    # legacy flat thermal price still supported
-    e4 = _env(thermal_price=0.08)
-    e4.t = 18 * 3600.0
-    e4._step_cost(obs)
-    assert abs(e4._kpi["cost_eur"] - (0.1 * 0.60 + 1.0 * 0.08)) < 1e-9
+def test_comfort_uses_the_official_band_of_every_room(folder):
+    e = _env(folder)
+    e._add_comfort(np.array([19.0, 17.5]), 12 * H, 900.0)          # 1 K and 0.5 K too cold for a quarter
+    e._add_comfort(np.array([19.0, 18.0]), 3 * H, 900.0)           # night: 16 degC is enough
+    assert abs(e.kpis()["kh_under"] - 1.5 * 0.25) < 1e-9
+    e._add_comfort(np.array([25.0, 20.0]), 12 * H, 900.0)
+    assert abs(e.kpis()["kh_over"] - 0.25) < 1e-9
 
 
-def test_comfort_kpi_uses_schedule_when_attached():
-    # schedule setpoint 21, active (override) setpoint 20, room 24.0:
-    # vs schedule: over = 24 - 24 = 0 ; vs active: over = 24 - 23 = 1 Kh
-    sched = np.array([[21.0]] * 10)
-    e = _env(comfort_schedule=sched)
-    e.t = 12 * 3600.0
-    e._step_cost(_obs(temp=24.0, t_set=20.0))
-    assert abs(e._kpi["kh_over"] - 0.0) < 1e-9
-    assert abs(e._kpi["kh_over_active"] - 1.0) < 1e-9
-    # under: schedule 21 -> under = max(20 - 24, 0) = 0 ; active 20 -> max(19-24,0)=0
-    e2 = _env(comfort_schedule=sched)
-    e2.t = 12 * 3600.0
-    e2._step_cost(_obs(temp=18.0, t_set=20.0))
-    # vs schedule: under = 20 - 18 = 2 Kh ; vs active: 19 - 18 = 1 Kh
-    assert abs(e2._kpi["kh_under"] - 2.0) < 1e-9
-    assert abs(e2._kpi["kh_under_active"] - 1.0) < 1e-9
+def test_band_belongs_to_the_interval_and_its_end(folder):
+    res = Resources(str(folder))
+    lo, up = res.band(["Liv", "Hal"], 7.5 * H, 4)                  # 07:30, 07:45, 08:00, 08:15
+    assert lo[:, 0].tolist() == [16.0, 20.0, 20.0, 20.0] and set(lo[:, 1]) == {18.0} and set(up[:, 0]) == {24.0}
+    assert res.band(["Liv"], 21.75 * H, 2)[0][:, 0].tolist() == [20.0, 16.0]
 
 
-def test_comfort_schedule_index_follows_900s_grid():
-    # eval step 3600 s, schedule recorded at 900 s: step 2 -> schedule row 8
-    sched = np.array([[10.0 + i] for i in range(20)])
-    e = _env(step_s=3600.0, comfort_schedule=sched)
-    e.t = 12 * 3600.0
-    e.n_steps = 2
-    e._step_cost(_obs(temp=5.0, t_set=5.0))     # way below any schedule value -> under counts
-    assert abs(e._kpi["kh_under"] - ((10.0 + 8) - 1.0 - 5.0)) < 1e-9
+def test_window_sun_is_zero_at_night_and_strong_from_the_south_in_winter(folder):
+    f = Resources(str(folder)).forecast(0.0, 96)
+    assert f["S"][:16].max() == 0.0
+    noon = 48
+    horizontal = 600.0 * np.sin(np.radians(17.0))
+    assert f["S"][noon] > 1.5 * horizontal
+    assert abs(f["S"][noon - 8] - f["S"][noon + 7]) < 10.0         # the morning mirrors the afternoon
+    assert np.allclose(f["T_o"], 5.0) and np.allclose(f["I"], 100.0)
 
 
-def test_kpi_accumulates_energy_and_kwh():
-    e = _env()
-    e.t = 12 * 3600.0
-    e._step_cost(_obs(q=2000.0, p_pump=200.0))   # 2 kWh_th + 0.2 kWh elec in 1 h
-    e.n_steps += 1
-    e.t = 13 * 3600.0
-    e._step_cost(_obs(q=2000.0, p_pump=200.0))
-    assert abs(e._kpi["energy_kwh"] - 2 * (2.0 + 0.2)) < 1e-9
-    assert abs(e._kpi["kwh"] - 2 * 0.2) < 1e-9
+def test_a_case_without_a_comfort_band_is_refused(folder):
+    path = folder / "resources" / "setpoints.csv"
+    path.write_text(path.read_text().replace("LowerSetp[Hal]", "Other"))
+    with pytest.raises(ValueError, match="LowerSetp"):
+        Resources(str(folder))
+
+
+SPEC = {"zones": ["liv"], "inputs": {
+    "setpoints": ["room"], "supply": "supply", "heat_gate": {"base": "master", "follows": "liv", "off": 5.0},
+    "boiler": {"base": "burner", "pump": "pump"}}}
+
+
+def test_a_setpoint_of_none_gives_the_thermostat_back(folder):
+    e = _env(folder, {"zones": ["liv", "hal"], "inputs": {"setpoints": ["room", "hall"], "supply": None}})
+    e._apply({"setpoints": [None, 18.0], "supply": 45.0, "heat": True})
+    assert e.fmu.writes == [{"hall_activate": 1.0, "hall_u": 18.0 + K0}]        # never taken over: nothing to give back
+    e._apply({"setpoints": [20.0, None]})
+    assert e.fmu.values["room_activate"] == 1.0 and e.fmu.values["hall_activate"] == 0.0
+    e._apply({"setpoints": [20.0, 18.0]})
+    assert e.fmu.values["hall_activate"] == 1.0                     # taken again, although the value did not change
+
+
+def test_an_on_off_thermostat_stops_at_the_setpoint_and_can_be_switched_off(folder):
+    e = _env(folder, {"zones": ["liv"], "temp": ["t"], "inputs": {"setpoints": ["room"], "supply": None, "band": 1.0}})
+
+    def heats(temp, on, **action):                                  # a thermostat with a band of 1 K, as in the case
+        e.fmu.values["t"] = temp + K0
+        e._apply({"setpoints": [20.0], **action})
+        sp = e.fmu.values["room_u"] - K0
+        return True if temp < sp - 1.0 else False if temp > sp + 1.0 else on
+    assert heats(19.8, on=False, heat=True) and heats(19.8, on=True, heat=True)
+    assert not heats(20.0, on=True, heat=True) and not heats(20.4, on=True, heat=True)
+    assert not heats(19.0, on=True, heat=False)
+
+
+def _fetch(url, cache):
+    """One process that needs the test case: what it finds the moment ensure_fmu() returns."""
+    boptest_env.FMU_URL = url
+    root = boptest_env.ensure_fmu("demo", cache)
+    return len(os.listdir(os.path.join(root, "binaries"))), os.path.getsize(os.path.join(root, "resources", "last.csv"))
+
+
+def test_processes_that_start_together_all_get_a_complete_case(tmp_path):
+    with zipfile.ZipFile(tmp_path / "wrapped.fmu", "w") as z:
+        for i in range(300):
+            z.writestr(f"binaries/{i}.so", b"x" * 2000)
+        z.writestr("resources/last.csv", b"y" * 3_000_000)
+    url, whole = (tmp_path / "wrapped.fmu").as_uri(), (300, 3_000_000)
+    for attempt in range(3):
+        cache = tmp_path / f"cache{attempt}"
+        with ProcessPoolExecutor(max_workers=6) as pool:
+            assert [f.result() for f in [pool.submit(_fetch, url, str(cache)) for _ in range(6)]] == [whole] * 6
+        assert sorted(os.listdir(cache)) == ["demo", "demo.fmu"]         # nothing temporary is left behind
+    broken = tmp_path / "interrupted"
+    (broken / "demo" / "resources").mkdir(parents=True)                   # an older version stopped halfway
+    assert _fetch(url, str(broken)) == whole
+
+
+def test_an_unchanged_overwrite_is_not_written_again(folder):
+    e = _env(folder, SPEC)
+    action = {"setpoints": [20.0], "supply": 45.0, "heat": True}
+    e._apply(action)
+    n = len(e.fmu.writes)
+    e._apply(action)
+    assert len(e.fmu.writes) == n == 3
+    assert e.fmu.values["master_u"] == 20.0 + K0                    # the master follows the living room
+    assert e.fmu.values["room_u"] == 21.0 + K0                      # whose own radiator valve stands open
+    e._apply({**action, "heat": False})
+    assert e.fmu.values["master_u"] == 5.0 + K0 and e.fmu.values["room_u"] == 20.0 + K0
+    assert len(e.fmu.writes) == n + 2
+
+
+def test_the_burner_modulates_on_the_supply_temperature_and_needs_circulation(folder):
+    e = _env(folder, SPEC)
+    e._apply({"setpoints": [20.0], "supply": 45.0, "heat": True})
+    e._modulate(20.0)
+    assert e.fmu.values["burner_u"] == 0.0                          # no circulation, no fire
+    e.fmu.values["pump"] = 1.0
+    loads = []
+    for t_sup in (20.0, 40.0, 44.9, 46.0):
+        e._modulate(t_sup)
+        loads.append(e.fmu.values["burner_u"])
+    assert loads == [1.0, 0.5, BOILER_MIN_LOAD, 0.0]
+    n = len(e.fmu.writes)
+    e._modulate(47.0)
+    assert len(e.fmu.writes) == n

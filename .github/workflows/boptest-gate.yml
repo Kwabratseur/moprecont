@@ -1,6 +1,6 @@
-# Fast BOPTEST gate: for every test case, run a short identification + 3-day evaluation and assert
-# the MPC's cost delta vs the test case's own baseline controller stays under GATE_MAX_DELTA_COST_PCT
-# (bench/run_boptest.py --gate). This is the CI-speed version of the full 5-case, 7-day suite
+# Fast BOPTEST gate: for every test case, run a short identification + 3-day evaluation and compare the
+# MPC with the test case's own baseline controller on three axes: cost, energy and comfort, with the
+# official BOPTEST KPI definitions (GATE_* in bench/run_boptest.py). This is the CI-speed version of the full 5-case, 7-day suite
 # (results card in docs/boptest_benchmark.png): same harness, shorter horizon, per-case matrix jobs.
 name: boptest-gate
 on:
@@ -51,10 +51,8 @@ jobs:
         env:
           MOPRECONT_BOPTEST_LIBDIR: /tmp/gflib
         run: |
-          extra=""
-          if [ "${{ matrix.testcase }}" = "multizone_residential_hydronic" ]; then extra="--lumped-fit"; fi
           python -m bench.run_boptest --testcase "${{ matrix.testcase }}" --gate \
-              --out "/tmp/gate_${{ matrix.testcase }}.json" $extra
+              --out "/tmp/gate_${{ matrix.testcase }}.json"
       - name: MCP BOPTEST smoke (twozone_apartment_hydronic)
         if: matrix.testcase == 'twozone_apartment_hydronic'
         env:

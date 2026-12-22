@@ -87,7 +87,7 @@ class TrustMixin:
         sp = sp_base + (opt["sp"] - sp_base) * a[None, :]
         sup = sup_base + (opt["sup"] - sup_base) * auth["a_sup"]
         lp = self.last_plan or {}
-        res, terms = mc.evaluate_plan((self.est.Ad, self.est.Bd), lp.get("p", self.p), self.plant, self.est.T,
+        res, terms = mc.evaluate_plan(self.est.system, lp.get("p", self.p), self.plant, self.est.T,
                                       lp.get("d0", self.est.d), inp, sp, sup, ctx, opt.get("fan"), opt.get("blind"), weights)
         return dict(opt, sp=sp, sup=sup, res=res, terms=terms, energy_cost=terms["energie"], comfort_cost=terms["comfort"],
                     unblended_terms=opt["terms"])

@@ -116,7 +116,7 @@ def build_house(data):
     out = {"rooms": rooms, "zones": zones, "uncontrolled": uncontrolled,
            "attic_sensors": list(house.get("attic") or []), "notes": []}
     # building fabric (mass prior): construction year, typology and per-room floor areas
-    for k in ("construction_year", "typology"):
+    for k in ("construction_year", "typology", "sun_to_mass"):
         if house.get(k) not in (None, ""):
             out[k] = house[k]
     return out

@@ -1,19 +1,18 @@
 """Benchmark moprecont against a BOPTEST test case (no Docker; FMU via fmpy).
 
 Phases:
-  1. weather scan: a passive FMU instance records the boundary conditions (perfect-forecast
-     stand-in, as the BOPTEST framework provides forecasts);
-  2. identification: the FMU is excited (setpoint/supply variations, like the learning mode)
+  1. identification: the FMU is excited (setpoint/supply variations, like the learning mode)
      and moprecont's grey-box model is fitted on the recorded data with fit_building();
-  3. evaluation over a cold week: (a) the BOPTEST baseline controller (no overrides),
-     (b) moprecont in a receding-horizon loop (optimise() every control step, first block
-     applied to the FMU's setpoint/supply overrides).
+  2. evaluation over a cold week: (a) the BOPTEST baseline controller (no overrides),
+     (b) moprecont in a receding-horizon loop (bench/boptest_mpc.py), replanning every quarter
+     like HeatMind does.
 
-KPIs (energy, cost, comfort degree-hours) are measured on the FMU, identical weather for both
-controllers. Usage:
+Weather, internal gains and comfort bands come from the files in the FMU (a perfect forecast, as the
+BOPTEST framework provides). KPIs (energy, cost, comfort degree-hours) are measured on the FMU in the
+same way for both controllers (bench/boptest_env.py). Usage:
 
     python -m bench.run_boptest --testcase twozone_apartment_hydronic \
-        --start-day 350 --ident-days 3 --eval-days 7 --step 3600 --out /tmp/boptest_results.json
+        --start-day 350 --ident-days 3 --eval-days 7 --out /tmp/boptest_results.json
 
 Requires: pip install "moprecont[bench]" and libgfortran.so.4 (see bench/boptest_env.py).
 """
@@ -22,24 +21,28 @@ import json
 import math
 import os
 import sys
+from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from bench.boptest_env import BoptestEnv, record_weather  # noqa: E402
+from bench import boptest_mpc as bm  # noqa: E402
+from bench.boptest_env import BoptestEnv, ensure_fmu  # noqa: E402
 import moprecont.core.mpc_core as mc  # noqa: E402
 
 DAY = 86400.0
 
-# CI gate (--gate): max allowed delta_cost_pct vs the test case's baseline controller on the short
-# (2.5 d ident + 3 d eval) window. The heat-pump, twozone and multizone cases must beat the baseline
-# (< 0). bestest_hydronic (gas boiler) and bestest_air (direct air, non-storing room, cold snap) are
-# known hard cases — there the gate is a no-regression threshold until the fit-quality project lands
-# (fit RMSE ~1.4 K -> closed-loop overheat). With the wide comfort band (3 K under the schedule,
-# office-style setbacks) bestest_air beats the baseline (~-20 % on the 3-day cold snap), so it is a
-# beat-baseline gate too; bestest_hydronic overheats in closed loop and stays a no-regression gate.
+# CI gate (--gate): the MPC is judged on three axes against the case's own baseline controller in the
+# same run, each a hard limit:
+#   cost     delta_cost_pct <= the limit per case below. Every case must beat its baseline, except
+#            bestest_hydronic, which has a no-regression threshold;
+#   energy   delta_energy_pct <= GATE_MAX_DELTA_ENERGY_PCT: load shifting may cost some energy, but
+#            not structurally;
+#   comfort  kh_under and kh_over (official BOPTEST bands) <= the baseline + 25 % + 2 Kh, because a
+#            cost-only gate rewards underheating (issue #55).
+# The energy and comfort limits follow from the baseline, so nothing is calibrated per case.
 GATE_MAX_DELTA_COST_PCT = {
     "bestest_hydronic_heat_pump": 0.0,
     "twozone_apartment_hydronic": 0.0,
@@ -47,99 +50,33 @@ GATE_MAX_DELTA_COST_PCT = {
     "bestest_air": 0.0,
     "bestest_hydronic": 20.0,
 }
+GATE_MAX_DELTA_ENERGY_PCT = 10.0
+GATE_COMFORT_REL_MARGIN = 0.25
+GATE_COMFORT_ABS_MARGIN_KH = 2.0
 
 
-def cost_gate(testcase, delta_cost_pct):
-    limit = GATE_MAX_DELTA_COST_PCT.get(testcase)
-    passed = None if limit is None else bool(math.isfinite(delta_cost_pct) and delta_cost_pct <= limit)
-    return {"limit_delta_cost_pct": limit, "passed": passed}
+def change_pct(value, base):
+    """Change against the baseline in %; NaN when the baseline used nothing (a window of a few hours)."""
+    return 100.0 * (value - base) / base if base > 1e-3 else float("nan")
 
 
-def build_house(n_zones, floor=False, emitter=None, area=25.0, year=1995):
-    """Grey-box house with n_zones controlled zones (two floors, chain of neighbours)."""
-    ets = emitter or (["floor"] if floor else ["radiator"])
-    zones = []
-    for i in range(n_zones):
-        z = {"id": f"z{i}", "floor": 0 if i < (n_zones + 1) // 2 else 1,
-             "envelope": 12.0, "emitter": 50.0, "internal": 1.0 / n_zones, "solar": 1.0 / n_zones,
-             "emitter_types": ets, "oppervlak_m2": area}
-        if i > 0:
-            z["neighbours"] = [f"z{i - 1}"]
-        zones.append(z)
-    mc.configure({"zones": zones, "attic": True, "floor_envelope": 4.0, "calibration": 1.0,
-                  "construction_year": year})
-    return mc.default_params(), dict(mc.DEFAULT_PLANT, q_max=12000.0)
+def benchmark_gate(testcase, delta_cost_pct, delta_energy_pct, kpi_base, kpi_mpc):
+    """Three-axis gate. "passed" is True only when every axis passes and None when the case has no
+    limits; a non-finite value fails its axis."""
+    limit_cost = GATE_MAX_DELTA_COST_PCT.get(testcase)
+    if limit_cost is None:
+        return {"axes": {}, "passed": None, "limit_delta_cost_pct": None}
 
+    def axis(value, limit, **extra):
+        return {**extra, "limit": limit, "passed": bool(math.isfinite(value) and value <= limit)}
 
-def excitation_setpoint(k, step_s, n_zones, base=(20.0,)):
-    """Block-wise setpoint/supply excitation for the identification phase (learning-mode style).
-
-    Every 6th 6 h block that falls in daylight hours (10-16 h) runs with the heat OFF: with the sun
-    still on, the room's response isolates solar gain (g) from transmission losses (k_env), which a
-    permanently-heating excitation cannot separate.
-    """
-    block = int((k * step_s) // (6 * 3600.0))
-    hour = (k * step_s / 3600.0) % 24
-    if block % 4 in (1, 2) and 10 <= hour < 16:
-        return [12.0] * n_zones, 5.0
-    shift = [0.0, 2.0, -1.5, 1.0][block % 4]
-    sup = 38.0 + 5.0 * [1.0, -1.0, 0.5, -0.5][block % 4]
-    sp = [base[min(i, len(base) - 1)] + shift for i in range(n_zones)]
-    return sp, sup
-
-
-def run_identification(env, weather, start_ident, days, step_s, n_zones, base, lumped=False,
-                       cooldown_h=8.0):
-    """Excite the plant and record the moprecont dataset (15-min grid). The last cooldown_h hours run
-    with the heat off: that free-cooldown window is what estimate_tau uses for the mass prior.
-
-    lumped=True: no per-zone heat output exists (e.g. multizone_residential) -> record the
-    mean zone temperature and the total boiler/thermal power as a single-zone dataset.
-    """
-    n = int(days * DAY / 900.0)
-    env.reset(start_time=start_ident, period_s=days * DAY)
-    rec = {k: [] for k in ("T_o", "S", "I", "Tz", "Qrad", "Qsrc", "sp", "sup_sp")}
-    k = 0
-    while k < n:
-        if k * 900.0 >= (days * DAY) - cooldown_h * 3600.0:
-            # heat really off (cold supply, low setpoint): free cooldown for the tau estimate
-            sp, sup = [12.0] * n_zones, 5.0
-        else:
-            sp, sup = excitation_setpoint(k, 900.0, n_zones, base)
-        sp_full = [sp[0]] * len(env.spec["zones"]) if lumped else sp
-        rec["sp"].append([sp[0]])               # the lumped model has one zone
-        rec["sup_sp"].append(float(sup))
-        sp = sp_full
-        obs, _, terminated, _, _ = env.step({"setpoints": sp, "supply": sup})
-        w = weather[k]
-        rec["T_o"].append(w["t_out"])
-        rec["S"].append(max(w["solar"], 0.0))
-        rec["I"].append(float(np.sum(w["internal"])))
-        rec["Qsrc"].append(float(obs["q_energy"]))     # heat source energy: the tau gate uses this
-        if lumped:
-            rec["Tz"].append([float(np.mean(obs["temp"]))])
-            rec["Qrad"].append([float(obs["q_energy"])])
-        else:
-            rec["Tz"].append(list(obs["temp"]))
-            rec["Qrad"].append(list(obs["qrad"]))
-        k += 1
-        if terminated:
-            break
-    env.close()
-    d = {"T_o": np.array(rec["T_o"]), "T_att": np.array(rec["T_o"]) + 3.0,
-         "S": np.array(rec["S"]), "I": np.array(rec["I"]), "Qv": np.full(len(rec["T_o"]), 120.0),
-         "Qrad": np.array(rec["Qrad"]), "Tz": np.array(rec["Tz"]), "Qsrc": np.array(rec["Qsrc"]),
-         "sp": np.array(rec["sp"]), "sup_sp": np.array(rec["sup_sp"])}
-    # trust weights: down-weight the 2 h after each setpoint/supply change — the emitter heat lags
-    # the command there and those steps would otherwise pull the fit (same idea as fitdata's
-    # clipped-gains down-weighting in production)
-    n = len(d["T_o"])
-    w = np.ones(n)
-    changed = np.any(np.abs(np.diff(d["sp"], axis=0)) > 0.05, axis=1) | (np.abs(np.diff(d["sup_sp"])) > 0.5)
-    for k in np.flatnonzero(changed):
-        w[k + 1:k + 9] = np.minimum(w[k + 1:k + 9], 0.3)
-    d["w"] = w
-    return d
+    axes = {"cost": axis(delta_cost_pct, limit_cost, delta_pct=delta_cost_pct),
+            "energy": axis(delta_energy_pct, GATE_MAX_DELTA_ENERGY_PCT, delta_pct=delta_energy_pct)}
+    for key in ("kh_under", "kh_over"):
+        base, mpc = float(kpi_base[key]), float(kpi_mpc[key])
+        limit = base * (1.0 + GATE_COMFORT_REL_MARGIN) + GATE_COMFORT_ABS_MARGIN_KH
+        axes[key] = axis(mpc, limit, base=base, mpc=mpc)
+    return {"axes": axes, "passed": all(a["passed"] for a in axes.values()), "limit_delta_cost_pct": limit_cost}
 
 
 def _json_safe(o):
@@ -154,13 +91,6 @@ def _json_safe(o):
     if isinstance(o, float) and not math.isfinite(o):
         return None
     return o
-
-
-def horizon_stored_j(p, opt):
-    """Heat (J) left in the building mass (Cz+Cm) at the horizon end, relative to the baseline
-    plan — the quantity the terminal value in optimise() prices. opt: an optimise() result."""
-    cap = np.concatenate([p["Cz"], p["Cm"]])
-    return float(cap @ (opt["res"]["T"][-1] - opt["base_res"]["T"][-1]))
 
 
 def fit_block(sc, p_fit, gate_info, tau_est, tau_mass_h_fit, fit_candidate):
@@ -179,14 +109,17 @@ def fit_with_gate(d, p0, plant, tau_s=None, val_days=0.75, iters=20, force=None)
     """Production-style fit acceptance (fitpipe.run): fit on all but the last val_days, then compare
     each candidate with the prior model on the held-out stretch — open-loop RMSE AND closed-loop RMSE
     (12 h segments on the short validation stretch) — and keep a fit only when clearly better.
-    Returns (p, info). force: None/"auto" keeps the gate selection (default, unchanged behaviour);
+    With a measured cooldown (tau_s) only the fit anchored to it can be accepted, because that is the only one
+    HeatMind makes at night; the free fit is scored beside it for the diagnosis.
+    Returns (p, info). force: None/"auto" keeps the gate selection (default);
     a candidate name ("no_anchor"/"cm_target") or "prior" overrides which model is returned, while
     the gate still scores every candidate (info stays complete)."""
     n_val = int(val_days * 96)
     train = {k: (v[:-n_val] if isinstance(v, np.ndarray) else v) for k, v in d.items()}
-    val = {k: (v[-n_val - 1:] if isinstance(v, np.ndarray) else v) for k, v in d.items()}
-    valid = ~np.isnan(val["Tz"][:, :mc.NC]).any(axis=1) & ~np.isnan(val["sp"]).any(axis=1)
-    vstarts = mc.make_segments(len(val["T_o"]) - 1, 48, 24, valid)
+    # judged on the held-out stretch, with everything before it as a run-up for the mass temperature
+    first = len(d["T_o"]) - n_val - 1
+    valid = ~np.isnan(d["Tz"][first:, :mc.NC]).any(axis=1) & ~np.isnan(d["sp"][first:]).any(axis=1)
+    vstarts = mc.make_segments(n_val, 48, 24, valid) + first
     L_VAL = 48
     # short windows (CI gate: 2.5 d ident): fall back to 12 h training segments so the fit has >= 3
     n_train = len(train["T_o"])
@@ -199,10 +132,10 @@ def fit_with_gate(d, p0, plant, tau_s=None, val_days=0.75, iters=20, force=None)
         candidates.append(("cm_target", "tau", tau_s))
     prior = {"rmse_all": float("inf"), "cl": float("inf")}
     if len(vstarts):
-        prior = {"rmse_all": mc.score(p0, val, vstarts, L=L_VAL)["rmse_all"],
-                 "cl": mc.closed_loop_score(p0, plant, val, vstarts, L=L_VAL)}
+        prior = {"rmse_all": mc.score(p0, d, vstarts, L=L_VAL)["rmse_all"],
+                 "cl": mc.closed_loop_score(p0, plant, d, vstarts, L=L_VAL)}
     best, best_plant, info = p0, plant, {"accepted": "prior", "prior": prior}
-    made = {}                                   # name -> (p, plant) of every candidate that fitted
+    made = {}                                   # name -> (p, plant, mass target) of every candidate that fitted
 
     def _diag(p_c, ct):
         """Per-candidate mass diagnostics: fitted total Cm (J/K), its mass tau (h) and the anchor
@@ -238,127 +171,80 @@ def fit_with_gate(d, p0, plant, tau_s=None, val_days=0.75, iters=20, force=None)
         except Exception as err:
             info[name] = {"error": str(err)}
             continue
-        made[name] = (p_c, plant_c)
+        made[name] = (p_c, plant_c, ct)
+        eligible = name == "cm_target" or not tau_s
         if not len(vstarts):
             info.setdefault(name, {}).update({"rmse_train": sc["rmse_all"], "no_val": True,
                                               **_diag(p_c, ct)})
-            if best is p0:
+            if best is p0 and eligible:
                 best, best_plant, info["accepted"] = p_c, plant_c, name
             continue
-        s_new = mc.score(p_c, val, vstarts, L=L_VAL)["rmse_all"]
-        cl_new = mc.closed_loop_score(p_c, plant_c, val, vstarts, L=L_VAL)
+        s_new = mc.score(p_c, d, vstarts, L=L_VAL)["rmse_all"]
+        cl_new = mc.closed_loop_score(p_c, plant_c, d, vstarts, L=L_VAL)
         # update (not overwrite) so the emitter-calibration "ua" recorded above survives
         info.setdefault(name, {}).update({"rmse_train": sc["rmse_all"], "rmse_val": round(s_new, 3),
                                           "cl_val": round(cl_new, 3), "unc": sc.get("unc"),
                                           **_diag(p_c, ct)})
-        # accept like fitpipe (open-loop clearly better, or closed-loop clearly better with open loop
-        # not much worse); among accepted candidates pick the best CLOSED-LOOP score: on the eval window
-        # the model that controls best wins, not the one with the lowest open-loop RMSE
+        # accept like fitpipe: open-loop clearly better, or closed-loop clearly better with open loop not much worse
         better = s_new < 0.95 * prior["rmse_all"] or (cl_new < 0.9 * prior["cl"] and s_new < 1.2 * prior["rmse_all"])
-        if better and (best is p0 or (cl_new if math.isfinite(cl_new) else s_new) < info.get("_best_val", float("inf"))):
+        if better and eligible:
             best, best_plant, info["accepted"] = p_c, plant_c, name
-            info["_best_val"] = cl_new if math.isfinite(cl_new) else s_new
     if force and force != "auto":
         # --fit-candidate: overrule the gate's selection (the gate still scored every candidate)
         if force == "prior":
             best, best_plant, info["accepted"] = p0, plant, "prior"
             info["forced"] = "prior"
         elif force in made:
-            best, best_plant = made[force]
+            best, best_plant, _ct = made[force]
             info["accepted"] = force
             info["forced"] = force
         else:
             info["forced"] = f"{force} unavailable; auto selection kept"
-    info.pop("_best_val", None)
+    if info["accepted"] != "prior":
+        # the choice is made; now learn from everything that was measured, the held-out day included
+        try:
+            best, sc = mc.fit_building(d, p_init=best, iters=iters, L=96, stride=12,
+                                       cm_target=made[info["accepted"]][2])
+            info[info["accepted"]].update({"rmse_all_data": round(sc["rmse_all"], 3), "unc": sc.get("unc")})
+        except ValueError:                      # less than a day and a half of data: keep the accepted fit
+            pass
     info["prior"] = {k: round(v, 3) for k, v in prior.items()}
     return best, best_plant, info
 
 
-def run_baseline(env, start, days, step_s, schedule=None):
-    env.reset(start_time=start, period_s=days * DAY)
-    env.comfort_schedule = schedule
-    log = []
-    while True:
-        obs, _, terminated, _, _ = env.step(None)
-        log.append({"t": obs["time"], "T": list(obs["temp"]), "P": obs["p_hp"] + obs["p_pump"],
-                    "q": obs["q_energy"], "t_set": list(obs["t_set"]), "price": env.price_at(obs["time"])})
-        if terminated:
-            break
-    kpi = env.kpis()
-    env.close()
-    return kpi, log
+def learn(d, spec, no_fit=False, force=None):
+    """Everything the MPC knows about the house, from the identification data: the heating system and the
+    building model. Returns (p, plant, plant_info, score, gate_info, tau_est)."""
+    p0, plant = bm.build_house(spec, bm.heat_balance(d))
+    plant, plant_info = bm.fit_plant(d, plant, spec)
+    if no_fit:
+        return p0, plant, plant_info, {"rmse_all": None, "unc": {}, "note": "prior model (no fit)"}, None, None
+    tau_est = mc.estimate_tau(d["Tz"], d["T_o"], d.get("Qsrc"))
+    p, _plant, gate_info = fit_with_gate(d, p0, plant, tau_s=(tau_est or {}).get("tau_s"), iters=20, force=force)
+    acc = gate_info.get(gate_info["accepted"], {})
+    sc = {"rmse_all": acc.get("rmse_val", acc.get("rmse_train")), "unc": acc.get("unc") or {}, "gate": gate_info}
+    return p, plant, plant_info, sc, gate_info, tau_est
 
 
-def run_mpc(env, weather, schedule, p, plant, start, days, step_s, weather_start=0.0, horizon_h=36.0,
-            apply_all=False):
-    """Receding horizon: optimise() each control step on the fitted model, apply first block."""
-    n_h = int(horizon_h * 4)                      # 36 h at 15 min
+def run_baseline(env, start, days):
+    """The case's own controller: no overrides. Returns (kpis, log)."""
     env.reset(start_time=start, period_s=days * DAY)
-    env.comfort_schedule = schedule
-    sp_model = schedule.mean(axis=1, keepdims=True) if apply_all else schedule
-    # rolling measured-temperature history on the 15-min grid for the state estimate
-    hist_T = []
-    w0 = int(weather_start / 900.0)
-    log = []
-    init = None
-    t = start
-    while t < start + days * DAY:
-        k15 = int(t / 900.0) - w0
-        t_obs = env._obs()["temp"]
-        hist_T.append([float(np.mean(t_obs))] if apply_all else list(t_obs))
-        Tz = np.array(hist_T)
-        x0 = mc.start_state(Tz, len(Tz) - 1)
-        # forecast inputs from the weather scan
-        idx = np.clip(np.arange(k15, k15 + n_h), 0, len(weather) - 1)
-        inp = {"T_o": np.array([weather[i]["t_out"] for i in idx]),
-               "T_att": np.array([weather[i]["t_out"] for i in idx]) + 3.0,
-               "S": np.clip([weather[i]["solar"] for i in idx], 0, None),
-               "I": np.array([float(np.sum(weather[i]["internal"])) for i in idx]),
-               "Qv": np.full(n_h, 120.0)}
-        s_idx = np.clip(np.arange(int(t / 900.0) - int(start / 900.0),
-                                  int(t / 900.0) - int(start / 900.0) + n_h), 0, len(schedule) - 1)
-        sp_base = np.array([sp_model[i] for i in s_idx])        # (n_h, NC) baseline schedule
-        sup_base = np.full(n_h, 38.0)
-        price = np.array([env.price_at(start + j * 900.0) for j in range(n_h)])
-        # wide lower band (3 K under the schedule): the BOPTEST cases are offices with a large evening
-        # setback — underheating into the setback is allowed (worst ATG band), preheating into it is not
-        ctx = {"pref": sp_base, "lower": sp_base - 3.0, "upper": sp_base + 2.0,
-               "warm": sp_base + 1.5, "price_eff": price}
-        # thermally priced cases: plan on the price per delivered kWh (the env prices q_energy at
-        # price x thermal_factor), not on a heat-pump COP (#27: heat source per end-use). Measured on the
-        # CI gate window: multizone_residential_hydronic -22.4 -> -33.0 %, bestest_air -20.0 -> -26.6 %;
-        # bestest_hydronic -14.1 -> +3.4 % (see #55: a terminal-value retention by the mass time
-        # constant did not fix it and cost multizone its gain), so that case keeps the COP valuation
-        if env.spec.get("thermal_plan"):
-            th = (np.full(n_h, env.thermal_price) if env.thermal_price is not None
-                  else price * env.thermal_factor)
-            ctx.update(heat_carrier="gas", price_gas=th, gas_eta=1.0, q_loss_w=0.0)
-        opt = mc.optimise(mc.build_system(p), p, plant, x0, np.zeros(mc.NZ), inp,
-                          sp_base, sup_base, ctx, sup_limits=(25.0, 50.0), init=init)
-        init = opt["decisions"]
-        stored_j = horizon_stored_j(p, opt)      # heat (J) left in the mass at the horizon end
-        term_eur = float(opt["terminal"])         # what the plan's terminal value prices it at
-        b = min(int((t - start) // (2 * 3600.0)), len(opt["shift_blocks"]) - 1)
-        shift = float(opt["shift_blocks"][b])
-        zoff = np.array([opt["decisions"]["zoff"][z] for z in range(mc.NC)])
-        if apply_all:
-            sp_full = np.array([schedule[i] for i in s_idx])
-            sp_now = np.clip(sp_full[0] + shift + float(zoff[0]),
-                             sp_full[0] - 1.0 + 0.15, sp_full[0] + 2.0 + 0.15)
-        else:
-            sp_now = np.clip(sp_base[0] + shift + zoff, ctx["lower"][0] + 0.15, ctx["upper"][0] + 0.15)
-        sup_now = float(np.clip(opt["sup"][0], 25.0, 50.0))
-        obs, _, terminated, _, _ = env.step({"setpoints": list(sp_now), "supply": sup_now})
-        log.append({"t": obs["time"], "T": list(obs["temp"]), "P": obs["p_hp"] + obs["p_pump"],
-                    "sp": list(sp_now), "sup": sup_now, "q": obs["q_energy"],
-                    "t_set": list(obs["t_set"]), "price": env.price_at(obs["time"]),
-                    "stored_j": round(stored_j, 0), "term_eur": round(term_eur, 4)})
-        t += step_s
-        if terminated:
-            break
-    kpi = env.kpis()
+    log, done = [], False
+    while not done:
+        obs, _, done, _, _ = env.step(None)
+        log.append(bm.log_row(obs))
     env.close()
-    return kpi, log, opt
+    return env.kpis(), log
+
+
+def _simulate(job, testcase, step, prof, start, days):
+    """One run of the simulator; a module-level function so that the runs can go side by side."""
+    env = BoptestEnv(testcase, step_s=step, price_profile=prof)
+    if job == "identify":
+        return bm.identify(env, start, days)
+    if job == "watch":
+        return bm.usual_shortage(env, start)
+    return run_baseline(env, start, days)
 
 
 def main():
@@ -374,20 +260,20 @@ def main():
     ap.add_argument("--start-day", type=float, default=None)
     ap.add_argument("--ident-days", type=float, default=None)
     ap.add_argument("--eval-days", type=float, default=None)
-    ap.add_argument("--step", type=float, default=3600.0)
+    ap.add_argument("--step", type=float, default=900.0,
+                    help="control step in s, a multiple of 900; HeatMind replans every quarter")
     ap.add_argument("--no-fit", action="store_true",
-                    help="skip identification, run MPC with the prior model (test cases without per-zone heat output)")
+                    help="run the MPC on the prior building model (the heating system is still measured)")
     ap.add_argument("--lumped-fit", action="store_true",
-                    help="fit a single lumped zone on mean temperature + total thermal power, and apply "
-                         "one shift to all zones (for test cases without per-zone heat output)")
+                    help="obsolete and ignored: every case now has measured heat per room")
     ap.add_argument("--fit-candidate", default="auto",
                     choices=["auto", "no_anchor", "cm_target", "prior"],
                     help="which fitted model the MPC eval runs on: auto = the gate's selection "
                          "(default; CI behaviour unchanged), or force one candidate / the prior model")
     ap.add_argument("--out", default="/tmp/boptest_results.json")
     ap.add_argument("--gate", action="store_true",
-                    help="fast CI gate: short identification/eval and a pass/fail check of delta_cost "
-                         "against GATE_MAX_DELTA_COST_PCT (exit 1 on failure)")
+                    help="fast CI gate: short identification/eval and a pass/fail check on cost, energy "
+                         "and comfort against the baseline (exit 1 on failure)")
     args = ap.parse_args()
     if args.list_scenarios:
         for n in list_scenarios(tag=args.tag):
@@ -395,16 +281,16 @@ def main():
             print(f"{n:28s} tags={','.join(sc.get('tags', [])):30s} start_day={sc.get('start_day')} "
                   f"ident={sc.get('ident_days')} eval={sc.get('eval_days')} price={sc.get('price')}")
         return
-    sc = get_scenario(args.scenario)
+    scenario = get_scenario(args.scenario)
     # scenario provides defaults; explicit CLI flags still win
     if args.start_day is None:
-        args.start_day = float(sc.get("start_day", 350.0))
+        args.start_day = float(scenario.get("start_day", 350.0))
     if args.ident_days is None:
-        args.ident_days = float(sc.get("ident_days", 3.0))
+        args.ident_days = float(scenario.get("ident_days", 3.0))
     if args.eval_days is None:
-        args.eval_days = float(sc.get("eval_days", 7.0))
-    prof = price_profile(sc)          # 24 h EUR/kWh
-    print(f"scenario {args.scenario} tags={sc.get('tags', [])} price: "
+        args.eval_days = float(scenario.get("eval_days", 7.0))
+    prof = price_profile(scenario)          # 24 h EUR/kWh
+    print(f"scenario {args.scenario} tags={scenario.get('tags', [])} price: "
           f"min={prof.min():.3f} max={prof.max():.3f} mean={prof.mean():.3f} EUR/kWh")
     if args.gate:
         # fast settings for CI: enough to see the controller's behaviour, not the full week
@@ -413,97 +299,40 @@ def main():
         if args.testcase == "bestest_air":
             args.start_day = 340.0
 
-    from bench.boptest_env import TESTCASES
-    spec = TESTCASES[args.testcase]
-    n_zones = len(spec["zones"])
+    start, start_eval = args.start_day * DAY, (args.start_day + args.ident_days) * DAY
+    ensure_fmu(args.testcase)               # once, before three processes ask for it
+    print("simulating: existing control before the take-over, identification, baseline ...", flush=True)
+    jobs = {"watch": (bm.DT, start, 0.0), "identify": (bm.DT, start, args.ident_days),
+            "baseline": (args.step, start_eval, args.eval_days)}
+    with ProcessPoolExecutor(max_workers=min(len(jobs), os.cpu_count() or 1)) as pool:
+        runs = {job: pool.submit(_simulate, job, args.testcase, step, prof, t0, days)
+                for job, (step, t0, days) in jobs.items()}
+        usual, d, (kpi_base, log_base) = (runs[job].result() for job in jobs)
 
-    start_ident = args.start_day * DAY
-    start_eval = start_ident + args.ident_days * DAY
-    total = (args.ident_days + args.eval_days) * DAY
-    print(f"scanning weather {args.testcase} for {total / DAY:.0f} days ...")
-    weather = record_weather(args.testcase, start_ident, total, step_s=900)
-    print(f"  {len(weather)} steps, outdoor {min(w['t_out'] for w in weather):.1f}.."
-          f"{max(w['t_out'] for w in weather):.1f} C")
-
-    lumped = args.lumped_fit and not spec["qrad"]
-    n_model = 1 if lumped else n_zones
-    p0, plant = build_house(n_model, spec.get("floor", False), spec.get("emitter"),
-                            spec.get("area", 25.0) * n_zones, spec.get("year", 1995))
-    tau_est, gate_info = None, None
-    if args.no_fit:
-        p_fit, sc = p0, {"rmse_all": None, "unc": {}, "note": "prior model (no fit)"}
-        print("no-fit mode: MPC runs on the prior model")
-    else:
-        print("identification (excitation + fit_building) ...")
-        env = BoptestEnv(args.testcase, step_s=900, price_profile=prof)
-        d = run_identification(env, weather, start_ident, args.ident_days, 900.0, n_model, (20.0, 18.0),
-                               lumped=lumped)
-        tau_est = mc.estimate_tau(d["Tz"], d["T_o"], d.get("Qsrc"))
-        p_fit, plant, gate_info = fit_with_gate(d, p0, plant, tau_s=(tau_est or {}).get("tau_s"),
-                                                iters=20, force=args.fit_candidate)
-        if args.fit_candidate != "auto":
-            print(f"  fit-candidate forced: {args.fit_candidate}")
-        if tau_est:
-            # report the anchor target the fit actually used (tau * H of the fitted stage-1 model,
-            # the two-stage anchor in fit_with_gate); the prior-H variant is only a reference
-            cm_used = (gate_info or {}).get("cm_target_used")
-            cm_ref = tau_est["tau_s"] * mc.model_h(p0)
-            used = (f"cm_target used {cm_used / 1e6:.1f}e6 J/K" if cm_used
-                    else "cm_target n/a (anchor candidate did not run)")
-            print(f"  cooldown tau: {tau_est['tau_h']:.1f} h over {tau_est['n']} steps "
-                  f"-> {used} (prior-H reference {cm_ref / 1e6:.1f}e6)")
+    env = BoptestEnv(args.testcase, step_s=args.step, price_profile=prof)
+    p_fit, plant, plant_info, sc, gate_info, tau_est = learn(d, env.spec, args.no_fit, args.fit_candidate)
+    tau_mass_h_fit = round(float(mc.mass_tau_h(p_fit)), 1)
+    print(f"  heating system: {plant_info}")
+    if gate_info:
         acc = gate_info.get(gate_info["accepted"], {})
-        sc = {"rmse_all": acc.get("rmse_val", acc.get("rmse_train")), "unc": acc.get("unc") or {},
-              "gate": gate_info}
-        print(f"  gate: accepted={gate_info['accepted']} prior_val={gate_info['prior']} "
-              f"cand={ {k: v for k, v in gate_info.items() if k not in ('accepted', 'prior')} }")
-        print(f"  accepted model: rmse_val={acc.get('rmse_val')} cl_val={acc.get('cl_val')} "
-              f"k_env={float(p_fit['k_env'][0]):.2f} (prior {float(p0['k_env'][0]):.2f}) "
-              f"Cm={float(np.sum(p_fit['Cm'])) / 1e6:.1f}e6")
+        print(f"  accepted={gate_info['accepted']} rmse_val={acc.get('rmse_val')} cl_val={acc.get('cl_val')} "
+              f"prior_val={gate_info['prior']} H={mc.model_h(p_fit):.0f} W/K tau={tau_mass_h_fit:.0f} h")
+    print(f"moprecont MPC, {args.eval_days:.0f} days (receding horizon, step {args.step:.0f}s) ...", flush=True)
+    kpi_mpc, log_mpc, plan_s = bm.run_mpc(env, p_fit, plant, plant_info.get("eta", 1.0), start_eval,
+                                          args.eval_days, args.step, usual)
 
-    tau_mass_h_fit = None
-    try:
-        tau_mass_h_fit = round(mc.mass_tau_h(p_fit), 1)
-        print(f"  mass tau (fitted) {tau_mass_h_fit:.1f} h")
-    except Exception as e:  # noqa: BLE001
-        print("  mass tau: n/a", e)
-    print("baseline schedule scan ...")
-    env = BoptestEnv(args.testcase, step_s=900, price_profile=prof)
-    env.reset(start_time=start_eval, period_s=args.eval_days * DAY)
-    schedule = []
-    while True:
-        obs, _, terminated, _, _ = env.step(None)
-        schedule.append(list(obs["t_set"]))
-        if terminated:
-            break
-    env.close()
-    schedule = np.array(schedule)[: int(args.eval_days * DAY / 900.0)]
-
-    print(f"baseline controller, {args.eval_days:.0f} days ...")
-    env = BoptestEnv(args.testcase, step_s=args.step, price_profile=prof)
-    kpi_base, log_base = run_baseline(env, start_eval, args.eval_days, args.step, schedule)
-    print(f"  energy={kpi_base['energy_kwh']:.1f} kWh cost={kpi_base['cost_eur']:.2f} EUR "
-          f"kh_under={kpi_base['kh_under']:.2f} kh_over={kpi_base['kh_over']:.2f}")
-
-    print(f"moprecont MPC (receding horizon, step {args.step:.0f}s) ...")
-    env = BoptestEnv(args.testcase, step_s=args.step, price_profile=prof)
-    kpi_mpc, log_mpc, _ = run_mpc(env, weather, schedule, p_fit, plant,
-                                  start_eval, args.eval_days, args.step, weather_start=start_ident,
-                                  apply_all=lumped)
-    print(f"  energy={kpi_mpc['energy_kwh']:.1f} kWh cost={kpi_mpc['cost_eur']:.2f} EUR "
-          f"kh_under={kpi_mpc['kh_under']:.2f} kh_over={kpi_mpc['kh_over']:.2f}")
-
-    out = {"testcase": args.testcase, "scenario": {"name": args.scenario, "tags": sc.get("tags", [])},
+    out = {"testcase": args.testcase, "scenario": {"name": args.scenario, "tags": scenario.get("tags", [])},
            "start_day": args.start_day,
            "ident_days": args.ident_days, "eval_days": args.eval_days, "step_s": args.step,
            "fit": fit_block(sc, p_fit, gate_info, tau_est, tau_mass_h_fit, args.fit_candidate),
+           "plant": plant_info, "plan_s": round(plan_s, 3),
            "baseline": kpi_base, "mpc": kpi_mpc, "ok": True,
-           "delta_energy_pct": 100 * (kpi_mpc["energy_kwh"] - kpi_base["energy_kwh"]) / kpi_base["energy_kwh"],
-           "delta_cost_pct": 100 * (kpi_mpc["cost_eur"] - kpi_base["cost_eur"]) / kpi_base["cost_eur"],
+           "delta_energy_pct": change_pct(kpi_mpc["energy_kwh"], kpi_base["energy_kwh"]),
+           "delta_cost_pct": change_pct(kpi_mpc["cost_eur"], kpi_base["cost_eur"]),
            "logs": {"baseline": log_base, "mpc": log_mpc}}
     gate_result = None
     if args.gate:
-        gate_result = cost_gate(args.testcase, out["delta_cost_pct"])
+        gate_result = benchmark_gate(args.testcase, out["delta_cost_pct"], out["delta_energy_pct"], kpi_base, kpi_mpc)
         passed = gate_result["passed"]
         out["gate"] = gate_result
         out["ok"] = passed is not False
@@ -516,15 +345,14 @@ def main():
           f"over: {kpi_base['kh_over']:.2f} -> {kpi_mpc['kh_over']:.2f}")
     print(f"results written to {args.out}")
     if gate_result is not None:
-        limit = gate_result["limit_delta_cost_pct"]
-        passed = gate_result["passed"]
-        d = out["delta_cost_pct"]
-        if passed is None:
-            print(f"GATE {args.testcase}: no gate limit configured, skip")
-        elif passed:
-            print(f"GATE PASS {args.testcase}: delta_cost {d:+.1f}% <= {limit:+.1f}% limit")
+        for name, a in gate_result["axes"].items():
+            value = a.get("delta_pct", a.get("mpc"))
+            print(f"  {'ok  ' if a['passed'] else 'FAIL'} {name:9s} {value:+8.2f}  limit {a['limit']:+.2f}")
+        if gate_result["passed"] is None:
+            print(f"GATE {args.testcase}: no gate limits configured, skip")
         else:
-            print(f"GATE FAIL {args.testcase}: delta_cost {d:+.1f}% > {limit:+.1f}% limit")
+            print(f"GATE {'PASS' if gate_result['passed'] else 'FAIL'} {args.testcase}")
+        if gate_result["passed"] is False:
             sys.exit(1)
 
 
