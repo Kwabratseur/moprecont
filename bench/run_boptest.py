@@ -1129,7 +1129,7 @@ def make_first_mpc_action(supply_limits=(20.0, 50.0), actuator_spec=None,
                 k, control_substeps, len(schedule), control_substeps, "schedule")
             sp_full = np.array([schedule[i] for i in s_idx])
             sp_comfort_full = np.array([schedule[i] for i in comfort_s_idx])
-            if forecast.get("score_map") is not None:
+            if forecast.get("official_command", forecast.get("score_map") is not None):
                 full_lower = np.asarray(forecast["control_lower"], float)[0]
                 full_upper = np.asarray(forecast["control_upper"], float)[0]
                 if full_lower.shape != sp_full[0].shape \
@@ -5042,14 +5042,13 @@ def run_mpc(env, weather, schedule, p, plant, start, days, step_s, weather_start
             inp["pump_setpoint"] = sp_base_arr[:, pump_zone]
             tail_inp["pump_setpoint"] = tail_sp_arr[:, pump_zone]
         # Legacy fallback: schedule - 1 K / +3 K, matching the old bench KPI.
-        # The real bench enables official_comfort below, which replaces these
-        # bands with exact official resource bands instead of changing the gate.
+        # The real bench enables official_comfort below, which adds exact
+        # official soft-score bands while retaining these legacy hard commands.
         control_lower, control_upper = _control_band_intersection(sp_base, sp_comfort)
         ctx = {"pref": sp_comfort, "lower": sp_comfort - 1.0,
                "upper": sp_comfort + 3.0, "warm": sp_comfort + 3.0,
-               # Legacy sp-1/sp+3 bands are the fallback.  Official scoring,
-               # when enabled, replaces these bands with a separate per-signal
-               # view while retaining controlled-zone preference/warm tracking.
+               # Official scoring is a separate per-signal soft view; it does
+               # not replace the controlled-zone hard command/guard bands.
                "control_lower": control_lower, "control_upper": control_upper,
                "price_eff": price, "tail_n": tail_n, "tail_inp": tail_inp, "tail_sp": tail_sp,
                "tail_sup": tail_sup, "tail_price_eff": tail_price,
@@ -5061,10 +5060,12 @@ def run_mpc(env, weather, schedule, p, plant, start, days, step_s, weather_start
                # value reward heat depletion from an infeasible reference state.
                "terminal_comfort_guard": True}
         if official_h is not None:
-            ctx.update(official_h)
+            ctx.update({k: official_h[k] for k in (
+                "score_map", "score_lower", "score_upper")})
             ctx.update({
-                "tail_lower": official_t["lower"],
-                "tail_upper": official_t["upper"],
+                "official_command": False,
+                "official_guard": False,
+                "comfort_guard_all_rows": official_h["comfort_guard_all_rows"],
                 "tail_score_lower": official_t["score_lower"],
                 "tail_score_upper": official_t["score_upper"],
                 "tail_comfort_guard_all_rows": official_t["tail_comfort_guard_all_rows"],
@@ -5135,7 +5136,7 @@ def run_mpc(env, weather, schedule, p, plant, start, days, step_s, weather_start
         if apply_all:
             sp_full = np.array([schedule[i] for i in s_idx])
             sp_comfort_full = np.array([schedule[i] for i in comfort_s_idx])
-            if ctx.get("score_map") is not None:
+            if ctx.get("official_command", ctx.get("score_map") is not None):
                 full_lower = np.asarray(ctx["control_lower"], float)[0]
                 full_upper = np.asarray(ctx["control_upper"], float)[0]
                 if full_lower.shape != sp_full[0].shape \

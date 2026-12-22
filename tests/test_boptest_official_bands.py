@@ -290,12 +290,18 @@ def test_make_mpc_forecast_official_fields_reach_rollout_context(tmp_path):
     assert forecast["score_map"]["model_zone_indices"] == (1, 0, 2)
     assert forecast["comfort_guard_all_rows"] is True
     assert forecast["tail_comfort_guard_all_rows"] is True
+    # Policy forecasts retain the default official command/guard mode in the
+    # production-only patch; only run_mpc opts into the split mode.
+    assert "official_command" not in forecast
+    assert "official_guard" not in forecast
     checked = mc._rollout_check_forecast(forecast, 4, 2, 0, 0)
     ctx = mc._rollout_build_ctx(checked, 4, 2)
     assert ctx["score_lower"].shape == (4, 3)
     assert ctx["tail_score_lower"].shape == (2, 3)
     assert ctx["comfort_guard_all_rows"] is True
     assert ctx["tail_comfort_guard_all_rows"] is True
+    assert ctx["official_command"] is True
+    assert ctx["official_guard"] is True
     sim_inputs = mc._rollout_sim_inputs(checked, 4)
     assert "comfort_guard_all_rows" not in sim_inputs
     assert "tail_comfort_guard_all_rows" not in sim_inputs
@@ -522,7 +528,7 @@ def test_plan_terms_official_rejects_broadcast_preference():
 
 
 def _tail_guard_result(monkeypatch, *, endpoint_bad=False, weights=None,
-                       bad_column=0, official=False, all_rows=False):
+                       bad_column=0, official=False, all_rows=False, split=False):
     tail_n = 2
     temperatures = np.full((tail_n + 1, mc.NX), 22.0)
     temperatures[1, bad_column] = 10.0  # intermediate row, normally zero weight
@@ -549,6 +555,8 @@ def _tail_guard_result(monkeypatch, *, endpoint_bad=False, weights=None,
             "score_lower": np.full((tail_n, 3), 20.0),
             "score_upper": np.full((tail_n, 3), 25.0),
         })
+        if split:
+            ctx.update({"official_command": False, "official_guard": False})
     if all_rows:
         ctx["tail_comfort_guard_all_rows"] = True
     return mc.tail_cost_to_go(
@@ -728,3 +736,75 @@ def test_invalid_lumped_cli_fails_before_weather(monkeypatch):
     with pytest.raises(ValueError, match="genuine one-zone"):
         rb.main()
     assert not called
+
+
+def test_split_rollout_keeps_legacy_command_shapes_and_official_score():
+    forecast = {
+        "score_map": _score_map(),
+        "score_lower": np.full((2, 3), 20.0), "score_upper": np.full((2, 3), 25.0),
+        "tail_score_lower": np.full((1, 3), 21.0),
+        "tail_score_upper": np.full((1, 3), 26.0),
+        "official_command": False, "official_guard": False,
+        "sp_base": np.full((2, 2), 21.0), "sup_base": np.full(2, 40.0),
+        "price_eff": np.zeros(2), "pref": np.full(2, 21.0),
+        "lower": np.full(2, 20.0), "upper": np.full(2, 24.0),
+        "control_lower": np.full(2, 19.0), "control_upper": np.full(2, 25.0),
+        "tail_pref": np.full(1, 21.0), "tail_lower": np.full(1, 20.0),
+        "tail_upper": np.full(1, 24.0), "tail_n": 1,
+    }
+    checked = mc._rollout_check_forecast(forecast, 2, 1, 0, 0)
+    ctx = mc._rollout_build_ctx(checked, 2, 1)
+    assert ctx["official_command"] is False
+    assert ctx["official_guard"] is False
+    assert ctx["lower"].shape == (2, 2)
+    assert ctx["control_lower"].shape == (2, 2)
+    assert ctx["tail_lower"].shape == (1, 2)
+    assert ctx["score_lower"].shape == (2, 3)
+    assert ctx["tail_score_lower"].shape == (1, 3)
+    assert not {"official_command", "official_guard"}.intersection(
+        mc._rollout_sim_inputs(checked, 2))
+    missing_tail = dict(forecast)
+    missing_tail.pop("tail_lower")
+    missing_tail.pop("tail_upper")
+    with pytest.raises(ValueError, match="tail_lower"):
+        mc._rollout_build_ctx(missing_tail, 2, 1)
+    missing_command = dict(forecast)
+    missing_command.pop("control_lower")
+    with pytest.raises(ValueError, match="control_lower"):
+        mc._rollout_build_ctx(missing_command, 2, 1)
+    for key in ("official_command", "official_guard"):
+        invalid = dict(forecast)
+        invalid[key] = None
+        with pytest.raises(ValueError, match="boolean"):
+            mc._rollout_build_ctx(invalid, 2, 1)
+        with pytest.raises(ValueError, match="boolean"):
+            mc._rollout_check_forecast(invalid, 2, 1, 0, 0)
+
+
+def test_split_score_and_guard_views_are_independent():
+    ctx = {
+        "score_map": _score_map(), "official_guard": False,
+        "lower": np.full((2, 2), 20.0), "upper": np.full((2, 2), 24.0),
+        "score_lower": np.full((2, 3), 20.0),
+        "score_upper": np.full((2, 3), 25.0),
+    }
+    temperatures = np.array([[20.0, 20.0, 10.0], [21.0, 22.0, 30.0]])
+    score_t, score_lo, score_hi = mc._comfort_score_view(ctx, temperatures)
+    guard_t, guard_lo, guard_hi = mc._comfort_score_view(
+        ctx, temperatures, for_guard=True)
+    assert score_t.shape == (2, 3)
+    assert score_lo.shape == (2, 3)
+    assert guard_t.shape == (2, 2)
+    assert np.all(guard_lo == 20.0)
+    assert np.all(guard_hi == 24.0)
+
+
+def test_split_tail_guard_ignores_passive_official_band(monkeypatch):
+    # The passive official column is outside its band, but legacy hard guards
+    # only constrain the controlled zones.  A controlled violation still fails.
+    assert _tail_guard_result(
+        monkeypatch, official=True, split=True, bad_column=2, all_rows=True
+    ) == 0.0
+    assert np.isinf(_tail_guard_result(
+        monkeypatch, official=True, split=True, bad_column=0, all_rows=True
+    ))

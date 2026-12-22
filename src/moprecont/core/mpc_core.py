@@ -3923,9 +3923,12 @@ _ROLLOUT_FORECAST_KEYS = frozenset({
     "comfort_guard_all_rows", "tail_comfort_guard_all_rows",
     # Hard control band (bench run_boptest: _control_band_intersection)
     "control_lower", "control_upper",
-    # Optional official per-signal scoring view (static map + time bands)
+    # Optional official per-signal scoring view (static map + time bands).
+    # Command/guard modes are explicit so official KPI scoring cannot silently
+    # turn into an official hard-command policy.
     "score_map", "score_lower", "score_upper",
     "tail_score_lower", "tail_score_upper",
+    "official_command", "official_guard",
     # Setpoint cap
     "sp_cap",
     # Optional model dicts and baseline schedules
@@ -3958,6 +3961,7 @@ _ROLLOUT_CONTEXT_KEYS = frozenset({
     "control_lower", "control_upper", "sp_cap",
     "score_map", "score_lower", "score_upper",
     "tail_score_lower", "tail_score_upper",
+    "official_command", "official_guard",
     "actuator", "actuator_off_supply",
     "heat_carrier", "gas_eta", "q_loss_w",
     "terminal_comfort_guard",
@@ -4386,6 +4390,9 @@ def _rollout_check_forecast(forecast, horizon_steps, tail_n, k, s0):
             f"forecast_fn returned measured target 'actuator' as an array at "
             f"segment {s0} block {k}; only a decision-spec dict "
             f"({{'base': ..., 'levels': ...}}) is allowed")
+    for key in ("official_command", "official_guard"):
+        if key in forecast and not isinstance(forecast[key], (bool, np.bool_)):
+            raise ValueError(f"{key} must be a boolean")
     score_band_keys = {"score_lower", "score_upper", "tail_score_lower", "tail_score_upper"}
     if forecast.get("score_map") is None and score_band_keys.intersection(forecast):
         raise ValueError("official score bands require a non-null static score_map")
@@ -4465,15 +4472,23 @@ def _rollout_build_ctx(forecast, horizon_steps, tail_n):
     """Build the complete optimise() context dict from validated forecast entries.
 
     Legacy forecasts retain their established broadcasting behavior.  An
-    official per-signal forecast is stricter: controlled bands must have an
-    explicit ``(time, NC)`` shape, model indices must address room zones, and
-    block-aggregated horizons/tails must provide their endpoint weight grids.
+    official per-signal score forecast is stricter about its score grids and
+    model indices.  Hard command and guard bands have independent modes:
+    ``official_command=False``/``official_guard=False`` explicitly select the
+    legacy controlled-zone policy while retaining the official soft KPI score.
     """
     score_map = forecast.get("score_map")
     official = score_map is not None
     score_band_keys = {"score_lower", "score_upper", "tail_score_lower", "tail_score_upper"}
     if not official and score_band_keys.intersection(forecast):
         raise ValueError("official score bands require a non-null static score_map")
+    for key in ("official_command", "official_guard"):
+        if key in forecast and not isinstance(forecast[key], (bool, np.bool_)):
+            raise ValueError(f"{key} must be a boolean")
+    if not official and ("official_command" in forecast or "official_guard" in forecast):
+        raise ValueError("official command/guard modes require a non-null static score_map")
+    command_official = bool(forecast.get("official_command", official))
+    guard_official = bool(forecast.get("official_guard", official))
     tail_len = int(forecast.get("tail_n", tail_n or 1))
     if tail_len < 1:
         raise ValueError("tail_n must be positive")
@@ -4481,8 +4496,9 @@ def _rollout_build_ctx(forecast, horizon_steps, tail_n):
     def _band(key, default, n, *, official_band=False, required=False):
         val = forecast.get(key)
         if val is None:
-            if official_band and required:
-                raise ValueError(f"official scoring requires explicit {key}")
+            if required:
+                label = "official scoring" if official_band else "forecast"
+                raise ValueError(f"{label} requires explicit {key}")
             return np.full((n, NC), float(default))
         arr = np.asarray(val, float)
         if arr.ndim == 1:
@@ -4559,20 +4575,25 @@ def _rollout_build_ctx(forecast, horizon_steps, tail_n):
 
     ctx = {
         "pref": _band("pref", 21.0, horizon_steps,
-                      official_band=official, required=official),
+                      official_band=command_official, required=official),
         "lower": _band("lower", 18.0, horizon_steps,
-                       official_band=official, required=official),
+                       official_band=guard_official, required=official),
         "upper": _band("upper", 24.0, horizon_steps,
-                       official_band=official, required=official),
+                       official_band=guard_official, required=official),
         "price_eff": _vec("price_eff", 0.0, horizon_steps),
     }
-    # Hard control band (bench: _control_band_intersection).
+    # Hard control band (bench: _control_band_intersection).  In the split
+    # mode these remain legacy controlled-zone bands, never official KPI bands.
+    # Every official-score forecast must provide its command/guard inputs;
+    # missing bands are errors, never silent defaults.
     for key in ("control_lower", "control_upper"):
         if key in forecast or official:
             ctx[key] = _band(key, 0.0, horizon_steps,
-                             official_band=official, required=official)
+                             official_band=command_official, required=official)
     if official:
         ctx["score_map"] = score_map
+        ctx["official_command"] = command_official
+        ctx["official_guard"] = guard_official
         for key in ("score_lower", "score_upper"):
             ctx[key] = _score_band(key, horizon_steps)
         for key in ("tail_score_lower", "tail_score_upper"):
@@ -4580,7 +4601,7 @@ def _rollout_build_ctx(forecast, horizon_steps, tail_n):
     # Optional horizon arrays.
     for key in ("warm", "comfort_weight", "sp_cap", "price_gas"):
         if key in forecast:
-            ctx[key] = (_band(key, 24.0, horizon_steps, official_band=official)
+            ctx[key] = (_band(key, 24.0, horizon_steps, official_band=command_official)
                         if key == "warm" else _vec(key, 0.0, horizon_steps))
     # Scalars and model dicts.
     for key in ("fan", "blind", "co2", "actuator", "heat_carrier"):
@@ -4607,8 +4628,11 @@ def _rollout_build_ctx(forecast, horizon_steps, tail_n):
             ctx[key] = _vec(key, 0.0, tail_len)
     for key in ("tail_sp", "tail_pref", "tail_lower", "tail_upper", "tail_warm"):
         if key in forecast or (official and key in {"tail_pref", "tail_lower", "tail_upper"}):
-            ctx[key] = _band(key, 0.0, tail_len, official_band=official,
-                             required=official and key in {"tail_pref", "tail_lower", "tail_upper"})
+            required = official and key in {"tail_pref", "tail_lower", "tail_upper"}
+            band_official = (guard_official if key in {"tail_lower", "tail_upper"}
+                             else command_official)
+            ctx[key] = _band(key, 0.0, tail_len, official_band=band_official,
+                             required=required)
     return ctx
 
 
@@ -4786,6 +4810,15 @@ def _rollout_segment_chain(p, plant, data, s0, seg_end, time_grid, sysd,
 
             fc_tail_n = int(forecast.get("tail_n", tail)) if forecast.get("tail_n") is not None else tail
             ctx = _rollout_build_ctx(forecast, horizon, fc_tail_n)
+            if (forecast.get("score_map") is not None
+                    and not forecast.get("official_command", True)):
+                # The action extractor receives the raw forecast, not ctx.
+                # Normalize legacy 1-D command bands in split mode as well,
+                # otherwise fallback clipping can broadcast on the wrong axis.
+                for key in ("lower", "upper", "control_lower", "control_upper",
+                            "tail_lower", "tail_upper"):
+                    if key in ctx:
+                        forecast[key] = ctx[key]
             if measured_band:
                 band_rmse = band_fn(ctx, np.asarray(squared_errors, float))
                 # The action extractor receives the forecast rather than
@@ -5884,19 +5917,31 @@ def _score_band_rows(band, n_rows, n_columns, label, *, allow_broadcast=False,
     return arr
 
 
-def _comfort_score_view(ctx, temperatures):
-    """Return temperatures and bands for the official per-signal score view.
+def _official_command_enabled(ctx):
+    """Whether hard actuator bands use the official per-signal view."""
+    return bool(ctx.get("official_command", ctx.get("score_map") is not None))
+
+
+def _official_guard_enabled(ctx):
+    """Whether hard comfort guards use the official per-signal view."""
+    return bool(ctx.get("official_guard", ctx.get("score_map") is not None))
+
+
+def _comfort_score_view(ctx, temperatures, *, for_guard=False):
+    """Return temperatures and bands for scoring or hard comfort guarding.
 
     Legacy callers retain the controlled-zone ``lower``/``upper`` contract.
     When ``score_map`` is present, each official temperature signal gets its
     own column, including passive model zones; no averaging or source-count
-    normalization is performed here.
+    normalization is performed here.  ``for_guard=True`` honors the independent
+    ``official_guard`` switch, allowing official soft scoring with legacy hard
+    guards without mixing the two contracts.
     """
     temperatures = np.asarray(temperatures, float)
     if temperatures.ndim != 2:
         raise ValueError("comfort temperatures must be a (time, zone) matrix")
     n_rows = len(temperatures)
-    if ctx.get("score_map") is None:
+    if ctx.get("score_map") is None or (for_guard and not _official_guard_enabled(ctx)):
         if temperatures.shape[1] < NC:
             raise ValueError("controlled temperature dimension is smaller than NC")
         lower = _score_band_rows(ctx["lower"], n_rows, NC, "lower", allow_broadcast=True)
@@ -5938,13 +5983,15 @@ def plan_terms(res, ctx, w):
     # per-signal under/over scoring must not duplicate or remove that term.
     # Direct callers (not only rollout forecasts) must not broadcast one
     # zone's preference/warm band over every controlled zone.
-    official = ctx.get("score_map") is not None
+    command_official = _official_command_enabled(ctx)
     pref = _score_band_rows(ctx["pref"], N, NC, "pref",
-                            allow_broadcast=not official, require_finite=official)
+                            allow_broadcast=not command_official,
+                            require_finite=command_official)
     warm_ctx = ctx.get("warm")
     if warm_ctx is not None:
         warm_ctx = _score_band_rows(warm_ctx, N, NC, "warm",
-                                    allow_broadcast=not official, require_finite=official)
+                                    allow_broadcast=not command_official,
+                                    require_finite=command_official)
     T_controlled = T_all[:, :NC]
     P = res["P"] + res.get("Pfan", 0.0)
     if ctx.get("heat_carrier") == "gas" and ctx.get("price_gas") is not None:
@@ -6298,34 +6345,43 @@ def tail_cost_to_go(sys, p, plant, x_end, d_end, tw_end, inp_tail, sp_tail, sup_
         # traded terminal credit.  Missing/short bands are errors, never a
         # reason to clip a forecast or ignore a tail excursion.
         tail_T, lo, hi = _comfort_score_view(
-            ctx_tail, np.asarray(res["T"], float)[1:]
+            ctx_tail, np.asarray(res["T"], float)[1:], for_guard=True
         )
         if len(tail_T) != tail_n:
             raise ValueError("tail temperature trajectory does not match the tail grid")
         if (not np.all(np.isfinite(tail_T)) or not np.all(np.isfinite(lo))
                 or not np.all(np.isfinite(hi))):
             return float("inf")
-        # The official bench supplies per-900-second score bands and marks
-        # tail_comfort_guard_all_rows.  The physical guard therefore checks
-        # every model row, while comfort_weight remains exclusively the soft
-        # official-KPI endpoint weighting.  Other legacy callers retain their
-        # established endpoint-weight behavior when weights are supplied.
-        cw = ctx_tail.get("comfort_weight")
-        all_rows = bool(ctx_tail.get("tail_comfort_guard_all_rows", False))
-        if cw is None:
+        legacy_split_guard = (
+            ctx_tail.get("score_map") is not None
+            and not _official_guard_enabled(ctx_tail)
+        )
+        if legacy_split_guard:
+            # The split mode uses the legacy controlled-zone hard guard on
+            # every tail row, independently of the official soft KPI weights.
             mask = np.ones(tail_n, dtype=bool)
         else:
-            cw = np.asarray(cw, float).reshape(-1)
-            if len(cw) < tail_n:
-                raise ValueError("tail comfort_weight is shorter than the tail trajectory")
-            cw = cw[:tail_n]
-            if not np.all(np.isfinite(cw)) or np.any(cw < 0.0):
-                raise ValueError("tail comfort_weight must be finite and non-negative")
-            if not np.any(cw > 0.0):
+            # The official bench supplies per-900-second score bands and marks
+            # tail_comfort_guard_all_rows.  The physical guard therefore checks
+            # every model row, while comfort_weight remains exclusively the soft
+            # official-KPI endpoint weighting.  Other legacy callers retain their
+            # established endpoint-weight behavior when weights are supplied.
+            cw = ctx_tail.get("comfort_weight")
+            all_rows = bool(ctx_tail.get("tail_comfort_guard_all_rows", False))
+            if cw is None:
+                mask = np.ones(tail_n, dtype=bool)
+            else:
+                cw = np.asarray(cw, float).reshape(-1)
+                if len(cw) < tail_n:
+                    raise ValueError("tail comfort_weight is shorter than the tail trajectory")
+                cw = cw[:tail_n]
+                if not np.all(np.isfinite(cw)) or np.any(cw < 0.0):
+                    raise ValueError("tail comfort_weight must be finite and non-negative")
+                if not np.any(cw > 0.0):
+                    raise ValueError("tail comfort weights select no scored endpoints")
+                mask = np.ones(tail_n, dtype=bool) if all_rows else cw > 0.0
+            if not np.any(mask):
                 raise ValueError("tail comfort weights select no scored endpoints")
-            mask = np.ones(tail_n, dtype=bool) if all_rows else cw > 0.0
-        if not np.any(mask):
-            raise ValueError("tail comfort weights select no scored endpoints")
         tail_T, lo, hi = tail_T[mask], lo[mask], hi[mask]
         if np.any(tail_T < lo - 1e-9) or np.any(tail_T > hi + 1e-9):
             return float("inf")
@@ -6373,11 +6429,13 @@ def optimise(sys, p, plant, x0, d0, inp, sp_base, sup_base, ctx, *,
     off_supply = None if (valve_mode or pump_mode) else ctx.get("actuator_off_supply")
     control_lower = ctx.get("control_lower", ctx["lower"])
     control_upper = ctx.get("control_upper", ctx["upper"])
-    if ctx.get("score_map") is not None:
-        control_lower = _score_band_rows(control_lower, N, NC, "control_lower",
-                                         allow_broadcast=False, require_finite=True)
-        control_upper = _score_band_rows(control_upper, N, NC, "control_upper",
-                                         allow_broadcast=False, require_finite=True)
+    command_official = _official_command_enabled(ctx)
+    control_lower = _score_band_rows(control_lower, N, NC, "control_lower",
+                                     allow_broadcast=not command_official,
+                                     require_finite=True)
+    control_upper = _score_band_rows(control_upper, N, NC, "control_upper",
+                                     allow_broadcast=not command_official,
+                                     require_finite=True)
     sp_lo = control_lower[:N] + THERMOSTAT_OFFSET
     # The bench supplies an explicit control_upper for the hard KPI band at
     # both ends of a held interval.  In that mode the upper bound is a real
@@ -6685,7 +6743,7 @@ def optimise(sys, p, plant, x0, d0, inp, sp_base, sup_base, ctx, *,
         if not terminal_guard:
             return True
         T_score, lo_all, hi_all = _comfort_score_view(
-            ctx, np.asarray(res["T"], float)[1:]
+            ctx, np.asarray(res["T"], float)[1:], for_guard=True
         )
         if not len(T_score):
             return False
@@ -6705,10 +6763,10 @@ def optimise(sys, p, plant, x0, d0, inp, sp_base, sup_base, ctx, *,
         if not terminal_guard:
             return True
         T_all = np.asarray(res["T"], float)[1:]
-        T, lo, hi = _comfort_score_view(ctx, T_all)
+        T, lo, hi = _comfort_score_view(ctx, T_all, for_guard=True)
         cw = ctx.get("comfort_weight")
         if cw is None:
-            if ctx.get("score_map") is not None:
+            if _official_guard_enabled(ctx):
                 raise ValueError("official endpoint guard requires explicit comfort weights")
             return True  # no endpoint weighting: only the tail guard applies
         cw = np.asarray(cw, float).reshape(-1)
@@ -6719,7 +6777,7 @@ def optimise(sys, p, plant, x0, d0, inp, sp_base, sup_base, ctx, *,
             raise ValueError("comfort_weight must be finite and non-negative")
         mask = cw > 0
         if not np.any(mask):
-            if ctx.get("score_map") is not None:
+            if _official_guard_enabled(ctx):
                 raise ValueError("official endpoint guard requires at least one scored endpoint")
             return True
         T_ep = T[mask]
