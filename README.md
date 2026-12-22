@@ -457,7 +457,66 @@ python -m bench.run_boptest --testcase twozone_apartment_hydronic --start-day 35
 ```
 
 The JModelica-built FMUs link `libgfortran.so.4`; point `MOPRECONT_BOPTEST_LIBDIR` at a directory
-containing it. `tests/test_boptest.py` runs a short smoke episode when `MOPRECONT_BOPTEST=1` is set
+containing it. BOPTEST is pinned to CPython 3.12; `MOPRECONT_BOPTEST_ALLOW_UNSUPPORTED=1` is only an
+explicit diagnostic override. Each result records the Python/package/FMU/native-library hashes.
+
+Price and thermal power use interval-average integration over `[t, t + dt]`: price is the exact
+average on the hourly price grid and continuous FMU power is trapezoidally integrated on the FMU
+substeps (60 s by default; use a finer `--integration-step` for pulse-convergence diagnostics).
+Control and weather rows are interval-start samples. The legacy reward/optimizer comfort band and
+its schedule/active Kh fields are evaluated at the interval endpoint. The official BOPTEST gate KPI
+is a separately versioned measurement (`kh_under_boptest` / `kh_over_boptest`): exact `kpis.json`
+signals and `LowerSetp`/`UpperSetp`, all official sources including passive Hal, right endpoints and
+the existing unnormalised Kh scale. Fine-grid trapezoidal, source-normalized `tdis_*` values are
+separate diagnostics, not silently substituted gate axes. Baseline and MPC must therefore be compared
+within the same `comfort_metric_version`; historical Kh values from different versions are not directly
+comparable. Fine samples are aggregated back onto the 900 s Kalman grid; weather and schedule scans
+remain on 900 s boundary samples. Weather and schedule scans include the MPC horizon plus the reference
+tail; a short scan raises an error instead of silently clipping a forecast. Discontinuous FMU event
+pulses still require pulse-convergence and runtime-pinning checks; trapezoidal substep integration is
+not presented as exact event integration.
+
+The bench MPC also has an explicit official score view for the optimizer: exact FMU-signal-to-zone
+binding, one under/over column per official KPI signal (including passive rooms), and controlled-zone-
+only actuation bounds derived from the same official start/end bands. It never adds a passive room as
+an MPC decision or averages distinct official sources. Legacy controlled-zone preference/warm tracking
+and causal safe-band feedback remain separate; missing or ambiguous official bindings fail closed.
+FMU channel order is canonicalized explicitly to controlled-first model order (passive rooms last),
+including per-zone heat/gain vectors; official signal indices and actuation use that same binding.
+Official rollout forecasts require explicit `(time, NC)` controlled bands. Block-aggregated horizons
+and tails carry endpoint weights, and the hard tail guard checks only those weighted control endpoints,
+never an intermediate substep against a future block-end band.
+
+The identification fit basis remains measured start-of-interval per-zone `Tz` plus interval heat;
+official right-endpoint bands are evaluation/policy constraints, not a relabelling of fit targets.
+A mean-temperature lumped fit is accepted for official scoring only for a genuine one-zone model with
+no passive zones. Multi-zone or passive-zone lumped official mode is rejected before FMU work rather
+than scoring one mean against per-zone KPI bands. `prior_validated` marks a validated incumbent/reference, not a prior-only deployment rule: every
+promoted candidate must still pass the exact-pair strict policy rollout, and forced candidates remain
+diagnostic only.
+
+The bench fit starts from the supplied prior and validates overlapping held-out segments with both
+open-loop and closed-loop scores. Open-loop improvement alone cannot promote a fit: a finite prior
+closed-loop comparison is required, or an independent finite plant/heat closed-loop comparison when
+the Kalman prior is unavailable. Cooldown tau is estimated on the training prefix only, never on the
+validation tail. Accepted candidates are ranked by the same closed-loop metric. Multizone setpoints
+are recorded per controlled zone and ambiguous setpoint shapes are rejected rather than broadcast.
+Closed-loop water states are initialized from measured episode states, with an explicit `Tw` fallback
+and an error when no finite measurement exists. FCU fan-filter and PI states are read from the FMU at
+each fresh episode; identification history is not used as a warm start across an FMU reset. The reduced
+RC model still uses a lumped mass/radiant split, so detailed FMU surface dynamics remain a known
+limitation. The terminal value is a model-based reference cost-to-go (including water storage), not a
+case-specific retention threshold.
+
+For a non-override pump, the future measured flow is an oracle, not a forecast. Identification records
+the actual supply temperature and flow, but closed-loop validation and MPC use the same deployable
+supply-on/off trajectory; the pump is never turned into a new MPC decision. When no water-volume state
+exists, measured supply temperature can be a fallback for the emitter and supply-curve regressions.
+That is an approximation, not a replacement for a water mass: a candidate must still pass the held-out
+plant closed-loop gate before it is selected. Emitter heat and the optional emitter lag are in
+delivered-heat space, while `q_max` remains a machine limit rather than a flow-scaled delivery curve.
+
+`tests/test_boptest.py` runs a short smoke episode when `MOPRECONT_BOPTEST=1` is set
 (skipped otherwise, so CI does not need the FMUs).
 
 First results (1 h control step, synthetic day/night/peak prices, schedule-based comfort KPIs;

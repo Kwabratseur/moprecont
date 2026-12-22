@@ -1,4 +1,9 @@
 """Water meter: litres from both meter kinds, hot share from the tank drop, leaks, DHW COP."""
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+
 from moprecont import water as w
 
 CFG = w.merge({"entity": "sensor.water", "tank_l": 200, "cold_c": 10})

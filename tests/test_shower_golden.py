@@ -7,7 +7,12 @@ characteristics measured on a real installation (no recorder data in the repo):
 - bathroom absolute humidity rises 3-5 g/m³ per quarter during a shower and decays over ~1 h;
 - a kitchen tap: a 3-4 K drop without any humidity rise.
 """
+import os
+import sys
+
 import numpy as np
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from moprecont import fitdata
 

@@ -45,11 +45,71 @@ def fit_fan_curve(data):
     return {"a": round(float(a), 1), "b": round(float(b), 3), "r2": round(float(r2), 3), "n": int(ok.sum())}
 
 
+def _split_rows(data, indices):
+    n = len(data["T_o"])
+    indices = np.asarray(indices, int)
+    out = {}
+    for key, value in data.items():
+        if isinstance(value, np.ndarray) and value.ndim > 0 and value.shape[0] == n:
+            out[key] = value[indices]
+        elif isinstance(value, (list, tuple)) and len(value) == n:
+            out[key] = np.asarray(value)[indices]
+        else:
+            # Metadata (caps, source names, topology, ...) is not a time series.
+            out[key] = value
+    return out
+
+
+def _append_state_only(part, final_tz):
+    if not len(part.get("T_o", [])):
+        return part
+    n = len(part["T_o"])
+    for key, value in list(part.items()):
+        if not isinstance(value, np.ndarray) or value.ndim == 0 or value.shape[0] != n:
+            continue
+        if np.issubdtype(value.dtype, np.number) or np.issubdtype(value.dtype, np.bool_):
+            row = np.full((1,) + value.shape[1:], np.nan,
+                          dtype=np.result_type(value.dtype, float))
+        else:
+            row = np.array([None], dtype=object).reshape((1,) + value.shape[1:])
+        part[key] = np.concatenate([value, row], axis=0)
+    if "Tz" in part:
+        part["Tz"][-1] = final_tz
+    if "Tz_end" in part:
+        part["Tz_end"][-1] = final_tz
+    return part
+
+
 def _split(data):
-    """(train, val): all but the last 2 days, and the last 2 days (+1 step for the start state)."""
-    train = {k: (v[:-N_VAL] if isinstance(v, np.ndarray) else v) for k, v in data.items()}
-    val = {k: (v[-N_VAL - 1:] if isinstance(v, np.ndarray) else v) for k, v in data.items()}
+    """Disjoint transition train/validation slices.
+
+    Row k contains the interval action and heat for transition k -> k+1.  The
+    training slice stops before the first validation row; no boundary interval
+    is duplicated.  When an explicit end-state channel exists, validation gets
+    one state-only final row so its last measured target remains scoreable.
+    """
+    n = len(data["T_o"])
+    val_start = max(0, n - N_VAL)
+    train = _split_rows(data, range(0, val_start))
+    val = _split_rows(data, range(val_start, n))
+    if "Tz_end" in data and len(val["T_o"]):
+        _append_state_only(val, np.asarray(data["Tz_end"][-1]))
     return train, val
+
+
+def _training_caps(caps, train):
+    """Narrow configured capabilities using training-only measurement coverage."""
+    out = dict(caps or {})
+    channels = {"hp_thermal": "Qhp", "hp_electric": "Pel",
+                "hp_internal": "Tw_meas", "supply_control": "sup_sp"}
+    for capability, channel in channels.items():
+        if capability not in out:
+            continue
+        values = np.asarray(train.get(channel, []), float)
+        covered = bool(values.size and np.isfinite(values).mean() >= 0.5
+                       and np.nanmax(np.abs(np.where(np.isfinite(values), values, 0.0))) > 0.0)
+        out[capability] = bool(out[capability] and covered)
+    return out
 
 
 def run(mc, data, p_old, plant_old, caps, cfg, state, reason="nacht", now=None):
@@ -71,41 +131,45 @@ def run(mc, data, p_old, plant_old, caps, cfg, state, reason="nacht", now=None):
     if len(data["T_o"]) < N_VAL + 2 * 96:
         out["error"] = "te weinig historie (minder dan 4 dagen)"
         return out
+    # Split before *any* fitted quantity is computed.  Validation-only fan,
+    # master-thermostat, solar, cap or heat data must not change a deployed
+    # parameter through an earlier preprocessing step.
+    train, val = _split(data)
+    val_measured_qrad = val.get("Qrad")
     try:
-        out["fan_fit"] = fit_fan_curve(data)
+        out["fan_fit"] = fit_fan_curve(train)
     except Exception as err:
         out["fan_fit"] = {"skipped": repr(err)}
     out["gate"] = None
-    if "master_on" in data and np.isfinite(data["master_on"]).any():
+    if "master_on" in train and np.isfinite(train["master_on"]).any():
         try:
-            gate = mc.gating_curve(data["master_sp"] - data["master_T"], data["master_on"])
+            gate = mc.gating_curve(train["master_sp"] - train["master_T"], train["master_on"])
             if gate:
                 gate["t"] = int(t0)
                 out["gate"] = gate
         except Exception:
             pass
     # without any heat input the building fit would explain the house without heating: refuse
-    if float(np.nansum(np.nan_to_num(data["Qhp"]))) < 1000.0 * 4:      # < 1 kWh in the whole window
+    if float(np.nansum(np.nan_to_num(train["Qhp"]))) < 1000.0 * 4:      # < 1 kWh in the whole window
         out["error"] = "geen warmte-invoer in de historie (warmtepompvermogen / ventielstanden leeg)"
         return out
-    caps = dict(caps, **(data.get("caps") or {}))
-    train, val = _split(data)
+    caps = _training_caps(caps, train)
     try:
         if caps.get("hp_thermal") and caps.get("hp_internal"):
             plant, pinfo = mc.fit_plant(train, plant_old)
         else:
             plant = dict(plant_old)
             pinfo = {"skipped": "geen thermisch warmtepompvermogen en/of aanvoer-/compressordata"}
-        pinfo["heat_source"] = data.get("heat_source")
+        pinfo["heat_source"] = train.get("heat_source")
         th, th_n = mc.thermostat_offsets(train)
         plant["th_offset"] = [round(v, 2) if v is not None else mc.THERMOSTAT_OFFSET for v in th]
         pinfo["th_offset_n"] = th_n
-        if data.get("S_proxy"):
+        if train.get("S_proxy"):
             # sun input is the PV signal itself: ratio 1 by construction, the rooms' g carry the scale
             plant["sol_ratio"], plant["sol_ratio_h"] = 1.0, None
             pinfo["sol_ratio"] = {"skipped": "geen raamwinstsensor: zon via het PV-signaal, per kamer geleerd (g)"}
-        elif data.get("solcast") is not None:
-            sfit = mc.fit_solar_ratio(data["grid"], data["S"], data["solcast"])
+        elif train.get("solcast") is not None:
+            sfit = mc.fit_solar_ratio(train["grid"], train["S"], train["solcast"])
             if sfit:
                 plant["sol_ratio"], plant["sol_ratio_h"] = sfit["ratio"], sfit["hourly"]
                 pinfo["sol_ratio"] = sfit
@@ -134,19 +198,37 @@ def run(mc, data, p_old, plant_old, caps, cfg, state, reason="nacht", now=None):
         pinfo["h_target"] = None if h_target is None else round(h_target, 1)
         if out["fan_fit"] is not None:
             pinfo["fan_curve"] = out["fan_fit"]
-        if data.get("internal"):
-            pinfo["internal_gains"] = data["internal"]
+        if train.get("internal"):
+            pinfo["internal_gains"] = train["internal"]
     except Exception as err:
         out["error"] = str(err) or repr(err)
         return out
     fitted = bool(state.get("fitted"))
-    sc_new = mc.score(p_new, val, L=96)
-    val_old = dict(val, Qrad=mc.measured_emitter_heat(plant_old, val))
-    sc_old = mc.score(p_old, val_old, L=96) if fitted else {"rmse_all": float("inf")}
+    # New and old models are scored against exactly the same held-out targets.
+    # Prefer a supplied measured Qrad; otherwise use the prior plant once as a
+    # fixed reference allocation, never a different candidate-dependent target
+    # for each score.
+    if val_measured_qrad is not None and np.isfinite(np.asarray(val_measured_qrad, float)).any():
+        fixed_qrad = val_measured_qrad
+    else:
+        fixed_qrad = mc.measured_emitter_heat(plant_old, val)
+    fixed_qrad = np.asarray(fixed_qrad, float)
+    if fixed_qrad.ndim > 0 and fixed_qrad.shape[0] != len(val["T_o"]):
+        row = np.full((1,) + fixed_qrad.shape[1:], np.nan)
+        fixed_qrad = np.concatenate([fixed_qrad, row], axis=0)
+    val_target = dict(val, Qrad=fixed_qrad)
+    sc_new = mc.score(p_new, val_target, L=96)
+    sc_old = mc.score(p_old, val_target, L=96) if fitted else {"rmse_all": float("inf")}
     new, old = sc_new.get("rmse_all", float("inf")), sc_old.get("rmse_all", float("inf"))
-    vstarts = mc.make_segments(len(val["T_o"]) - 1, 96, 24, ~np.isnan(val["Tz"][:, :mc.NC]).any(axis=1))
-    cl_new = mc.closed_loop_score(p_new, plant, val, vstarts) if len(vstarts) else float("nan")
-    cl_old = mc.closed_loop_score(p_old, plant_old, val, vstarts) if len(vstarts) and fitted else float("inf")
+    vstarts = mc.make_segments(len(val_target["T_o"]) - 1, 96, 24,
+                               ~np.isnan(val_target["Tz"][:, :mc.NC]).any(axis=1))
+    # Keep the production fitpipe's established emulated-thermostat metric and
+    # thresholds unchanged.  The bench opts into the Kalman one-step score
+    # explicitly; silently changing this caller would recalibrate production
+    # acceptance decisions without validating the new thresholds.
+    cl_new = mc.closed_loop_score_sim(p_new, plant, val_target, vstarts) if len(vstarts) else float("nan")
+    cl_old = (mc.closed_loop_score_sim(p_old, plant_old, val_target, vstarts)
+              if len(vstarts) and fitted else float("inf"))
     sc_new["rmse_closed_loop"] = round(cl_new, 3) if math.isfinite(cl_new) else None
     pinfo["cl_val_new"] = sc_new["rmse_closed_loop"]
     pinfo["cl_val_old"] = round(cl_old, 3) if math.isfinite(cl_old) else None
@@ -208,7 +290,9 @@ def plant_to_json(plant):
             v = [float(x) for x in v]
         elif isinstance(v, (list, tuple)):
             v = [x.item() if isinstance(x, (np.floating, np.integer)) else x for x in v]
-        if isinstance(v, (int, float, str, list, bool)) or v is None:
+        if isinstance(v, dict):
+            out[k] = plant_to_json(v)
+        elif isinstance(v, (int, float, str, list, bool)) or v is None:
             out[k] = v
     return out
 
@@ -218,6 +302,19 @@ def plant_from_json(d, default, nc):
     (emitter list of another length after a change of the room description)."""
     if not d:
         return None
+    topology = d.get("water_topology")
+    storage_keys = ("storage_c", "storage_T0", "storage_ua", "storage_off_ua", "emitter_q0")
+    if topology and (not isinstance(topology, dict)
+                     or not topology.get("supported_single_tank", True)) \
+            and any(key in d for key in storage_keys):
+        return None
+    if "storage_c" in d:
+        try:
+            capacity = float(d["storage_c"])
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(capacity) or capacity < 0.0:
+            return None
     ua = d.get("UA")
     if ua is not None and len(ua) != nc:
         return None

@@ -106,3 +106,49 @@ def test_kpi_accumulates_energy_and_kwh():
     e._step_cost(_obs(q=2000.0, p_pump=200.0))
     assert abs(e._kpi["energy_kwh"] - 2 * (2.0 + 0.2)) < 1e-9
     assert abs(e._kpi["kwh"] - 2 * 0.2) < 1e-9
+
+
+def test_price_average_crosses_hour_boundary():
+    e = _env()
+    e.price_profile = np.array([0.15] * 7 + [0.30] * 16 + [0.15])
+    # 06:30 -> 07:30: half night, half day; never the price at the end only.
+    assert abs(e.price_average(6.5 * 3600.0, 3600.0) - 0.225) < 1e-12
+
+
+def test_interval_observation_uses_trapezoidal_power():
+    e = _env()
+    e.price_profile = np.full(24, 0.30)
+    before = {"time": 0.0, "p_hp": 0.0, "p_pump": 0.0, "p_ele": 0.0,
+              "q_energy": 1000.0, "temp": np.array([20.0]), "qrad": np.array([0.0])}
+    after = {"time": 900.0, "p_hp": 0.0, "p_pump": 1000.0, "p_ele": 0.0,
+             "q_energy": 3000.0, "temp": np.array([22.0]), "qrad": np.array([2.0])}
+    interval = e._interval_observation(before, after, 900.0)
+    assert interval["p_pump"] == 500.0
+    assert interval["q_energy"] == 2000.0
+    assert interval["temp"][0] == 21.0
+    assert interval["qrad"][0] == 1.0
+    assert interval["price"] == 0.30
+
+
+def test_step_cost_uses_interval_price_and_integrated_power():
+    e = _env()
+    e.price_profile = np.array([0.15] * 7 + [0.30] * 16 + [0.15])
+    e.t = 7.5 * 3600.0  # end of the interval; must not select the end price
+    interval = {"p_hp": 0.0, "p_pump": 1000.0, "p_ele": 0.0,
+                "q_energy": 2000.0, "temp": np.array([20.0])}
+    e._step_cost(_obs(temp=20.0, t_set=21.0, p_pump=999.0, q=999.0),
+                 interval=interval, dt_s=3600.0, interval_start=6.5 * 3600.0,
+                 schedule_index=0)
+    # 1 kWh electric + 2 kWh thermal, both at the 06:30 -> 07:30 mean price.
+    assert abs(e._kpi["energy_kwh"] - 3.0) < 1e-12
+    assert abs(e._kpi["cost_eur"] - (0.225 + 2.0 * 0.1125)) < 1e-12
+
+
+def test_legacy_direct_cost_keeps_endpoint_price():
+    e = _env()
+    e.price_profile = np.array([0.15] * 7 + [0.30] * 16 + [0.15])
+    e.t = 6.5 * 3600.0
+    e._step_cost(_obs(p_pump=1000.0))
+    # Direct legacy calls price at the observation endpoint (06:30 -> night),
+    # not at the average of the following hour.
+    assert abs(e._kpi["cost_eur"] - 0.15) < 1e-12

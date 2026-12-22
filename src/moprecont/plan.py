@@ -46,16 +46,17 @@ def build_ctx(n, setpoints, band=1.0, price=0.30, warm_k=1.0):
 def run_shadow_plan(house, floor_envelope, calibration, zone_temps, zone_setpoints,
                     t_out, t_att, price=0.30, horizon_h=24, est=None, p=None, plant=None,
                     inp=None, grid=None, sup_base=None, d_slow=None, init=None, supply_control=True,
-                    ctx=None, weights=None, fixed_zones=None, q_known=None):
+                    ctx=None, weights=None, fixed_zones=None, q_known=None, q_emitter=None, q_mass=None):
     """One shadow cycle: estimator step + MPC optimisation. Pure; keeps state via est/p/plant.
 
     ``inp`` (per-step forecast inputs, see forecast.make_forecast_inputs) and ``grid`` override
     the constant-input default; ``sup_base`` is the per-step supply baseline (the weather-compensated
     stooklijn sensor, see engine) — defaults to the constant DEFAULT_SUPPLY.
-    ``q_known`` (NZ,) is the heat into each room over the last step that the model knows about
-    (radiators incl. passive ones, sun, internal gains, ventilation; engine._kalman_inputs). Without it
-    the Kalman disturbance absorbs all of that, and the plan counts it twice in its first hours.
-    Returns {"est", "p", "plant", "n", "plan"} where plan is the raw optimise() result, or a
+    ``q_known`` (NZ,) is direct zone heat over the last step.  New callers can
+    additionally pass ``q_emitter`` and ``q_mass`` so radiator ``fs`` and radiant
+    mass routing stay distinct; the old combined-input form remains supported.
+    Without heat inputs the Kalman disturbance absorbs them and the plan counts
+    them twice in its first hours.  Returns {"est", "p", "plant", "n", "plan"} where plan is the raw optimise() result, or a
     baseline simulation with "optimised": False on failure.
     """
     if p is None or plant is None:
@@ -68,7 +69,12 @@ def run_shadow_plan(house, floor_envelope, calibration, zone_temps, zone_setpoin
         est.init(tz[:mc.NZ])
     else:
         qk = np.zeros(mc.NZ) if q_known is None else np.nan_to_num(np.asarray(q_known, float)[:mc.NZ])
-        est.step(float(t_out), float(t_att), qk, tz[:mc.NZ])
+        if q_emitter is None and q_mass is None:
+            est.step(float(t_out), float(t_att), qk, tz[:mc.NZ])
+        else:
+            qe = np.zeros(mc.NZ) if q_emitter is None else np.nan_to_num(np.asarray(q_emitter, float)[:mc.NZ])
+            qm = np.zeros(mc.NZ) if q_mass is None else np.nan_to_num(np.asarray(q_mass, float)[:mc.NZ])
+            est.step(float(t_out), float(t_att), qk, tz[:mc.NZ], qe, qm)
     if inp is None:
         inp = make_inputs(n, t_out, t_att)
     price_arr = inp.get("price") if inp else None

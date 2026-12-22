@@ -595,13 +595,15 @@ class EngineCore:
         dt = grid - grid[0]
         return base + (float(now_qv) - base) * np.exp(-dt / self.VENT_DECAY_S)
 
-    def _kalman_inputs(self, temps, t_out, inp):
+    def _kalman_inputs(self, temps, t_out, inp, parts=False):
         """Known heat into each room over the last step (W, NZ), for the Kalman prediction.
 
         Radiators: UA · (T_water − T_room) per zone whose thermostat calls for heat, plus the passive
         radiators of uncontrolled rooms while the heating water flows; sun, internal gains and
         ventilation from the first step of the forecast inputs (AppDaemon fed the same to the filter).
         None when the model or the estimator is not ready (the filter then predicts without inputs).
+        With ``parts=True`` return ``(emitter, direct_zone, mass_radiant)`` so the
+        estimator can apply the same physical routes as the forecast model.
         """
         mc = plan_mod.mc
         est = self._est
@@ -647,14 +649,28 @@ class EngineCore:
             if mc.SHOWER >= 0 and self._p is not None:
                 self._act["shower_b"] = round(float(np.atleast_1d(self._p["b"])[mc.SHOWER]), 0)
             tp_now = self._plant_now()
-            known, hv = mc.zone_heat_inputs(self._p, first("S"), first("I"), first("Qv", 60.0), Tm, Sh=sh_now, Tp=tp_now)
+            split = {}
+            for key in mc.SPLIT_HEAT_KEYS:
+                if inp is not None and inp.get(key) is not None:
+                    value = np.asarray(inp[key])
+                    if value.ndim and len(value):
+                        split[key] = value[0]
+                    elif not value.ndim:
+                        split[key] = value.item()
+            direct, mass, hv = mc.zone_heat_inputs_split(
+                self._p, first("S"), first("I"), first("Qv", 60.0), Tm,
+                Sh=sh_now, Tp=tp_now, **split)
+            direct = np.asarray(direct, float).ravel()[:mc.NZ]
+            mass = np.asarray(mass, float).ravel()[:mc.NZ]
             vent = np.asarray(hv, float).ravel()[:mc.NZ] * (float(t_out) - Tm)
-            known = np.asarray(known, float).ravel()[:mc.NZ]
+            known = direct + mass
             self._act["kalman_in"] = {"t": int(time.time()), "ok": True,
                                       "radiators": round(float(q[:mc.NC].sum()), 0),
                                       "passive": round(float(q[mc.NC:].sum()), 0),
                                       "known": round(float(known.sum()), 0), "vent": round(float(vent.sum()), 0),
                                       "shower": round(float(sh_now), 0)}
+            if parts:
+                return q, direct + vent, mass
             return q + known + vent
         except Exception as err:            # never let this break the cycle: fall back to no inputs
             _LOGGER.warning("Kalman inputs failed, filter runs without them this cycle: %r", err)
@@ -1109,6 +1125,11 @@ class EngineCore:
             init = self._shift_decisions() if getattr(self, "_plan_h", PLAN_H) == plan_h else None
             self._plan_h = plan_h
             plant_run, inp = self._with_storage(cfg, inp, n, grid)
+            kalman_parts = self._kalman_inputs(temps, t_out, inp, parts=True)
+            if kalman_parts is None:
+                q_known = q_emitter = q_mass = None
+            else:
+                q_emitter, q_known, q_mass = kalman_parts
             out = plan_mod.run_shadow_plan(self.house, self.floor_envelope, self.calibration,
                                            temps, sps, t_out, t_out + 5.0, price=price,
                                            horizon_h=plan_h, est=self._est, p=self._p,
@@ -1117,7 +1138,7 @@ class EngineCore:
                                            init=init,
                                            supply_control=bool(cfg.get("supply_setpoint")),
                                            ctx=ctx, weights=(cr or {}).get("w"),
-                                           q_known=self._kalman_inputs(temps, t_out, inp))
+                                           q_known=q_known, q_emitter=q_emitter, q_mass=q_mass)
             self._criteria = cr
             self._est, self._p = out["est"], out["p"]
             self._plant = {k: v for k, v in (out["plant"] or {}).items() if not str(k).startswith("storage_")}

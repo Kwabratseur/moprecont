@@ -5,17 +5,33 @@ tank sensor drops ~1 K per minute, the heat pump reloads afterwards.
 """
 import datetime as dt
 import os
+import sys
 import time
+from zoneinfo import ZoneInfo
 
 import numpy as np
+import pytest
 
-os.environ.setdefault("TZ", "Europe/Amsterdam")
-if hasattr(time, "tzset"):
-    time.tzset()
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from moprecont import dhw, showers  # noqa: E402
 
-DAY0 = dt.datetime(2026, 11, 30, 0, 0).timestamp()      # a Monday, local midnight
+DAY0 = dt.datetime(2026, 11, 30, 0, 0,
+                   tzinfo=ZoneInfo("Europe/Amsterdam")).timestamp()  # local midnight
+
+
+@pytest.fixture(autouse=True)
+def _amsterdam_timezone():
+    # Keep the process-wide timezone change inside this module's tests.
+    old_tz = os.environ.get("TZ")
+    os.environ["TZ"] = "Europe/Amsterdam"
+    time.tzset()
+    yield
+    if old_tz is None:
+        os.environ.pop("TZ", None)
+    else:
+        os.environ["TZ"] = old_tz
+    time.tzset()
 
 
 def evening(state, day, starts_min, durations, humidity=True, meter=False, drop_per_min=1.0,

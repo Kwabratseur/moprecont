@@ -260,10 +260,12 @@ def validate_boptest_args(args):
     if gate:
         ident_days = min(ident_days, 2.5)
         eval_days = min(eval_days, 3.0)
-        if testcase == "bestest_air":
-            start_day = 340.0
+    # Validate the requested/capped window before the CI-only air start-day
+    # override.  Otherwise start_day=364 can silently become a real run at 340.
     if start_day + ident_days + eval_days > 365:
         raise ToolError("start_day + ident_days + eval_days must not exceed 365")
+    if gate and testcase == "bestest_air":
+        start_day = 340.0
     return {
         "testcase": testcase, "scenario": scenario, "scenario_spec": spec,
         "start_day": start_day, "ident_days": ident_days, "eval_days": eval_days,

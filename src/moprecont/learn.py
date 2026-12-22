@@ -292,7 +292,16 @@ def _apply(mc, opt, ctx, grid, inp, fixed, price, *, sysd, p, plant, x0, d0, tra
                              T_pred=np.asarray(opt["res"]["T"])[:-1], session=L, use_sup=use_sup,
                              supply_control=supply_control, sup_limits=sup_limits, probe=probe,
                              held=held, step_scale=step_scale, weights=weights)
-        res, terms = mc.evaluate_plan(sysd, p, plant, x0, d0, inp, sp, sup, ctx)
+        eval_ctx = dict(ctx)
+        if opt.get("actuator") is not None:
+            eval_ctx["actuator"] = opt["actuator"]
+        optional = {}
+        if opt.get("fan") is not None:
+            optional["fan_pct"] = opt["fan"]
+        if opt.get("blind") is not None:
+            optional["blind_pos"] = opt["blind"]
+        res, terms = mc.evaluate_plan(sysd, p, plant, x0, d0, inp, sp, sup, eval_ctx,
+                                      **optional)
         if (terms["kh_onder"] <= base_kh + 0.5 and terms.get("kh_warm", 0.0) <= base_warm + 0.25
                 and terms.get("kh_voorkeur", 0.0) <= base_pref + pref_room
                 and (base_starts is None or terms.get("starts", 0) <= base_starts + starts_room)):
