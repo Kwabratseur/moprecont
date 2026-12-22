@@ -149,7 +149,9 @@ def configure(building=None):
     cm_prior = mass_prior_cm(b, [float(z.get("oppervlak_m2") or 0.0) for z in zs], FLOOR, NF)
     PARAM_SPEC = [
         ("Cz", NZ, 1.2e6, "log", 0.8),
-        ("Cm", NF, cm_prior, "log", 0.8),
+        # a third to three times the prior of a house of this size and age; an endless mass swallows heat
+        # without getting warmer, and a fit escapes there when the measured heat does not add up
+        ("Cm", NF, cm_prior, "log", 0.4),
         ("Hm", NF, 120.0, "log", 0.7),
         ("k_env", 1, float(b["calibration"]), "log", 0.3),
         ("H_floor", 1, H_FLOOR_PRIOR * float(b["calibration"]), "log", 0.5),
