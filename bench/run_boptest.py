@@ -109,7 +109,9 @@ def fit_with_gate(d, p0, plant, tau_s=None, val_days=0.75, iters=20, force=None)
     """Production-style fit acceptance (fitpipe.run): fit on all but the last val_days, then compare
     each candidate with the prior model on the held-out stretch — open-loop RMSE AND closed-loop RMSE
     (12 h segments on the short validation stretch) — and keep a fit only when clearly better.
-    Returns (p, info). force: None/"auto" keeps the gate selection (default, unchanged behaviour);
+    With a measured cooldown (tau_s) only the fit anchored to it can be accepted, because that is the only one
+    HeatMind makes at night; the free fit is scored beside it for the diagnosis.
+    Returns (p, info). force: None/"auto" keeps the gate selection (default);
     a candidate name ("no_anchor"/"cm_target") or "prior" overrides which model is returned, while
     the gate still scores every candidate (info stays complete)."""
     n_val = int(val_days * 96)
@@ -170,10 +172,11 @@ def fit_with_gate(d, p0, plant, tau_s=None, val_days=0.75, iters=20, force=None)
             info[name] = {"error": str(err)}
             continue
         made[name] = (p_c, plant_c, ct)
+        eligible = name == "cm_target" or not tau_s
         if not len(vstarts):
             info.setdefault(name, {}).update({"rmse_train": sc["rmse_all"], "no_val": True,
                                               **_diag(p_c, ct)})
-            if best is p0:
+            if best is p0 and eligible:
                 best, best_plant, info["accepted"] = p_c, plant_c, name
             continue
         s_new = mc.score(p_c, d, vstarts, L=L_VAL)["rmse_all"]
@@ -182,13 +185,10 @@ def fit_with_gate(d, p0, plant, tau_s=None, val_days=0.75, iters=20, force=None)
         info.setdefault(name, {}).update({"rmse_train": sc["rmse_all"], "rmse_val": round(s_new, 3),
                                           "cl_val": round(cl_new, 3), "unc": sc.get("unc"),
                                           **_diag(p_c, ct)})
-        # accept like fitpipe (open-loop clearly better, or closed-loop clearly better with open loop
-        # not much worse); among accepted candidates pick the best CLOSED-LOOP score: on the eval window
-        # the model that controls best wins, not the one with the lowest open-loop RMSE
+        # accept like fitpipe: open-loop clearly better, or closed-loop clearly better with open loop not much worse
         better = s_new < 0.95 * prior["rmse_all"] or (cl_new < 0.9 * prior["cl"] and s_new < 1.2 * prior["rmse_all"])
-        if better and (best is p0 or (cl_new if math.isfinite(cl_new) else s_new) < info.get("_best_val", float("inf"))):
+        if better and eligible:
             best, best_plant, info["accepted"] = p_c, plant_c, name
-            info["_best_val"] = cl_new if math.isfinite(cl_new) else s_new
     if force and force != "auto":
         # --fit-candidate: overrule the gate's selection (the gate still scored every candidate)
         if force == "prior":
@@ -208,7 +208,6 @@ def fit_with_gate(d, p0, plant, tau_s=None, val_days=0.75, iters=20, force=None)
             info[info["accepted"]].update({"rmse_all_data": round(sc["rmse_all"], 3), "unc": sc.get("unc")})
         except ValueError:                      # less than a day and a half of data: keep the accepted fit
             pass
-    info.pop("_best_val", None)
     info["prior"] = {k: round(v, 3) for k, v in prior.items()}
     return best, best_plant, info
 

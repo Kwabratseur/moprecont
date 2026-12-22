@@ -121,9 +121,8 @@ def test_gate_short_window_uses_12h_train_segments():
         assert "rmse_val" in cand, (name, cand)           # and it was scored on the held-out stretch
 
 
-def test_gate_picks_best_closed_loop_candidate(monkeypatch):
-    """Among accepted candidates the one with the lowest closed-loop score wins, even when another
-    candidate has a slightly lower open-loop RMSE (that is what controls best on the eval window)."""
+def test_gate_uses_the_fit_that_heatmind_makes(monkeypatch):
+    """With a measured cooldown the anchored fit is used, whatever the free fit scores: HeatMind makes no other."""
     d = _dataset(P, days=3.0)
 
     def fake_fit(train, p_init=None, iters=25, cm_target=None, L=96, **kw):
@@ -145,6 +144,11 @@ def test_gate_picks_best_closed_loop_candidate(monkeypatch):
     p, _pl, info = fit_with_gate(d, p0, PLANT, tau_s=5.0e6 / mc.model_h(P))
     assert info["accepted"] == "cm_target", info
     assert p["_name"] == "cm_target"
+    monkeypatch.setattr(shared_mc, "closed_loop_score", lambda p, *a, **k: {
+        "prior": 5.891, "no_anchor": 0.5, "cm_target": 1.389}[p.get("_name", "prior")])
+    p, _pl, info = fit_with_gate(d, p0, PLANT, tau_s=5.0e6 / mc.model_h(P))
+    assert info["accepted"] == "cm_target" and info["no_anchor"]["cl_val"] == 0.5
+    assert fit_with_gate(d, p0, PLANT, tau_s=None)[2]["accepted"] == "no_anchor"
 
 
 # --------------------------------------------------------------------------- issue C: cm-anchor diagnostics

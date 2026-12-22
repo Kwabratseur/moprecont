@@ -494,6 +494,8 @@ How it is measured (since 1.19):
 - **One controller for every case.** `bench/boptest_mpc.py` knows no case by name. What differs between the
   houses (floor area, emitters, heat source, supply curve, thermostat offset, pump) is read from the case or
   measured during identification.
+- **The fit HeatMind makes.** Once a cooldown was measured, the mass is anchored to it. A free fit is only
+  scored beside it, also when it scores better.
 - **A quarter-hour step**, as HeatMind replans.
 - **The own control is watched first.** After a rise of the comfort limit a plan may let the rooms lag behind
   it as long and as deep as they did under the existing control on the two days before the take-over, and no
