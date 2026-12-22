@@ -35,8 +35,9 @@ Keuzes (ook gedocumenteerd in bench/contract.md):
   (bench/boptest_env.py:278-285) en is dus niet 1-op-1 gelijk aan ``cost_cum``.
 - **stored_j**: alleen voor mpc. **term_eur** wordt in contract v1.1 niet overgenomen.
 - **zone-namen**: (1) expliciete ``zones``/``meta.zones`` in de JSON, (2) ``TESTCASES[testcase]``
-  uit bench/boptest_env.py (daar haalt run_boptest de zones ook vandaan, bench/run_boptest.py:340),
-  (3) fallback ``z0..zN``.
+  uit bench/boptest_env.py, met geregelde zones gevolgd door passieve ruimten,
+  (3) fallback ``z0..zN``. ``T`` bevat alle gemeten zones; ``sp``/``t_set`` alleen de
+  geregelde zones als prefix, omdat passieve ruimten geen eigen thermostat hebben.
 - **tijdas**: unie van de timestamps van beide logs; heeft een log een tijdstip niet, dan wordt
   die series op die regel weggelaten.
 
@@ -64,12 +65,19 @@ _TESTCASE_ZONES: dict | None = None
 
 
 def _testcase_zones() -> dict:
-    """{testcase: [zone, ...]} uit bench/boptest_env.TESTCASES (lazy; valt terug op {})."""
+    """{testcase: measured zone names} uit bench/boptest_env.TESTCASES.
+
+    Geregelde zones staan eerst; passieve ruimten (met temperatuur maar zonder
+    eigen thermostat) staan erachter, in dezelfde volgorde als ``temp``/``qrad``.
+    """
     global _TESTCASE_ZONES
     if _TESTCASE_ZONES is None:
         try:
             from bench.boptest_env import TESTCASES
-            _TESTCASE_ZONES = {k: list(v.get("zones") or []) for k, v in TESTCASES.items()}
+            _TESTCASE_ZONES = {
+                k: list(v.get("zones") or []) + [p["id"] for p in v.get("passive") or []]
+                for k, v in TESTCASES.items()
+            }
         except Exception:
             _TESTCASE_ZONES = {}
     return _TESTCASE_ZONES
@@ -109,8 +117,14 @@ def _detect_kelvin(logs):
 
 
 def _validate(logs):
-    """Every record heeft t; timestamps uniek per log; T/sp/t_set-lengtes consistent."""
+    """Valideer timestamps en array-vormen.
+
+    ``T`` bevat alle gemeten zones, inclusief passieve ruimten. ``sp`` en
+    ``t_set`` bevatten alleen de geregelde zones en zijn dus een prefix van
+    ``T``. De twee setpointvelden moeten onderling dezelfde lengte hebben.
+    """
     n_zones = None
+    control_n = None
     for name, log in logs.items():
         seen = set()
         for rec in log:
@@ -124,13 +138,28 @@ def _validate(logs):
                 vals = rec.get(field)
                 if vals is None:
                     continue
-                if n_zones is None:
-                    n_zones = len(vals)
-                elif len(vals) != n_zones:
-                    raise ValueError(
-                        f"logs.{name}: veld {field!r} heeft {len(vals)} waarden, "
-                        f"verwacht {n_zones} (t={t})")
-    return n_zones or 0
+                n = len(vals)
+                if field == "T":
+                    if n_zones is None:
+                        n_zones = n
+                    elif n != n_zones:
+                        raise ValueError(
+                            f"logs.{name}: veld {field!r} heeft {n} waarden, "
+                            f"verwacht {n_zones} (t={t})")
+                else:
+                    if control_n is None:
+                        control_n = n
+                    elif n != control_n:
+                        raise ValueError(
+                            f"logs.{name}: veld {field!r} heeft {n} waarden, "
+                            f"verwacht {control_n} (t={t})")
+    if n_zones is None:
+        n_zones = control_n or 0
+    elif control_n is not None and control_n > n_zones:
+        raise ValueError(
+            f"logs: setpointvelden hebben {control_n} waarden, "
+            f"maar T heeft slechts {n_zones} zones")
+    return n_zones
 
 
 def _build_series(log, zones, kelvin, kind, t_start):

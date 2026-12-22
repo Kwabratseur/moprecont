@@ -106,6 +106,45 @@ def test_synthetic_series_mapping(tmp_path):
             assert all(-50.0 < v < 60.0 for v in s["sp"].values())
 
 
+def test_passive_zone_temperature_without_setpoint(tmp_path):
+    """Multizone logs six measured zones but only five controlled setpoints."""
+    src = tmp_path / "passive.json"
+    t0 = (350.0 + 2.5) * DAY
+    base = [{
+        "t": t0 + STEP, "T": [19.0, 20.0, 21.0, 22.0, 23.0, 24.0],
+        "P": 100.0, "q": 500.0, "t_set": [16.0] * 5, "price": 0.25,
+    }]
+    mpc = [{
+        "t": t0 + STEP, "T": [19.5, 20.5, 21.5, 22.5, 23.5, 24.5],
+        "P": 50.0, "q": 400.0, "sp": [17.0] * 5, "t_set": [16.0] * 5,
+        "sup": 40.0, "price": 0.25,
+    }]
+    src.write_text(json.dumps({
+        "testcase": "multizone_residential_hydronic", "start_day": 350.0,
+        "ident_days": 2.5, "eval_days": 1.0, "step_s": STEP,
+        "logs": {"baseline": base, "mpc": mpc},
+    }))
+    out = tmp_path / "passive.jsonl"
+    ad.convert(str(src), str(out))
+    lines = _read_jsonl(out)
+    meta = lines[0]["meta"]
+    assert meta["zones"] == ["bth", "liv", "ro1", "ro2", "ro3", "hal"]
+    b, m = lines[1]["base"], lines[1]["mpc"]
+    assert b["T"]["hal"] == 24.0 and m["T"]["hal"] == 24.5
+    assert set(b["sp"]) == set(meta["zones"][:5])
+    assert set(m["sp"]) == set(meta["zones"][:5])
+    assert "hal" not in b["sp"] and "hal" not in m["sp"]
+    assert b["sp"]["bth"] == 16.0 and m["sp"]["ro3"] == 17.0
+
+
+def test_inconsistent_controlled_setpoint_lengths_still_fail():
+    with pytest.raises(ValueError, match="t_set"):
+        ad._validate({"baseline": [
+            {"t": 1, "T": [20.0, 21.0, 22.0], "t_set": [16.0, 16.0]},
+            {"t": 2, "T": [20.0, 21.0, 22.0], "t_set": [16.0]},
+        ]})
+
+
 def test_synthetic_cost_cum(tmp_path):
     src = tmp_path / "in.json"
     _synthetic(src)
@@ -184,7 +223,9 @@ def test_echte_matrix_run(tmp_path, src):
     n_zones = len(data["logs"]["baseline"][0]["T"])
     assert len(meta["zones"]) == n_zones and all(isinstance(z, str) for z in meta["zones"])
     if data["testcase"] in TESTCASES:
-        assert meta["zones"] == TESTCASES[data["testcase"]]["zones"]
+        spec = TESTCASES[data["testcase"]]
+        expected_zones = list(spec["zones"]) + [p["id"] for p in spec.get("passive", [])]
+        assert meta["zones"] == expected_zones
 
     # aantal stappen en één gedeelde tijdas
     base_log, mpc_log = data["logs"]["baseline"], data["logs"]["mpc"]
