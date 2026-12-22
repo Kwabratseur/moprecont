@@ -987,7 +987,8 @@ def fit_building(data, p_init=None, L=4 * 24, stride=4 * 12, iters=25, w_prior=N
         raise ValueError(f"too little data for a fit ({len(starts)} segments of 24 h)")
     data = dict(data, Tz_full=fill_rooms(data["Tz"]))            # the same for every trial
     p0 = p_init or default_params()
-    theta = pack(p0)
+    lo, hi = bounds()
+    theta = np.clip(pack(p0), lo, hi)
     theta0 = pack(default_params())
     sig = prior_sigma()
     if w_prior is None:
@@ -1003,14 +1004,20 @@ def fit_building(data, p_init=None, L=4 * 24, stride=4 * 12, iters=25, w_prior=N
         J = np.empty((len(r), len(theta)))
         for i in range(len(theta)):
             h = 1e-4 * max(1.0, abs(theta[i]))
+            if theta[i] + h > hi[i]:
+                h = -h                                       # beyond a bound the model does not notice anything
             t2 = theta.copy()
             t2[i] += h
             J[:, i] = (res(t2) - r) / h
         JtJ, Jtr = J.T @ J, J.T @ r
+        # a parameter on its bound that wants to go further stays there; the others move without it
+        free = ~(((theta <= lo) & (Jtr > 0)) | ((theta >= hi) & (Jtr < 0)))
+        A, g = JtJ[np.ix_(free, free)], Jtr[free]
         improved = False
         for _ in range(8):
-            step = np.linalg.solve(JtJ + lam * np.diag(np.diag(JtJ) + 1e-9), -Jtr)
-            t_new = theta + step
+            step = np.zeros(len(theta))
+            step[free] = np.linalg.solve(A + lam * np.diag(np.diag(A) + 1e-9), -g)
+            t_new = np.clip(theta + step, lo, hi)
             r_new = res(t_new)
             c_new = r_new @ r_new
             if c_new < cost:
@@ -1023,8 +1030,7 @@ def fit_building(data, p_init=None, L=4 * 24, stride=4 * 12, iters=25, w_prior=N
             log(f"LM iter {it}: cost {cost:.2f}, lambda {lam:.1e}")
         if not improved:
             break
-    lo, hi = bounds()
-    p = unpack(np.clip(theta, lo, hi))
+    p = unpack(theta)
     sc = score(p, data, starts, L)
     if JtJ is not None:
         sc["unc"] = learned_ratio(JtJ, sig, w_prior)

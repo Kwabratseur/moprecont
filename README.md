@@ -458,7 +458,8 @@ What changes for every house:
   history (`mass_history`) instead of guessing it at the start of every segment, and the nightly check
   compares the old and the new model with the days before the validation stretch as a run-up. The mass
   itself stays between a third and three times what a house of that size and age has (was a factor eleven),
-  because a fit whose heat balance does not add up otherwise escapes to a house of endless mass.
+  because a fit whose heat balance does not add up otherwise escapes to a house of endless mass. A parameter
+  that reaches its limit stays there while the others go on (it used to stop the whole fit).
 - **Thermostat offset.** The lowest and highest setpoint a plan may use follow the offset measured for that
   room, where the fit has one, instead of the common default of 0.15 K.
 - **Gas.** The heat of passive radiators is part of the gas bill in the plan.
