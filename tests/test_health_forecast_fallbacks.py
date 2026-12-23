@@ -2,7 +2,8 @@
 
 - Without forecast points the outdoor series follows the measured temperature, not a fixed 10 °C.
 - The health report calls a sensor with a text state 'geen getal' instead of 'ok'.
-- A price sensor without a forecast attribute is named as missing for level 4.
+- A price sensor without a forecast attribute is named as missing for level 4, unless the published
+  market prices come from the price model's own entity.
 """
 import numpy as np
 
@@ -60,3 +61,11 @@ def test_price_without_forecast_is_named_for_level_four():
     assert lv["next"] == [h.PRICE_FORECAST_MISSING]
     st["sensor.prijs"] = ("0.3", {"forecast": [{"datetime": "2026-12-08T12:00:00+00:00", "value": 0.3}]})
     assert h.detect(cfg, zones, (), _gs(st))["level"] == 4
+    # a price of this hour only, with the day's market prices from another entity: the plan knows them
+    st["sensor.prijs"] = "0.3"
+    st["sensor.markt"] = ("0.18", {"prices": [["2026-12-08T12:00:00+00:00", 0.18],
+                                              ["2026-12-08T13:00:00+00:00", 0.17]]})
+    cfg["price_model"] = {"market": "sensor.markt"}
+    assert h.detect(cfg, zones, (), _gs(st))["level"] == 4
+    st["sensor.markt"] = ("0.18", {"prices": []})     # nothing published: back to the current price
+    assert h.detect(cfg, zones, (), _gs(st))["level"] == 3

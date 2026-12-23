@@ -91,6 +91,17 @@ def _status(get_state, e):
     return "ok"
 
 
+def _knows_prices_ahead(cfg, get_state):
+    """True when the plan gets prices for the coming hours: from the price entity itself, or as published
+    market prices next to it (the price model's ``market`` entity), which the engine adds the taxes to."""
+    price = cfg.get("price")
+    if not price:
+        return False
+    market = (cfg.get("price_model") or {}).get("market")
+    return bool(get_state(price, attribute="forecast") or get_state(price, attribute="prices")
+                or (market and get_state(market, attribute="prices")))
+
+
 def detect(cfg, zones, uncontrolled=(), get_state=None):
     """Capabilities and level from what exists in Home Assistant right now.
 
@@ -146,7 +157,7 @@ def detect(cfg, zones, uncontrolled=(), get_state=None):
         "ventilation": has("ventilation"),
         "solar": has("solar_gain"),
         "internal": has("internal_gains"),
-        "price_forecast": bool(get_state(c.get("price"), attribute="forecast")) if c.get("price") else False,
+        "price_forecast": _knows_prices_ahead(cfg, get_state),
         "price": has("price") or has("price_fallback"),
         "master": has("master"),
         "battery": has("battery_soc") and bool(cfg.get("battery_capacity_kwh")),
@@ -325,7 +336,7 @@ def checks(cfg, lv, week=None, track=None):
              "Koppel een weather-entiteit met uurlijkse forecast aan 'weather'.")
     if not caps.get("price_forecast"):
         _chk(out, "price", "info", "Geen prijsverwachting", "Het plan rekent met de huidige prijs.",
-             "Koppel een sensor met een forecast-attribuut (bijv. HAEO) aan 'price'.")
+             "Koppel een sensor met een forecast-attribuut aan 'price', of de dagprijzen aan de prijsvoorspeller.")
     # trust: vangnet / beperkte invloed
     held = track.get("holds") or {}
     if held:
