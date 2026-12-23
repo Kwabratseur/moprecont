@@ -6,6 +6,7 @@ electric power, the gas power and the comfort temperatures) and CSV tables for a
 FMU: the KPI definition is the official one instead of a hand-kept copy, and forecasts cost nothing.
 
     res = Resources(unzipdir)
+    res.days["peak_heat_day"]      # day of the year in the middle of an official two-week test period
     res.lower("Liv", t)            # comfort band in degC at time t (s since 1 January)
     res.forecast(t0, 144)          # T_o, S, I on the 15-min grid
 """
@@ -19,6 +20,8 @@ YEAR_S = 365 * 86400.0
 K0 = 273.15
 # KPI keys whose signals count as purchased thermal energy (W)
 _HEAT_KEYS = ("GasPower", "DistrictHeatingPower", "BiomassPower", "SolarThermalPower")
+# electricity price scenarios of BOPTEST -> the ending of the price column
+PRICES = {"constant": "Constant", "dynamic": "Dynamic", "highly_dynamic": "HighlyDynamic"}
 
 
 class Resources:
@@ -28,6 +31,12 @@ class Resources:
             kpis = json.load(f)
         self.electric = list(kpis.get("ElectricPower", []))
         self.heat = [s for k in _HEAT_KEYS for s in kpis.get(k, [])]
+        self.heat_carrier = next((k for k in _HEAT_KEYS if kpis.get(k)), None)
+        self.co2 = {k[k.index("[") + 1:-1]: list(v) for k, v in kpis.items() if k.startswith("CO2Concentration[")}
+        with open(os.path.join(root, "config.json")) as f:
+            self.area = float(json.load(f)["area"])
+        with open(os.path.join(root, "days.json")) as f:
+            self.days = json.load(f)
         # comfort source -> signals, e.g. {"Liv": ["conHeaLiv_reaTZon_y"]}; passive rooms included
         self.comfort = {k[k.index("[") + 1:-1]: list(v) for k, v in kpis.items()
                         if k.startswith(("AirZoneTemperature[", "OperativeZoneTemperature["))}
@@ -53,6 +62,15 @@ class Resources:
         x, y = self.tables[name]
         t = np.mod(np.asarray(t, float), YEAR_S)
         return y[np.clip(np.searchsorted(x, t + 1e-6, side="right") - 1, 0, len(y) - 1)]
+
+    def held_mean(self, name, t, dt):
+        """Exact mean over [t, t+dt] of a table value that changes in steps."""
+        x = self.tables[name][0]
+        t = float(t)
+        first = np.mod(t, YEAR_S)
+        inside = np.concatenate([x, x + YEAR_S])
+        cuts = np.concatenate([[first], inside[(inside > first + 1e-6) & (inside < first + dt - 1e-6)], [first + dt]])
+        return float(np.sum(self.held(name, cuts[:-1]) * np.diff(cuts)) / dt)
 
     def mean(self, name, t, dt):
         """Mean over [t, t+dt] of a linearly interpolated table column."""

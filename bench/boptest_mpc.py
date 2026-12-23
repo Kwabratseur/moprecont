@@ -20,6 +20,7 @@ MPC_WEIGHTS = {"w_track": 0.0, "w_move": 0.01, "w_cycle": 0.0}
 # heat loss before anything is measured: W/K per m2 of floor through walls, windows and air, and the part
 # of that through the ground floor; the measured heat balance scales it (calibration)
 LOSS_PER_M2, GROUND_SHARE = 1.2, 0.15
+HOUSE_M2 = 250.0
 SUN_TO_MASS = 0.6       # share of the sunlight that warms floors and walls first (ISO 13790)
 WATCH_DAYS = 2          # days with a rise of the comfort limit watched before the take-over
 LEADS = (0, 1, 2, 4, 8, 12, 18, 26)     # optimal start: quarters before a rise of the comfort limit
@@ -27,8 +28,16 @@ SUP_BASE, SUP_RANGE = 50.0, (35.0, 60.0)      # degC, radiators; floor heating g
 SUP_BASE_FLOOR, SUP_RANGE_FLOOR = 35.0, (25.0, 45.0)
 
 
+def slices(spec):
+    """The core plans a house. A larger building is planned as one of this many equal slices of at most HOUSE_M2:
+    the temperatures stay the same, the floor area and every heat flow and power are divided."""
+    return max(1.0, (sum(spec["zone_areas"]) + sum(z["oppervlak_m2"] for z in spec.get("passive", []))) / HOUSE_M2)
+
+
 def zone_areas(spec):
-    return list(spec["zone_areas"]) + [z["oppervlak_m2"] for z in spec.get("passive", [])]
+    """Floor area per room of what is planned."""
+    n = slices(spec)
+    return [a / n for a in list(spec["zone_areas"]) + [z["oppervlak_m2"] for z in spec.get("passive", [])]]
 
 
 def heat_balance(d):
@@ -68,7 +77,7 @@ def build_house(spec, loss=None):
 def forecast(env, t0, n):
     """Model inputs on the 15-minute grid from the case's own weather and occupancy files."""
     w = env.res.forecast(t0, n)
-    return {"T_o": w["T_o"], "T_att": w["T_o"] + 3.0, "I": w["I"], "Qv": np.zeros(n),
+    return {"T_o": w["T_o"], "T_att": w["T_o"] + 3.0, "I": w["I"] / slices(env.spec), "Qv": np.zeros(n),
             "S": w["S"] * GLASS_PER_FLOOR * sum(zone_areas(env.spec))}
 
 
@@ -93,14 +102,14 @@ def identify(env, start, days, seed=3):
     spec, nc, n = env.spec, len(env.spec["zones"]), int(round(days * 96))
     base = float(np.max(env.res.band(env.spec["comfort"][:nc], start, n)[0]))
     env.reset(start_time=start, period_s=n * DT)
-    obs, rng, state, rows = env._obs(), np.random.default_rng(seed), {}, []
+    obs, rng, state, rows, part = env._obs(), np.random.default_rng(seed), {}, [], 1.0 / slices(spec)
     for k in range(n):
         a = excitation(k, nc, base, supply_range(spec)[0], rng, state)
         t_room = obs["temp"]
         obs, _, _, _, _ = env.step(a)
         m = obs["mean"]
-        rows.append({"Tz": t_room, "Tmean": m["temp"], "Qrad": m["qrad"], "Qsrc": float(m["heat_input"]),
-                     "q_energy": float(m["q_energy"]), "p_ele": float(m["p_ele"]), "t_sup": float(m["t_sup"]),
+        rows.append({"Tz": t_room, "Tmean": m["temp"], "Qrad": part * m["qrad"], "Qsrc": part * float(m["heat_input"]),
+                     "q_energy": part * float(m["q_energy"]), "p_ele": part * float(m["p_ele"]), "t_sup": float(m["t_sup"]),
                      "sp": a["setpoints"], "sup_sp": a["supply"], "on": a["heat"]})
     env.close()
     d = {k: np.array([r[k] for r in rows]) for k in rows[0]}
@@ -220,13 +229,14 @@ def leave_alone(spec, setpoints, own):
     return [None if abs(v - o) < 0.005 else float(v) for v, o in zip(setpoints, own)]
 
 
-def run_mpc(env, p, plant, eta, start, days, step_s=DT, usual=None, horizon_h=36.0):
+def run_mpc(env, p, plant, eta, start, days, step_s=DT, usual=None, horizon_h=36.0, warmup_s=0.0):
     """Receding horizon: measure, estimate, optimise, apply the first step.
+    warmup_s: time under the case's own control before ``start``.
     usual: what usual_shortage() measured on the existing control; None = no lag is accepted."""
     spec, nc = env.spec, len(env.spec["zones"])
     n, sub = int(horizon_h * 4), int(step_s / DT)
     sup0, sup_lim = supply_range(spec)
-    env.reset(start_time=start, period_s=days * DAY)
+    env.reset(start_time=start, period_s=days * DAY, warmup_s=warmup_s)
     obs, est, sysd = env._obs(), mc.Estimator(p), mc.build_system(p)
     est.init(obs["temp"])
     offs, gas = np.asarray(plant["th_offset"], float), bool(env.res.heat)
@@ -245,7 +255,7 @@ def run_mpc(env, p, plant, eta, start, days, step_s=DT, usual=None, horizon_h=36
         # after a rise of the limit the rooms may lag behind it, but never more than they used to
         ctx["comfort_ref"] = lower - after_rise(env, usual, t, n)
         if gas:
-            ctx.update(heat_carrier="gas", price_gas=env.heat_price(price) * np.ones(n), gas_eta=eta, q_loss_w=0.0)
+            ctx.update(heat_carrier="gas", price_gas=np.array([env.heat_price(t + j * DT, DT) for j in range(n)]), gas_eta=eta, q_loss_w=0.0)
         s = time.time()
         opt = mc.optimise(sysd, p, plant, est.T, est.d, inp, normal, np.full(n, sup0), ctx,
                           sup_limits=sup_lim, init=init, weights=MPC_WEIGHTS)
@@ -260,7 +270,7 @@ def run_mpc(env, p, plant, eta, start, days, step_s=DT, usual=None, horizon_h=36
         for j, q in enumerate(obs["fine"]):
             known, hv = mc.zone_heat_inputs(p, inp["S"][j], inp["I"][j], inp["Qv"][j], est.T[:mc.NZ])
             est.step(inp["T_o"][j], inp["T_att"][j],
-                     mc.pad_q(q["qrad"]) + known + hv * (inp["T_o"][j] - est.T[:mc.NZ]), q["temp_end"],
+                     mc.pad_q(q["qrad"] / slices(spec)) + known + hv * (inp["T_o"][j] - est.T[:mc.NZ]), q["temp_end"],
                      sun=p["g"] * inp["S"][j])
         log.append({**log_row(obs), "sp": [float(v) for v in opt["sp"][0]], "sup": action["supply"],
                     "heat": action["heat"], "T_pred": [float(v) for v in predicted],

@@ -14,6 +14,11 @@ same way for both controllers (bench/boptest_env.py). Usage:
     python -m bench.run_boptest --testcase twozone_apartment_hydronic \
         --start-day 350 --ident-days 3 --eval-days 7 --out /tmp/boptest_results.json
 
+The official BOPTEST test, exactly as the framework defines it (its two weeks, a week under the case's own
+control before that, its electricity, gas and heat prices and its scores):
+
+    python -m bench.run_boptest --testcase twozone_apartment_hydronic --period peak_heat_day --prices dynamic
+
 Requires: pip install "moprecont[bench]" and libgfortran.so.4 (see bench/boptest_env.py).
 """
 import argparse
@@ -29,7 +34,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from bench import boptest_mpc as bm  # noqa: E402
-from bench.boptest_env import BoptestEnv, ensure_fmu  # noqa: E402
+from bench.boptest_data import PRICES, Resources  # noqa: E402
+from bench.boptest_env import WARMUP_S, BoptestEnv, ensure_fmu  # noqa: E402
 import moprecont.core.mpc_core as mc  # noqa: E402
 
 DAY = 86400.0
@@ -226,9 +232,9 @@ def learn(d, spec, no_fit=False, force=None):
     return p, plant, plant_info, sc, gate_info, tau_est
 
 
-def run_baseline(env, start, days):
+def run_baseline(env, start, days, warmup_s=0.0):
     """The case's own controller: no overrides. Returns (kpis, log)."""
-    env.reset(start_time=start, period_s=days * DAY)
+    env.reset(start_time=start, period_s=days * DAY, warmup_s=warmup_s)
     log, done = [], False
     while not done:
         obs, _, done, _, _ = env.step(None)
@@ -237,14 +243,25 @@ def run_baseline(env, start, days):
     return env.kpis(), log
 
 
-def _simulate(job, testcase, step, prof, start, days):
+def _simulate(job, testcase, step, prices, start, days, warmup_s):
     """One run of the simulator; a module-level function so that the runs can go side by side."""
-    env = BoptestEnv(testcase, step_s=step, price_profile=prof)
+    env = BoptestEnv(testcase, step_s=step, **prices)
     if job == "identify":
         return bm.identify(env, start, days)
     if job == "watch":
         return bm.usual_shortage(env, start)
-    return run_baseline(env, start, days)
+    return run_baseline(env, start, days, warmup_s)
+
+
+OFFICIAL_IDENT_DAYS, OFFICIAL_EVAL_DAYS = 7.0, 14.0
+
+
+def official_window(days, period):
+    """(start of the identification, of the test) in days for an official period: BOPTEST tests the two weeks
+    around the day it names. The week before is learned from in a simulation of its own; the test itself
+    starts from a week under the case's own control, as BOPTEST does for every controller."""
+    test = float(days[period]) - OFFICIAL_EVAL_DAYS / 2
+    return test - OFFICIAL_IDENT_DAYS, test
 
 
 def main():
@@ -257,6 +274,10 @@ def main():
                          "Use --list-scenarios to see them")
     ap.add_argument("--list-scenarios", action="store_true", help="list scenarios (optionally with --tag) and exit")
     ap.add_argument("--tag", default=None, help="filter --list-scenarios by tag")
+    ap.add_argument("--period", default=None,
+                    help="official BOPTEST test period of the case, e.g. peak_heat_day or typical_heat_day; sets the "
+                         "window (7 days before, 14 days test) and replaces --scenario")
+    ap.add_argument("--prices", default="dynamic", choices=sorted(PRICES), help="official price scenario, with --period")
     ap.add_argument("--start-day", type=float, default=None)
     ap.add_argument("--ident-days", type=float, default=None)
     ap.add_argument("--eval-days", type=float, default=None)
@@ -281,7 +302,19 @@ def main():
             print(f"{n:28s} tags={','.join(sc.get('tags', [])):30s} start_day={sc.get('start_day')} "
                   f"ident={sc.get('ident_days')} eval={sc.get('eval_days')} price={sc.get('price')}")
         return
-    scenario = get_scenario(args.scenario)
+    folder = ensure_fmu(args.testcase)      # once, before three processes ask for it
+    if args.period:
+        days = Resources(folder).days
+        if args.period not in days:
+            ap.error(f"{args.testcase} has the official periods {', '.join(days)}")
+        args.scenario = f"boptest_{args.period}_{args.prices}"
+        first, test = official_window(days, args.period)
+        scenario = {"tags": ["boptest", args.prices, args.period.split("_")[0]], "start_day": first,
+                    "ident_days": OFFICIAL_IDENT_DAYS, "eval_days": OFFICIAL_EVAL_DAYS}
+        prices, warmup = {"price_scenario": args.prices}, WARMUP_S
+    else:
+        scenario = get_scenario(args.scenario)
+        prices, warmup = {"price_profile": price_profile(scenario)}, 0.0      # 24 h EUR/kWh
     # scenario provides defaults; explicit CLI flags still win
     if args.start_day is None:
         args.start_day = float(scenario.get("start_day", 350.0))
@@ -289,9 +322,7 @@ def main():
         args.ident_days = float(scenario.get("ident_days", 3.0))
     if args.eval_days is None:
         args.eval_days = float(scenario.get("eval_days", 7.0))
-    prof = price_profile(scenario)          # 24 h EUR/kWh
-    print(f"scenario {args.scenario} tags={scenario.get('tags', [])} price: "
-          f"min={prof.min():.3f} max={prof.max():.3f} mean={prof.mean():.3f} EUR/kWh")
+    print(f"scenario {args.scenario} tags={scenario.get('tags', [])}")
     if args.gate:
         # fast settings for CI: enough to see the controller's behaviour, not the full week
         args.ident_days = min(args.ident_days, 2.5)   # >= 3 fit segments of 24 h
@@ -300,16 +331,16 @@ def main():
             args.start_day = 340.0
 
     start, start_eval = args.start_day * DAY, (args.start_day + args.ident_days) * DAY
-    ensure_fmu(args.testcase)               # once, before three processes ask for it
     print("simulating: existing control before the take-over, identification, baseline ...", flush=True)
-    jobs = {"watch": (bm.DT, start, 0.0), "identify": (bm.DT, start, args.ident_days),
+    # in an official test the existing control runs until the test starts, so that is when it is watched
+    jobs = {"watch": (bm.DT, start_eval if args.period else start, 0.0), "identify": (bm.DT, start, args.ident_days),
             "baseline": (args.step, start_eval, args.eval_days)}
     with ProcessPoolExecutor(max_workers=min(len(jobs), os.cpu_count() or 1)) as pool:
-        runs = {job: pool.submit(_simulate, job, args.testcase, step, prof, t0, days)
+        runs = {job: pool.submit(_simulate, job, args.testcase, step, prices, t0, days, warmup)
                 for job, (step, t0, days) in jobs.items()}
         usual, d, (kpi_base, log_base) = (runs[job].result() for job in jobs)
 
-    env = BoptestEnv(args.testcase, step_s=args.step, price_profile=prof)
+    env = BoptestEnv(args.testcase, step_s=args.step, **prices)
     p_fit, plant, plant_info, sc, gate_info, tau_est = learn(d, env.spec, args.no_fit, args.fit_candidate)
     tau_mass_h_fit = round(float(mc.mass_tau_h(p_fit)), 1)
     print(f"  heating system: {plant_info}")
@@ -319,7 +350,7 @@ def main():
               f"prior_val={gate_info['prior']} H={mc.model_h(p_fit):.0f} W/K tau={tau_mass_h_fit:.0f} h")
     print(f"moprecont MPC, {args.eval_days:.0f} days (receding horizon, step {args.step:.0f}s) ...", flush=True)
     kpi_mpc, log_mpc, plan_s = bm.run_mpc(env, p_fit, plant, plant_info.get("eta", 1.0), start_eval,
-                                          args.eval_days, args.step, usual)
+                                          args.eval_days, args.step, usual, warmup_s=warmup)
 
     out = {"testcase": args.testcase, "scenario": {"name": args.scenario, "tags": scenario.get("tags", [])},
            "start_day": args.start_day,
@@ -343,6 +374,8 @@ def main():
           f"{kpi_mpc['cost_eur']:.2f} EUR ({out['delta_cost_pct']:+.1f} %)")
     print(f"comfort Kh under: {kpi_base['kh_under']:.2f} -> {kpi_mpc['kh_under']:.2f}, "
           f"over: {kpi_base['kh_over']:.2f} -> {kpi_mpc['kh_over']:.2f}")
+    print("official scores: " + ", ".join(f"{k} {kpi_base[k]:.4g} -> {kpi_mpc[k]:.4g}" for k in
+                                          ("cost_tot", "ener_tot", "tdis_tot", "idis_tot", "pele_tot", "pheat_tot")))
     print(f"results written to {args.out}")
     if gate_result is not None:
         for name, a in gate_result["axes"].items():

@@ -19,7 +19,7 @@ import sys  # noqa: E402
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from bench.boptest_env import BoptestEnv  # noqa: E402
+from bench.boptest_env import TESTCASES, BoptestEnv  # noqa: E402
 
 DAY = 86400.0
 
@@ -53,5 +53,30 @@ def test_boptest_env_setpoint_override_heats_up():
                 break
         t_high = obs["temp"][0]
         assert t_high > t_low + 0.5              # the override actually heated the zone
+    finally:
+        env.close()
+
+
+@pytest.mark.parametrize("case", [c for c in TESTCASES if c != "multizone_office_complex_air"])
+def test_every_setpoint_arrives_at_once(case):
+    """The simulator takes over what is written within one step, follows a change and gives the thermostat back."""
+    env = BoptestEnv(case, step_s=60.0)
+    bases = env.spec["inputs"]["setpoints"]
+
+    def now():
+        return [v - 273.15 for v in env.fmu.getReal([env.vr[b + "_y"] for b in bases])]
+    try:
+        env.reset(start_time=341 * DAY, period_s=3600.0)
+        env.step(None)
+        own = now()
+        for asked in (22.4, 18.2):
+            for base in bases:
+                env._overwrite(base, asked + 273.15)
+            env.step(None)
+            assert now() == pytest.approx([asked] * len(bases), abs=1e-6)
+        for base in bases:
+            env._release(base)
+        env.step(None)
+        assert now() == pytest.approx(own, abs=0.2)
     finally:
         env.close()

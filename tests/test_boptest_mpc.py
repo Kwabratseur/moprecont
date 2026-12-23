@@ -123,6 +123,14 @@ def test_heat_balance_and_priors_scale_with_the_house():
         assert abs(float(plain["H_floor"][0]) - ground) < 1e-6, case
 
 
+def test_a_large_building_is_planned_as_a_slice_the_size_of_a_house():
+    house = {"zone_areas": [100.0, 80.0], "passive": [{"id": "hal", "oppervlak_m2": 20.0}]}
+    assert bm.slices(house) == 1.0 and bm.zone_areas(house) == [100.0, 80.0, 20.0]
+    office = {"zone_areas": [2500.0, 2500.0]}
+    assert bm.slices(office) == 20.0 and bm.zone_areas(office) == [125.0, 125.0]
+    assert max(sum(bm.zone_areas(spec)) for spec in TESTCASES.values()) <= bm.HOUSE_M2 + 1e-6
+
+
 def test_a_plan_equal_to_the_own_programme_leaves_the_thermostat_alone():
     only = {"inputs": {"supply": None}}
     assert bm.leave_alone(only, np.array([21.0, 19.5]), np.array([21.0, 21.0])) == [None, 19.5]

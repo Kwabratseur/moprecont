@@ -32,25 +32,27 @@ import zipfile
 
 import numpy as np
 
-from bench.boptest_data import K0, Resources
+from bench.boptest_data import K0, PRICES, Resources
 
-BOPTEST_TAG = "v0.6.0"
+BOPTEST_TAG = "v0.9.0"
 FMU_URL = ("https://raw.githubusercontent.com/ibpsa/project1-boptest/"
            + BOPTEST_TAG + "/testcases/{testcase}/models/wrapped.fmu")
 
-BOILER_BAND, BOILER_MIN_LOAD = 10.0, 0.11       # K below the requested supply for full load; share of full load
-BOILER_STEP = 0.05                              # smallest change of the burner load that is passed on
+# What BOPTEST itself passes to the simulator. A tolerance of zero is not "as accurate as possible": the
+# equation solver of multizone_office_simple_air then never converges and its first step fails.
+TOLERANCE = 1e-4
+AIR_J_M3K = 1.2 * 1006.0                        # heat capacity of air
+WARMUP_S = 7 * 86400.0                          # own control before an official test period starts
 
 TESTCASES = {
     # zones      controlled zones; temp/qrad list these first, then the passive rooms
     # comfort    comfort source in kpis.json of every entry of temp
     # qrad       heat from the emitter into the room (W), for identification and the estimator
+    # air        for heating with air, instead of qrad: supply flow (m3/s) and temperature per room
     # heat_input heat entering the water circuit (W) when that differs from the purchased energy
     # heat_gate  a master thermostat of its own that starts the heat distribution: it follows the
     #            setpoint of the named zone, or drops to ``off`` (degC) when the plan needs no heat.
     #            Without one the room thermostats start the heating themselves
-    # boiler     burner signal (part load 0..1) and the pump signal that shows a call for heat: under MPC
-    #            the burner modulates on the requested supply temperature, like any modulating boiler
     # Electricity and purchased heat are not listed here: they come from kpis.json.
     "twozone_apartment_hydronic": {
         "year": 2010,
@@ -106,12 +108,9 @@ TESTCASES = {
         "inputs": {"setpoints": ["conHeaBth_oveTSetHea", "conHeaLiv_oveTSetHea", "conHeaRo1_oveTSetHea",
                                  "conHeaRo2_oveTSetHea", "conHeaRo3_oveTSetHea"],
                    "supply": "oveTSetSup",
-                   # the living-room thermostat that drives the circulation pump: the same role as the
+                   # the living-room thermostat that starts the boiler and the pump: the same role as the
                    # master thermostat in a HeatMind house. It follows the living-room setpoint.
-                   "heat_gate": {"base": "oveTSetPum", "follows": "liv", "off": 5.0},
-                   # left alone, the boiler only burns while its own clock schedule asks for heat, whatever
-                   # the thermostats say
-                   "boiler": {"base": "boi_oveBoi", "pump": "oveEmiPum_y"}},
+                   "heat_gate": {"base": "oveTSetPumBoi", "follows": "liv", "off": 5.0}},
         "temp": ["conHeaBth_reaTZon_y", "conHeaLiv_reaTZon_y", "conHeaRo1_reaTZon_y",
                  "conHeaRo2_reaTZon_y", "conHeaRo3_reaTZon_y", "reaTHal_y"],
         "qrad": ["reaHeaBth_y", "reaHeaLiv_y", "reaHeaRo1_y", "reaHeaRo2_y", "reaHeaRo3_y", "reaHeaHal_y"],
@@ -135,8 +134,51 @@ TESTCASES = {
         "t_sup": "fcu_oveTSup_y",
         "t_set": ["con_oveTSetHea_y"],
     },
+    # the offices: ventilation, CO2 and cooling stay with the building's own controls, only the heating
+    # setpoints (and the water temperature of the radiators) are planned
+    "singlezone_commercial_hydronic": {
+        "year": 2015,
+        "floor": False,
+        "zones": ["zon"],
+        "zone_areas": [8500.0],
+        "comfort": ["1"],
+        "inputs": {"setpoints": ["oveTZonSet"], "supply": "dh_oveTSupSetHea"},
+        "temp": ["reaTZon_y"],
+        "qrad": ["mod.rad.Q_flow"],
+        "qrad_scale": -1.0,
+        "t_sup": "dh_reaTSupHyd_y",
+        "t_set": ["oveTZonSet_y"],
+    },
+    "multizone_office_simple_hydronic": {
+        "year": 2015,
+        "floor": False,                    # fan coils
+        "zones": ["nZ", "sZ"],
+        "zone_areas": [2500.0, 2500.0],
+        "comfort": ["nZ", "sZ"],
+        "inputs": {"setpoints": ["bms_oveTZonSetMinNz", "bms_oveTZonSetMinSz"], "supply": None},
+        "temp": ["structure_reaTZonNz_y", "structure_reaTZonSz_y"],
+        "qrad": ["mod.heating_cooling.fanCoilUnit[1].QHea", "mod.heating_cooling.fanCoilUnit[2].QHea"],
+        "q_cool": ["mod.heating_cooling.fanCoilUnit[1].QCoo", "mod.heating_cooling.fanCoilUnit[2].QCoo"],
+        "t_sup": "heating_cooling_reaTSupEmiHeaNz_y",
+        "t_set": ["bms_oveTZonSetMinNz_y", "bms_oveTZonSetMinSz_y"],
+    },
+    "multizone_office_simple_air": {
+        "year": 2004,
+        "floor": False,                    # heated and ventilated with air, reheat per zone
+        "zones": ["cor", "sou", "eas", "nor", "wes"],
+        "zone_areas": [984.672, 207.58, 131.416, 207.58, 131.416],
+        "comfort": ["cor", "sou", "eas", "nor", "wes"],
+        "inputs": {"setpoints": [f"hvac_oveZonSup{z}_TZonHeaSet" for z in ("Cor", "Sou", "Eas", "Nor", "Wes")],
+                   "supply": None},
+        "temp": [f"hvac_reaZon{z}_TZon_y" for z in ("Cor", "Sou", "Eas", "Nor", "Wes")],
+        "air": [(f"hvac_reaZon{z}_V_flow_y", f"hvac_reaZon{z}_TSup_y") for z in ("Cor", "Sou", "Eas", "Nor", "Wes")],
+        "t_sup": "heaPum_reaTSup_y",
+        "t_set": [f"hvac_oveZonSup{z}_TZonHeaSet_y" for z in ("Cor", "Sou", "Eas", "Nor", "Wes")],
+    },
 }
 
+# what is added up during a run; kpis() derives the official scores from it
+KPIS = ("energy_kwh", "cost_eur", "kh_under", "kh_over", "kwh", "co2_ppmh", "peak_ele_w", "peak_heat_w")
 # observation channels that are averaged over a control step
 _MEAN_KEYS = ("temp", "qrad", "p_ele", "q_energy", "heat_input", "t_sup")
 
@@ -165,7 +207,8 @@ def ensure_fmu(testcase, cache_dir=None):
 
     Both happen under a temporary name, so that a process running at the same time, or the next one after
     an interrupted download, never finds half a test case."""
-    cache_dir = cache_dir or os.environ.get("MOPRECONT_BOPTEST_CACHE", DEFAULT_CACHE)
+    # per BOPTEST version: a building of an older version is another building
+    cache_dir = os.path.join(cache_dir or os.environ.get("MOPRECONT_BOPTEST_CACHE", DEFAULT_CACHE), BOPTEST_TAG)
     unzipdir = os.path.join(cache_dir, testcase)
     if os.path.isdir(os.path.join(unzipdir, "binaries")):
         return unzipdir
@@ -196,10 +239,13 @@ class BoptestEnv:
     ``heat`` drives the case's own on/off handle for heat distribution (heat_gate) when it has one.
 
     Measuring rules, equal for the baseline and the MPC:
-      * powers and cost are integrated over the whole control step on a 60 s grid (a boiler pulse
-        between two control steps counts), each part at the price of its own hour;
+      * everything is integrated on the 30 s grid of BOPTEST, so a boiler pulse or a cold spell between
+        two control steps counts;
       * comfort follows BOPTEST: every comfort source in kpis.json, passive rooms included, against
-        the occupancy band LowerSetp/UpperSetp of the case itself, at the end of each control step.
+        the occupancy band LowerSetp/UpperSetp of the case itself.
+
+    kpis() holds the figures for the whole building (energy_kwh, cost_eur, kh_under, kh_over) and the
+    official BOPTEST scores (*_tot: per m2 of floor, comfort and air quality averaged over the zones).
 
     reward: -(energy cost + 0.05 EUR per comfort Kh) of the step.
     """
@@ -207,7 +253,7 @@ class BoptestEnv:
     def __init__(self, testcase="twozone_apartment_hydronic", step_s=900,
                  price_day=0.30, price_night=0.15, price_peak=0.60, peak_hours=(17, 20),
                  thermal_price=None, thermal_factor=0.5, cache_dir=None, lib_dir=None,
-                 price_profile=None, integration_s=60.0):
+                 price_profile=None, integration_s=30.0, price_scenario=None):
         self._fmpy = __import__("fmpy")  # optional dependency (extra "bench")
         self.spec = TESTCASES[testcase]
         self.testcase = testcase
@@ -217,6 +263,9 @@ class BoptestEnv:
         self.peak_hours = peak_hours
         # optional 24 h price profile (EUR/kWh) from bench/scenarios.py; overrides the rule above
         self.price_profile = None if price_profile is None else np.asarray(price_profile, float)
+        # official BOPTEST prices ("constant", "dynamic", "highly_dynamic"): they replace every price above,
+        # the one of gas or district heating included
+        self.price_scenario = price_scenario
         # thermal energy (gas/boiler) follows the same time-varying price signal as electricity,
         # scaled by thermal_factor (gas is cheaper per kWh than electricity)
         self.thermal_price = thermal_price   # None -> price * thermal_factor
@@ -235,18 +284,22 @@ class BoptestEnv:
         self._kpi = None
 
     # -- gym API ---------------------------------------------------------
-    def reset(self, start_time=0.0, period_s=7 * 86400.0):
+    def reset(self, start_time=0.0, period_s=7 * 86400.0, warmup_s=0.0):
+        """Start at ``start_time``, after ``warmup_s`` seconds under the case's own control."""
         self.close()
+        first = max(float(start_time) - warmup_s, 0.0)
         self.fmu = self._fmpy.instantiate_fmu(self.unzipdir, self.md, fmi_type="CoSimulation")
-        self.fmu.setupExperiment(tolerance=0.0, startTime=float(start_time), stopTime=float(start_time + period_s))
+        self.fmu.setupExperiment(tolerance=TOLERANCE, startTime=first, stopTime=float(start_time + period_s))
         self.fmu.enterInitializationMode()
         self.fmu.exitInitializationMode()
+        for k in range(int(round((start_time - first) / self.integration_s))):
+            self.fmu.doStep(currentCommunicationPoint=first + k * self.integration_s,
+                            communicationStepSize=self.integration_s)
         self.t = float(start_time)
         self.end = float(start_time + period_s)
         self._written = {}                  # overwrite -> last value
-        self._supply = None                 # supply temperature the boiler has to make under MPC
         self.n_steps = 0
-        self._kpi = dict.fromkeys(("energy_kwh", "cost_eur", "kh_under", "kh_over", "kwh"), 0.0)
+        self._kpi = dict.fromkeys(KPIS, 0.0)
         return self._obs(), {}
 
     def step(self, action=None):
@@ -257,30 +310,30 @@ class BoptestEnv:
         if action is not None:
             self._apply(action)
         t0, t1 = self.t, min(self.t + self.step_s, self.end)
-        before, fine, cost = self._obs(), [], 0.0
+        before, fine, cost, kh = self._obs(), [], 0.0, 0.0
         while self.t < t1 - 1e-9:
             quarter, w = {}, 0.0
             q1 = min(self.t + 900.0, t1)
             while self.t < q1 - 1e-9:
                 dt = min(self.integration_s, q1 - self.t)
-                if self._supply is not None:
-                    self._modulate(before["t_sup"])
                 self.fmu.doStep(currentCommunicationPoint=self.t, communicationStepSize=dt)
                 self.t += dt
                 after = self._obs()
                 part = {k: 0.5 * (np.asarray(before[k]) + np.asarray(after[k])) for k in _MEAN_KEYS}
                 cost += self._add_energy(float(part["p_ele"]), float(part["q_energy"]), self.t - dt, dt)
+                kh += self._add_comfort(before, after, dt)
                 for k, v in part.items():
                     quarter[k] = quarter.get(k, 0.0) + v * dt
                 w += dt
                 before = after
             fine.append({**{k: v / w for k, v in quarter.items()}, "temp_end": before["temp"], "dt": w})
+            for peak, power in (("peak_ele_w", "p_ele"), ("peak_heat_w", "q_energy")):
+                self._kpi[peak] = max(self._kpi[peak], float(fine[-1][power]))
         obs = before
         total = sum(q["dt"] for q in fine)
         obs["fine"] = fine
         obs["mean"] = {k: sum(q[k] * q["dt"] for q in fine) / total for k in _MEAN_KEYS}
         obs["price"] = self.price_mean(t0, total)
-        kh = self._add_comfort(obs["temp"], self.t, total)
         self.n_steps += 1
         return obs, -(cost + 0.05 * kh), self.t >= self.end, False, {"kpi": self.kpis()}
 
@@ -296,27 +349,20 @@ class BoptestEnv:
     # -- internals -------------------------------------------------------
     def _overwrite(self, base, value):
         """Set one overwrite input. Every write restarts the solver of the simulator, so repeating the
-        value it already has is skipped."""
+        value it already has is skipped.
+
+        The switch is a Boolean and has to be written as one: written as a number it reads back as set, but
+        the simulator only looks at it when something else happens in the building, hours later or never."""
+        if base not in self._written:
+            self.fmu.setBoolean([self.vr[base + "_activate"]], [True])
         if self._written.get(base) != float(value):
-            self.fmu.setReal([self.vr[base + "_activate"], self.vr[base + "_u"]], [1.0, float(value)])
+            self.fmu.setReal([self.vr[base + "_u"]], [float(value)])
             self._written[base] = float(value)
 
     def _release(self, base):
         """Give one overwrite input back to the test case's own control."""
         if self._written.pop(base, None) is not None:
-            self.fmu.setReal([self.vr[base + "_activate"]], [0.0])
-
-    def _modulate(self, t_sup):
-        """Burner load for the next integration step: proportional to the supply temperature error, never
-        below the minimum load of the boiler, and off without circulation."""
-        boiler = self.spec["inputs"]["boiler"]
-        load = min((self._supply - t_sup) / BOILER_BAND, 1.0)
-        running = float(self._get([boiler["pump"]])[0]) > 0.01
-        load = max(load, BOILER_MIN_LOAD) if running and load > 0.0 else 0.0
-        # follow in small steps: a new value every minute makes the simulator twice as slow for nothing
-        last = self._written.get(boiler["base"])
-        if last is None or (load == 0.0) != (last == 0.0) or abs(load - last) >= BOILER_STEP:
-            self._overwrite(boiler["base"], load)
+            self.fmu.setBoolean([self.vr[base + "_activate"]], [False])
 
     def _apply(self, action):
         inputs = self.spec["inputs"]
@@ -338,8 +384,6 @@ class BoptestEnv:
                 self._overwrite(base, sp + K0)
         if inputs["supply"] and action.get("supply") is not None:
             self._overwrite(inputs["supply"], action["supply"] + K0)
-            if inputs.get("boiler"):
-                self._supply = float(action["supply"])
         if gate and action.get("heat") is not None:
             on = action["setpoints"][self.spec["zones"].index(gate["follows"])]
             self._overwrite(gate["base"], (on if action["heat"] else gate["off"]) + K0)
@@ -350,10 +394,14 @@ class BoptestEnv:
     def _obs(self):
         spec = self.spec
         q_energy = float(self._get(self.res.heat).sum()) if self.res.heat else 0.0
-        qrad = self._get(spec["qrad"]) * spec.get("qrad_scale", 1.0)
+        if spec.get("air"):                     # what the supply air brings (or takes) in each room
+            flow, t_air = (self._get([pair[i] for pair in spec["air"]]) for i in (0, 1))
+            qrad = AIR_J_M3K * np.maximum(flow, 0.0) * (t_air - self._get(spec["temp"])[:len(flow)])
+        else:
+            qrad = self._get(spec["qrad"]) * spec.get("qrad_scale", 1.0)
         if spec.get("q_cool"):
             qrad = qrad - self._get(spec["q_cool"])
-        return {"time": self.t, "temp": self._get(spec["temp"]) - K0,
+        return {"time": self.t, "temp": self._get(spec["temp"]) - K0, "co2": self._co2_excess(),
                 "p_ele": float(self._get(self.res.electric).sum()), "q_energy": q_energy, "qrad": qrad,
                 "heat_input": float(self._get([spec["heat_input"]])[0]) if spec.get("heat_input") else q_energy,
                 "t_set": self._get(spec["t_set"]) - K0, "t_sup": float(self._get([spec["t_sup"]])[0]) - K0}
@@ -368,28 +416,48 @@ class BoptestEnv:
         return self.price_day if 7.0 <= hour < 23.0 else self.price_night
 
     def price_mean(self, t, dt):
-        """Exact mean price over [t, t+dt]; prices change on the hour."""
+        """Exact mean price over [t, t+dt]; our own prices change on the hour."""
+        if self.price_scenario:
+            return self.res.held_mean("PriceElectricPower" + PRICES[self.price_scenario], t, dt)
         cuts = [t] + [h * 3600.0 for h in range(int(t // 3600.0) + 1, int(np.ceil((t + dt) / 3600.0)))] + [t + dt]
         return sum(self.price_at(a) * (b - a) for a, b in zip(cuts, cuts[1:])) / dt
 
-    def heat_price(self, price):
-        return self.thermal_price if self.thermal_price is not None else price * self.thermal_factor
+    def heat_price(self, t, dt):
+        """Mean price of purchased heat (gas, district heating) over [t, t+dt]."""
+        if self.price_scenario:
+            return self.res.held_mean("Price" + self.res.heat_carrier, t, dt) if self.res.heat_carrier else 0.0
+        return self.thermal_price if self.thermal_price is not None else self.price_mean(t, dt) * self.thermal_factor
 
     def _add_energy(self, p_ele, q_energy, t, dt):
-        price = self.price_mean(t, dt)
         kwh, kwh_th = p_ele * dt / 3.6e6, q_energy * dt / 3.6e6
-        cost = kwh * price + kwh_th * self.heat_price(price)
+        cost = kwh * self.price_mean(t, dt) + kwh_th * self.heat_price(t, dt)
         self._kpi["energy_kwh"] += kwh + kwh_th
         self._kpi["kwh"] += kwh
         self._kpi["cost_eur"] += cost
         return cost
 
-    def _add_comfort(self, temp, t, dt):
-        under = sum(max(float(self.res.lower(z, t)) - temp[i], 0.0) for i, z in self.comfort_index.items())
-        over = sum(max(temp[i] - float(self.res.upper(z, t)), 0.0) for i, z in self.comfort_index.items())
-        self._kpi["kh_under"] += float(under) * dt / 3600.0
-        self._kpi["kh_over"] += float(over) * dt / 3600.0
-        return (under + over) * dt / 3600.0
+    def _outside(self, temp, t):
+        """K below and above the comfort band at time t, summed over the zones."""
+        return (sum(max(float(self.res.lower(z, t)) - temp[i], 0.0) for i, z in self.comfort_index.items()),
+                sum(max(temp[i] - float(self.res.upper(z, t)), 0.0) for i, z in self.comfort_index.items()))
+
+    def _co2_excess(self):
+        """ppm of CO2 above the limit of the case, summed over the zones."""
+        return sum(max(v - float(self.res.held(f"UpperCO2[{z}]", self.t)), 0.0)
+                   for z, sigs in self.res.co2.items() for v in self._get(sigs))
+
+    def _add_comfort(self, before, after, dt):
+        """Degree-hours outside the band between two observations (trapezoid, as BOPTEST integrates)."""
+        a, b, h = self._outside(before["temp"], before["time"]), self._outside(after["temp"], after["time"]), dt / 3600.0
+        under, over = 0.5 * (a[0] + b[0]) * h, 0.5 * (a[1] + b[1]) * h
+        self._kpi["kh_under"] += under
+        self._kpi["kh_over"] += over
+        self._kpi["co2_ppmh"] += 0.5 * (before["co2"] + after["co2"]) * h
+        return under + over
 
     def kpis(self):
-        return dict(self._kpi)
+        k, area = self._kpi, self.res.area
+        return {**k, "cost_tot": k["cost_eur"] / area, "ener_tot": k["energy_kwh"] / area,
+                "tdis_tot": (k["kh_under"] + k["kh_over"]) / len(self.res.comfort),
+                "idis_tot": k["co2_ppmh"] / max(len(self.res.co2), 1),
+                "pele_tot": k["peak_ele_w"] / area / 1000.0, "pheat_tot": k["peak_heat_w"] / area / 1000.0}

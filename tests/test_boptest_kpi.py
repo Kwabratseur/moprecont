@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from bench.boptest_data import K0, Resources  # noqa: E402
 from bench import boptest_env  # noqa: E402
-from bench.boptest_env import BOILER_MIN_LOAD, BoptestEnv  # noqa: E402
+from bench.boptest_env import KPIS, BoptestEnv  # noqa: E402
 
 H = 3600.0
 
@@ -28,7 +28,13 @@ def folder(tmp_path):
     root.mkdir()
     (root / "kpis.json").write_text(json.dumps({
         "ElectricPower": ["pump_y"], "GasPower": ["boiler_y"],
-        "AirZoneTemperature[Liv]": ["TLiv_y"], "AirZoneTemperature[Hal]": ["THal_y"]}))
+        "AirZoneTemperature[Liv]": ["TLiv_y"], "AirZoneTemperature[Hal]": ["THal_y"],
+        "CO2Concentration[Liv]": ["CO2_y"]}))
+    (root / "config.json").write_text('{"area": 50.0}')
+    # official prices: electricity changes every 15 minutes, gas is flat
+    rows = ["time,PriceElectricPowerConstant,PriceElectricPowerHighlyDynamic,PriceGasPower,UpperCO2[Liv]"]
+    rows += [f"{q * 900.0},0.2,{0.1 if q % 2 else 0.3},0.05,900" for q in range(0, 97)]
+    (root / "prices.csv").write_text("\n".join(rows) + "\n")
     rows = ["time,LowerSetp[Liv],UpperSetp[Liv],LowerSetp[Hal],UpperSetp[Hal]"]
     for h in range(0, 25):
         low = 20.0 if 8 <= h % 24 < 22 else 16.0
@@ -43,7 +49,7 @@ def folder(tmp_path):
         dn = 600.0 if alt > 0.02 else 0.0
         rows.append(f"{h * H},{K0 + 5.0},{dn},0,{dn * max(np.sin(alt), 0.0)},{alt},{dec},{ha},{lat},100")
     (root / "weather.csv").write_text("\n".join(rows) + "\n")
-    (root / "days.json").write_text("{}")
+    (root / "days.json").write_text('{"peak_heat_day": 40}')
     return tmp_path
 
 
@@ -57,6 +63,12 @@ class FakeFmu:
         return [self.values.get(r, 0.0) for r in refs]
 
     def setReal(self, refs, values):
+        assert not [r for r in refs if r.endswith("_activate")]        # a number does not reach the building
+        self.writes.append(dict(zip(refs, values)))
+        self.values.update(zip(refs, values))
+
+    def setBoolean(self, refs, values):
+        assert all(r.endswith("_activate") for r in refs) and all(isinstance(v, bool) for v in values)
         self.writes.append(dict(zip(refs, values)))
         self.values.update(zip(refs, values))
 
@@ -68,9 +80,9 @@ def _env(folder, spec=None, **kw):
     e.price_profile = kw.get("price_profile")
     e.thermal_price, e.thermal_factor = kw.get("thermal_price"), 0.5
     e.comfort_index = {0: "Liv", 1: "Hal"}
-    e.spec, e.fmu, e._written, e._supply = spec, FakeFmu(), {}, None
+    e.spec, e.fmu, e._written, e.price_scenario = spec, FakeFmu(), {}, kw.get("price_scenario")
     e.vr = type("Names", (dict,), {"__missing__": lambda self, k: k})()
-    e._kpi = dict.fromkeys(("energy_kwh", "cost_eur", "kh_under", "kh_over", "kwh"), 0.0)
+    e._kpi = dict.fromkeys(KPIS, 0.0)
     return e
 
 
@@ -91,13 +103,39 @@ def test_gas_follows_the_price_signal_unless_a_flat_price_is_given(folder):
     assert abs(e.kpis()["cost_eur"] - 0.14) < 1e-9
 
 
+def _hold(e, temp, t, dt, co2=0.0):
+    """The rooms stay at ``temp`` for ``dt`` seconds."""
+    obs = {"temp": np.array(temp), "co2": co2}
+    e._add_comfort({**obs, "time": t}, {**obs, "time": t + dt}, dt)
+
+
 def test_comfort_uses_the_official_band_of_every_room(folder):
     e = _env(folder)
-    e._add_comfort(np.array([19.0, 17.5]), 12 * H, 900.0)          # 1 K and 0.5 K too cold for a quarter
-    e._add_comfort(np.array([19.0, 18.0]), 3 * H, 900.0)           # night: 16 degC is enough
+    _hold(e, [19.0, 17.5], 12 * H, 900.0)                          # 1 K and 0.5 K too cold for a quarter
+    _hold(e, [19.0, 18.0], 3 * H, 900.0)                           # night: 16 degC is enough
     assert abs(e.kpis()["kh_under"] - 1.5 * 0.25) < 1e-9
-    e._add_comfort(np.array([25.0, 20.0]), 12 * H, 900.0)
+    _hold(e, [25.0, 20.0], 12 * H, 900.0)
     assert abs(e.kpis()["kh_over"] - 0.25) < 1e-9
+    assert abs(e.kpis()["tdis_tot"] - (1.5 * 0.25 + 0.25) / 2) < 1e-9        # BOPTEST: the mean over the zones
+
+
+def test_official_prices_replace_ours_and_keep_gas_apart(folder):
+    e = _env(folder, price_scenario="highly_dynamic")
+    assert abs(e.price_mean(12 * H, H) - 0.2) < 1e-12 and abs(e.price_mean(12 * H + 450.0, 900.0) - 0.2) < 1e-12
+    assert abs(e.price_mean(12 * H, 900.0) - 0.3) < 1e-12 and abs(e.heat_price(12 * H, H) - 0.05) < 1e-12
+    assert abs(e.price_mean(365 * 24 * H - 900.0, 1800.0) - 0.5 * (e.res.held("PriceElectricPowerHighlyDynamic", 0.0) + 0.3)) < 1e-9
+    e._add_energy(100.0, 1000.0, 12 * H, H)
+    k = e.kpis()
+    assert abs(k["cost_tot"] - (0.1 * 0.2 + 1.0 * 0.05) / 50.0) < 1e-12 and abs(k["ener_tot"] - 1.1 / 50.0) < 1e-12
+
+
+def test_air_quality_counts_above_the_limit_of_the_case(folder):
+    e = _env(folder)
+    e.t = 12 * H
+    e.fmu.values["CO2_y"] = 1000.0
+    assert e._co2_excess() == 100.0
+    _hold(e, [21.0, 20.0], 12 * H, 1800.0, co2=e._co2_excess())
+    assert abs(e.kpis()["idis_tot"] - 50.0) < 1e-9
 
 
 def test_band_belongs_to_the_interval_and_its_end(folder):
@@ -125,18 +163,17 @@ def test_a_case_without_a_comfort_band_is_refused(folder):
 
 
 SPEC = {"zones": ["liv"], "inputs": {
-    "setpoints": ["room"], "supply": "supply", "heat_gate": {"base": "master", "follows": "liv", "off": 5.0},
-    "boiler": {"base": "burner", "pump": "pump"}}}
+    "setpoints": ["room"], "supply": "supply", "heat_gate": {"base": "master", "follows": "liv", "off": 5.0}}}
 
 
 def test_a_setpoint_of_none_gives_the_thermostat_back(folder):
     e = _env(folder, {"zones": ["liv", "hal"], "inputs": {"setpoints": ["room", "hall"], "supply": None}})
     e._apply({"setpoints": [None, 18.0], "supply": 45.0, "heat": True})
-    assert e.fmu.writes == [{"hall_activate": 1.0, "hall_u": 18.0 + K0}]        # never taken over: nothing to give back
+    assert e.fmu.writes == [{"hall_activate": True}, {"hall_u": 18.0 + K0}]     # never taken over: nothing to give back
     e._apply({"setpoints": [20.0, None]})
-    assert e.fmu.values["room_activate"] == 1.0 and e.fmu.values["hall_activate"] == 0.0
+    assert e.fmu.values["room_activate"] is True and e.fmu.values["hall_activate"] is False
     e._apply({"setpoints": [20.0, 18.0]})
-    assert e.fmu.values["hall_activate"] == 1.0                     # taken again, although the value did not change
+    assert e.fmu.values["hall_activate"] is True                    # taken again, although the value did not change
 
 
 def test_an_on_off_thermostat_stops_at_the_setpoint_and_can_be_switched_off(folder):
@@ -169,9 +206,9 @@ def test_processes_that_start_together_all_get_a_complete_case(tmp_path):
         cache = tmp_path / f"cache{attempt}"
         with ProcessPoolExecutor(max_workers=6) as pool:
             assert [f.result() for f in [pool.submit(_fetch, url, str(cache)) for _ in range(6)]] == [whole] * 6
-        assert sorted(os.listdir(cache)) == ["demo", "demo.fmu"]         # nothing temporary is left behind
+        assert sorted(os.listdir(cache / boptest_env.BOPTEST_TAG)) == ["demo", "demo.fmu"]         # nothing temporary is left behind
     broken = tmp_path / "interrupted"
-    (broken / "demo" / "resources").mkdir(parents=True)                   # an older version stopped halfway
+    (broken / boptest_env.BOPTEST_TAG / "demo" / "resources").mkdir(parents=True)                   # an older version stopped halfway
     assert _fetch(url, str(broken)) == whole
 
 
@@ -181,25 +218,9 @@ def test_an_unchanged_overwrite_is_not_written_again(folder):
     e._apply(action)
     n = len(e.fmu.writes)
     e._apply(action)
-    assert len(e.fmu.writes) == n == 3
+    assert len(e.fmu.writes) == n == 6                              # three switches and three values
     assert e.fmu.values["master_u"] == 20.0 + K0                    # the master follows the living room
     assert e.fmu.values["room_u"] == 21.0 + K0                      # whose own radiator valve stands open
     e._apply({**action, "heat": False})
     assert e.fmu.values["master_u"] == 5.0 + K0 and e.fmu.values["room_u"] == 20.0 + K0
     assert len(e.fmu.writes) == n + 2
-
-
-def test_the_burner_modulates_on_the_supply_temperature_and_needs_circulation(folder):
-    e = _env(folder, SPEC)
-    e._apply({"setpoints": [20.0], "supply": 45.0, "heat": True})
-    e._modulate(20.0)
-    assert e.fmu.values["burner_u"] == 0.0                          # no circulation, no fire
-    e.fmu.values["pump"] = 1.0
-    loads = []
-    for t_sup in (20.0, 40.0, 44.9, 46.0):
-        e._modulate(t_sup)
-        loads.append(e.fmu.values["burner_u"])
-    assert loads == [1.0, 0.5, BOILER_MIN_LOAD, 0.0]
-    n = len(e.fmu.writes)
-    e._modulate(47.0)
-    assert len(e.fmu.writes) == n
