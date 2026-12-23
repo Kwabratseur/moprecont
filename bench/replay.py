@@ -299,6 +299,10 @@ class ReplayEngine(EngineCore):
     def plan_passes(self):
         return 0 if self.scout else super().plan_passes
 
+    @property
+    def outlook_seed(self):
+        return int(time.time())     # the replayed moment: another draw every hour, the same in every run
+
     def new_day(self):
         """Forget the previous plan and outlook, so a day can be replayed on its own."""
         self._prev_dec = None

@@ -61,6 +61,17 @@ def test_one_and_two_workers_give_the_same_replay():
     assert all(len(row["res"]) for row in rows[1:-1])                          # also across midnight
 
 
+def test_the_outlook_is_the_same_on_every_run_and_number_of_workers():
+    runs = []
+    for workers in ("1", "2"):
+        _, lines, _ = _run(["--outlook", "--step-s", "21600"], "outlook", days="1.5", workers=workers)
+        rows = [json.loads(line) for line in lines]
+        for row in rows:
+            row.pop("elapsed_s", None), row.pop("report", None)
+        runs.append(rows)
+    assert len(runs[0]) == 7 and runs[0] == runs[1]
+
+
 def test_a_dead_worker_ends_in_a_failed_report(monkeypatch, tmp_path):
     def die(args, Y, workers, publish):
         publish([{"k": 0, "error": "no plan", "row": {"k": 0, "error": "no plan"}}])
