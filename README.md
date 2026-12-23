@@ -527,7 +527,7 @@ Dutch day-ahead prices, not the official BOPTEST test.
 
 The JModelica-built FMUs link `libgfortran.so.4`; point `MOPRECONT_BOPTEST_LIBDIR` at a directory
 containing it. `tests/test_boptest.py` checks on the real simulators that every command arrives, when
-`MOPRECONT_BOPTEST=1` is set (skipped otherwise, so CI does not need the FMUs). Results of versions before 1.20
+`MOPRECONT_BOPTEST=1` is set (skipped otherwise, so CI does not need the FMUs). Results of versions before 1.19.1
 cannot be compared: they used other windows and prices, and in three buildings part of the commands arrived late or
 not at all.
 
