@@ -1867,10 +1867,11 @@ def optimise(sys, p, plant, x0, d0, inp, sp_base, sup_base, ctx, *,
     # setpoint anyway (small emitter, tap-water run, model error) must not drive the whole plan to its maximum.
     # Below the setpoint, inside that, only the mild linear preference (w_track) applies.
     # ctx["comfort_ref"] (n, NC) replaces that yardstick: the temperatures the house would have had if the existing
-    # control had simply kept running, so that a plan never uses the cold it caused itself as an excuse.
+    # control had simply kept running, so that a plan never uses the cold it caused itself as an excuse. It is
+    # given, not simulated, so it holds as it is: 0.05 K below it all winter counts as discomfort.
     ref = ctx.get("comfort_ref")
-    ref = base_res["T"][1:, :NC] if ref is None else np.asarray(ref, float)[:N]
-    ctx = dict(ctx, lower=np.minimum(ctx["lower"][:N], ref - 0.05))
+    ref = base_res["T"][1:, :NC] - 0.05 if ref is None else np.asarray(ref, float)[:N]
+    ctx = dict(ctx, lower=np.minimum(ctx["lower"][:N], ref))
     Cap = np.concatenate([p["Cz"], p["Cm"]])
     tail = slice(max(0, N - 12 * STEPS_PER_H), N)
     if gas:

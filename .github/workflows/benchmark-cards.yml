@@ -20,7 +20,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: benchmark-cards-${{ github.ref }}
+  group: benchmark-cards-${{ github.sha }}-${{ inputs.prices }}
   cancel-in-progress: false
 
 env:
