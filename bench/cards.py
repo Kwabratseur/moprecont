@@ -102,7 +102,7 @@ def boptest(results, out, version=None):
                 fontweight="bold" if bold else "normal")
 
     tone = {"better": GREEN, "same": FG, "worse": AMBER, "beyond": RED}
-    ends = {"cost": 850, "energy": 1075, "discomfort": 1290, "air": 1475, "peak": 1665}
+    ends = {"cost": 850, "energy": 1075, "discomfort": 1290, "air": 1465, "peak": 1640}
     heads = {"cost": ("cost", "€/m²"), "energy": ("energy", "kWh/m²"), "discomfort": ("discomfort", "K·h per room"),
              "air": ("stale air", "ppm·h per room"), "peak": ("peak power", "W/m²")}
     digits = {"cost": 3, "energy": 2, "discomfort": 1, "air": 0, "peak": 1}
