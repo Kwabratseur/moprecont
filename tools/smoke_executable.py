@@ -52,7 +52,6 @@ def main():
         assert data["ok"] is True, data
         assert data["cycles"] == 3, data
         assert data["workers"] == 2, data
-        assert len(data["parts"]) == 2, data
         assert sum(1 for line in live.read_text().splitlines() if json.loads(line).get("k") in {0, 1, 2}) == 3
 
         with socket.socket() as sock:

@@ -117,6 +117,33 @@ def test_status_preserves_large_seed_text(tmp_path, monkeypatch):
     assert state["seed_text"] == str(2**63 - 1)
 
 
+def test_feed_sends_only_new_complete_lines(tmp_path):
+    live = tmp_path / "live.jsonl"
+    live.write_text('{"k": 0, "n": 3}\n{"k": 1, "n": 3}\n{"k": 2, "n"')
+    with _server(tmp_path, "--no-start") as (base, _proc):
+        def feed(run, start):
+            code, body, headers = _call(f"{base}/bench/live.jsonl?x=1&run={run}&from={start}")
+            assert code == 200
+            return body.decode(), headers["X-Feed-Run"], int(headers["X-Feed-From"]), int(headers["X-Feed-Next"])
+
+        body, run, start, following = feed("", 0)
+        assert body == '{"k": 0, "n": 3}\n{"k": 1, "n": 3}\n' and start == 0 and following == len(body)
+        assert feed(run, following) == ("", run, following, following)
+        code, state = _json_call(base + "/api/status")       # the half-written line does not count yet
+        assert code == 200 and (state["k"], state["n"], state["done"]) == (1, 3, False)
+        with open(live, "a") as f:
+            f.write(': 3}\n{"k": 3, "n": 3, "done": true, "report": {"ok": true}}\n')
+        body, _, start, _ = feed(run, following)
+        assert start == following and [json.loads(line)["k"] for line in body.splitlines()] == [2, 3]
+        code, state = _json_call(base + "/api/status")
+        assert state["done"] is True and state["report"] == {"ok": True}
+        for other in (feed("another", following), feed(run, 10 ** 9), feed(run, "x")):
+            assert other[2] == 0 and len(other[0].splitlines()) == 4          # not this page's run: all of it
+        assert len(_call(base + "/bench/live.jsonl")[1].splitlines()) == 4    # and without a position too
+        live.unlink()
+        assert feed(run, following)[0] == "" and _json_call(base + "/api/status")[1]["k"] is None
+
+
 def test_server_routes_and_short_parallel_replay(tmp_path):
     runtime = tmp_path / "runtime"
     runtime.mkdir()

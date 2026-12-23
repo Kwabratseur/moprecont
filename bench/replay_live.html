@@ -410,7 +410,7 @@ function showError(text) { const b = $("errbar"); b.style.display = "block"; b.t
 window.addEventListener("error", e => showError("JS error: " + e.message + " @ " + (e.filename || "") + ":" + e.lineno));
 window.addEventListener("unhandledrejection", e => showError("unhandled rejection: " + (e.reason && (e.reason.stack || e.reason.message) || e.reason)));
 let data = [], doneRow = null, plan = null, rooms = [], roomSel = 0, planK = -1, POLL_MS = 1000, simPaused = false;
-let feedText = "", outlookKey = "";
+let feedText = "", feedRun = "", feedNext = 0, outlookKey = "";
 let runControlsDirty = false;
 let timeWindow = null, windowDrag = null, followHours = 0;
 let playbackIndex = null, playbackPlaying = false, playbackSpeed = 24, playbackLastTick = 0;
@@ -507,23 +507,36 @@ function redraw() {
 }
 window.addEventListener("resize", () => { outlookKey = ""; redraw(); });
 
-function readFeed(text) {                                // the feed only grows: parse just the new, complete lines
-  const complete = text.slice(0, text.lastIndexOf("\n") + 1);
-  const grown = feedText !== "" && complete.startsWith(feedText);
-  const rows = complete.slice(grown ? feedText.length : 0).split("\n").filter(Boolean)
+function addRows(text, fresh) {                          // new feed lines; fresh: a new run, start over
+  const rows = text.split("\n").filter(Boolean)
     .map(l => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
-  if (!grown) { data = []; doneRow = null; }
-  feedText = complete;
+  if (fresh) { data = []; doneRow = null; }
   // the closing {"done": true, report} line is status, not a cycle: keep it out of the series
   data.push(...rows.filter(r => !r.done));
   doneRow = rows.find(r => r.done) || doneRow;
-  return rows.length > 0 || !grown;
+  return rows.length > 0 || fresh;
+}
+function readFeed(text) {                                // the whole feed, from a plain file server
+  const complete = text.slice(0, text.lastIndexOf("\n") + 1);
+  const grown = feedText !== "" && complete.startsWith(feedText);
+  const fresh = complete.slice(grown ? feedText.length : 0);
+  feedText = complete;
+  return addRows(fresh, !grown);
+}
+async function fetchFeed(stamp) {                        // our own server sends only the lines we do not have yet
+  const response = await fetch(`live.jsonl?x=${stamp}&run=${feedRun}&from=${feedNext}`);
+  const text = await response.text(), run = response.headers.get("X-Feed-Run");
+  if (!run) return readFeed(text);
+  const fresh = run !== feedRun || (feedNext > 0 && response.headers.get("X-Feed-From") === "0");
+  feedRun = run;
+  feedNext = Number(response.headers.get("X-Feed-Next"));
+  return addRows(text, fresh);
 }
 async function poll() {
   const started = Date.now();
   try {
     if (!document.hidden) {
-      let changed = readFeed(await (await fetch("live.jsonl?x=" + started)).text());
+      let changed = await fetchFeed(started);
       const ptxt = (await (await fetch("live.jsonl.plan?x=" + started)).text()).trim();
       if (ptxt) { try { const p = JSON.parse(ptxt); if (p.k !== planK) { plan = p; planK = p.k; changed = true; } } catch (e) {} }
       if (changed) redraw();
