@@ -5,6 +5,7 @@ Run: python3 -m pytest tests/test_boptest_kpi.py
 """
 import json
 import os
+import pickle
 import sys
 import zipfile
 from concurrent.futures import ProcessPoolExecutor
@@ -225,3 +226,74 @@ def test_an_unchanged_overwrite_is_not_written_again(folder):
     e._apply({**action, "heat": False})
     assert e.fmu.values["master_u"] == 10.0 + K0 and e.fmu.values["room_u"] == 20.0 + K0
     assert len(e.fmu.writes) == n + 2
+
+
+class Fragile:
+    """A simulator that breaks down in the third step, unless the tolerance is at most ``needs``."""
+
+    class Broken(Exception):
+        def __init__(self, function, status):
+            super().__init__(f"{function} failed with status {status}")
+
+    made = []
+
+    def __init__(self, needs):
+        self.needs, self.calls, self.steps, self.freed, self.broken = needs, [], 0, False, False
+        Fragile.made.append(self)
+
+    def setupExperiment(self, tolerance, startTime, stopTime):
+        self.tolerance = tolerance
+
+    def enterInitializationMode(self):
+        pass
+
+    exitInitializationMode = enterInitializationMode
+
+    def setReal(self, refs, values):
+        self.calls.append(("setReal", refs, values))
+
+    def setBoolean(self, refs, values):
+        self.calls.append(("setBoolean", refs, values))
+
+    def doStep(self, t, dt):
+        self.steps += 1
+        if self.broken or (self.steps == 3 and self.tolerance > self.needs):
+            self.broken = True
+            raise self.Broken("fmi2DoStep", 3)
+        self.calls.append(("doStep", t, dt))
+
+    def terminate(self):
+        if self.broken:
+            raise self.Broken("fmi2Terminate", 3)
+
+    def freeInstance(self):
+        self.freed = True
+
+
+def _drive(sim):
+    sim.doStep(0.0, 30.0)
+    sim.setBoolean(["a"], [True])
+    sim.setReal(["u"], [294.15])
+    for k in (1, 2, 3):
+        sim.doStep(30.0 * k, 30.0)
+
+
+def test_a_breakdown_of_the_simulator_is_repeated_stricter():
+    Fragile.made.clear()
+    calm = boptest_env.Simulator(lambda: Fragile(1.0), 0.0, 900.0, Fragile.Broken)
+    _drive(calm)
+    assert calm.restarts == 0 and len(Fragile.made) == 1
+    sim = boptest_env.Simulator(lambda: Fragile(2e-6), 0.0, 900.0, Fragile.Broken)
+    _drive(sim)
+    assert sim.restarts == 2 and [round(f.tolerance, 9) for f in Fragile.made[1:]] == [1e-4, 1e-5, 1e-6]
+    assert Fragile.made[-1].calls == Fragile.made[0].calls          # the same commands at the same moments
+    assert [f.freed for f in Fragile.made[1:]] == [True, True, False]
+    sim.close()
+    assert Fragile.made[-1].freed
+
+
+def test_a_simulator_that_keeps_breaking_down_says_so():
+    sim = boptest_env.Simulator(lambda: Fragile(0.0), 0.0, 900.0, Fragile.Broken)
+    with pytest.raises(RuntimeError, match="broke down at doStep.*60.0.*status 3") as err:
+        _drive(sim)
+    assert isinstance(pickle.loads(pickle.dumps(err.value)), RuntimeError)      # reaches the process that waits for it

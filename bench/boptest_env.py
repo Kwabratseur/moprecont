@@ -174,7 +174,8 @@ TESTCASES = {
 }
 
 # what is added up during a run; kpis() derives the official scores from it
-KPIS = ("energy_kwh", "cost_eur", "kh_under", "kh_over", "kwh", "co2_ppmh", "peak_ele_w", "peak_heat_w")
+KPIS = ("energy_kwh", "cost_eur", "kh_under", "kh_over", "kwh", "co2_ppmh", "peak_ele_w", "peak_heat_w",
+        "solver_restarts")
 # observation channels that are averaged over a control step
 _MEAN_KEYS = ("temp", "qrad", "p_ele", "q_energy", "heat_input", "t_sup")
 
@@ -196,6 +197,71 @@ def _preload_libs(lib_dir):
                 ctypes.CDLL(os.path.join(lib_dir, f), mode=ctypes.RTLD_GLOBAL)
             except OSError:
                 pass
+
+
+class Simulator:
+    """The simulator of a test case, which gets past a breakdown of its own solver.
+
+    At every switch (a pump that starts, a valve that closes) the simulator searches for a new balance, and once in
+    a few simulated weeks it finds none and gives up; the next step fails too, however small. It depends on
+    where exactly the solver stood, so the same commands succeed with a stricter tolerance. After a breakdown
+    everything that was written and simulated is therefore repeated ten times stricter, and the run goes on
+    from there. ``restarts`` counts how often that was needed."""
+
+    MAX_RESTARTS = 3
+
+    def __init__(self, make, start, stop, error):
+        self._make, self._span, self._error = make, (float(start), float(stop)), error
+        self._done, self.restarts = [], 0
+        self._start()
+
+    def _start(self):
+        self._fmu = self._make()
+        self._fmu.setupExperiment(tolerance=TOLERANCE / 10.0 ** self.restarts, startTime=self._span[0],
+                                  stopTime=self._span[1])
+        self._fmu.enterInitializationMode()
+        self._fmu.exitInitializationMode()
+
+    def _do(self, name, *args):
+        self._done.append((name, args))
+        try:
+            getattr(self._fmu, name)(*args)
+            return
+        except self._error as err:
+            reason = str(err)
+        while self.restarts < self.MAX_RESTARTS:
+            self.restarts += 1
+            self.close()
+            try:
+                self._start()
+                for earlier, given in self._done:
+                    getattr(self._fmu, earlier)(*given)
+                return
+            except self._error as err:
+                reason = str(err)
+        # plain text: fmpy's own exception cannot travel back from another process
+        raise RuntimeError(f"the simulator broke down at {name} {args}, also {self.MAX_RESTARTS} times stricter: {reason}")
+
+    def setReal(self, refs, values):
+        self._do("setReal", list(refs), list(values))
+
+    def setBoolean(self, refs, values):
+        self._do("setBoolean", list(refs), list(values))
+
+    def doStep(self, t, dt):
+        self._do("doStep", t, dt)
+
+    def getReal(self, refs):
+        return self._fmu.getReal(refs)
+
+    def close(self):
+        if self._fmu is not None:
+            try:
+                self._fmu.terminate()
+            except self._error:
+                pass                        # it broke down; there is nothing left to end
+            self._fmu.freeInstance()
+            self._fmu = None
 
 
 def ensure_fmu(testcase, cache_dir=None):
@@ -288,13 +354,10 @@ class BoptestEnv:
         """Start at ``start_time``, after ``warmup_s`` seconds under the case's own control."""
         self.close()
         first = max(float(start_time) - warmup_s, 0.0)
-        self.fmu = self._fmpy.instantiate_fmu(self.unzipdir, self.md, fmi_type="CoSimulation")
-        self.fmu.setupExperiment(tolerance=TOLERANCE, startTime=first, stopTime=float(start_time + period_s))
-        self.fmu.enterInitializationMode()
-        self.fmu.exitInitializationMode()
+        self.fmu = Simulator(lambda: self._fmpy.instantiate_fmu(self.unzipdir, self.md, fmi_type="CoSimulation"),
+                             first, start_time + period_s, self._fmpy.fmi1.FMICallException)
         for k in range(int(round((start_time - first) / self.integration_s))):
-            self.fmu.doStep(currentCommunicationPoint=first + k * self.integration_s,
-                            communicationStepSize=self.integration_s)
+            self.fmu.doStep(first + k * self.integration_s, self.integration_s)
         self.t = float(start_time)
         self.end = float(start_time + period_s)
         self._written = {}                  # overwrite -> last value
@@ -316,7 +379,7 @@ class BoptestEnv:
             q1 = min(self.t + 900.0, t1)
             while self.t < q1 - 1e-9:
                 dt = min(self.integration_s, q1 - self.t)
-                self.fmu.doStep(currentCommunicationPoint=self.t, communicationStepSize=dt)
+                self.fmu.doStep(self.t, dt)
                 self.t += dt
                 after = self._obs()
                 part = {k: 0.5 * (np.asarray(before[k]) + np.asarray(after[k])) for k in _MEAN_KEYS}
@@ -335,15 +398,12 @@ class BoptestEnv:
         obs["mean"] = {k: sum(q[k] * q["dt"] for q in fine) / total for k in _MEAN_KEYS}
         obs["price"] = self.price_mean(t0, total)
         self.n_steps += 1
+        self._kpi["solver_restarts"] = self.fmu.restarts
         return obs, -(cost + 0.05 * kh), self.t >= self.end, False, {"kpi": self.kpis()}
 
     def close(self):
         if self.fmu is not None:
-            try:
-                self.fmu.terminate()
-                self.fmu.freeInstance()
-            except Exception:
-                pass
+            self.fmu.close()
             self.fmu = None
 
     # -- internals -------------------------------------------------------

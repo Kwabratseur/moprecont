@@ -376,6 +376,10 @@ def main():
           f"over: {kpi_base['kh_over']:.2f} -> {kpi_mpc['kh_over']:.2f}")
     print("official scores: " + ", ".join(f"{k} {kpi_base[k]:.4g} -> {kpi_mpc[k]:.4g}" for k in
                                           ("cost_tot", "ener_tot", "tdis_tot", "idis_tot", "pele_tot", "pheat_tot")))
+    for who, kpi in (("baseline", kpi_base), ("mpc", kpi_mpc)):
+        if kpi["solver_restarts"]:
+            print(f"the simulator broke down during the {who} run and was repeated stricter "
+                  f"({kpi['solver_restarts']:.0f} times)")
     print(f"results written to {args.out}")
     if gate_result is not None:
         for name, a in gate_result["axes"].items():
