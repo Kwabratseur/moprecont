@@ -21,6 +21,7 @@ MPC_WEIGHTS = {"w_track": 0.0, "w_move": 0.01, "w_cycle": 0.0}
 # of that through the ground floor; the measured heat balance scales it (calibration)
 LOSS_PER_M2, GROUND_SHARE = 1.2, 0.15
 HOUSE_M2 = 250.0
+BALANCE_MIN_K = 5.0     # K colder outside than inside, below which a week says nothing about the heat loss
 SUN_TO_MASS = 0.6       # share of the sunlight that warms floors and walls first (ISO 13790)
 WATCH_DAYS = 2          # days with a rise of the comfort limit watched before the take-over
 LEADS = (0, 1, 2, 4, 8, 12, 18, 26)     # optimal start: quarters before a rise of the comfort limit
@@ -41,10 +42,15 @@ def zone_areas(spec):
 
 
 def heat_balance(d):
-    """Heat loss of the whole house (W/K) from the mean heat input and the mean temperature difference."""
+    """Heat loss of the whole house (W/K) from the mean heat input and the mean temperature difference.
+    None when it was hardly colder outside than inside: the balance then only shows the error in the sun
+    and the internal heat, and the priors by floor area stand."""
     n = len(d["Tz"])
+    colder = float(np.mean(np.nanmean(d["Tz"], axis=1) - np.asarray(d["T_o"])[:n]))
+    if colder < BALANCE_MIN_K:
+        return None
     gain = np.asarray(d["Qrad"], float).reshape(n, -1).sum(axis=1) + np.asarray(d["S"])[:n] + np.asarray(d["I"])[:n]
-    loss = float(gain.mean() / np.mean(np.nanmean(d["Tz"], axis=1) - np.asarray(d["T_o"])[:n]))
+    loss = float(gain.mean() / colder)
     if not loss > 0.0:
         raise ValueError(f"the measured heat does not add up (loss {loss:.0f} W/K): check the qrad or air signals of this case")
     return loss
@@ -52,7 +58,7 @@ def heat_balance(d):
 
 def build_house(spec, loss=None):
     """Configure the core for a test case: its rooms (passive ones included) with priors by floor area.
-    loss: measured heat loss of the house in W/K (heat_balance), which scales the priors."""
+    loss: measured heat loss of the house in W/K (heat_balance), which scales the priors; None keeps them."""
     areas, nc = zone_areas(spec), len(spec["zones"])
     ids = list(spec["zones"]) + [z["id"] for z in spec.get("passive", [])]
     emitters = ["floor"] if spec["floor"] else ["radiator"]

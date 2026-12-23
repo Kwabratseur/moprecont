@@ -114,6 +114,11 @@ def test_heat_balance_and_priors_scale_with_the_house():
     d = {"Tz": np.full((n, 1), 20.0), "T_o": np.zeros(n), "Qrad": np.full((n, 1), 3000.0),
          "S": np.full(n, 600.0), "I": np.full(n, 400.0)}
     assert abs(bm.heat_balance(d) - 200.0) < 1e-9
+    # a week in summer says nothing about the loss; heat that does not add up in winter is a wrong signal
+    assert bm.heat_balance(dict(d, T_o=np.full(n, 24.0))) is None
+    assert bm.heat_balance(dict(d, T_o=np.full(n, 16.0))) is None
+    with pytest.raises(ValueError, match="does not add up"):
+        bm.heat_balance(dict(d, Qrad=np.full((n, 1), -3000.0)))
     for case, spec in TESTCASES.items():
         # without a measurement the loss follows the floor area
         plain, _ = bm.build_house(spec)
