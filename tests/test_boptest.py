@@ -5,6 +5,7 @@ the BOPTEST repo on first use and needs libgfortran.so.4 preloaded, see bench/bo
 so CI runs the suite without the benchmark.
 """
 import os
+import shutil
 
 import numpy as np
 import pytest
@@ -57,9 +58,11 @@ def test_boptest_env_setpoint_override_heats_up():
         env.close()
 
 
-@pytest.mark.parametrize("case", [c for c in TESTCASES if c != "multizone_office_complex_air"])
+@pytest.mark.parametrize("case", TESTCASES)
 def test_every_setpoint_arrives_at_once(case):
     """The simulator takes over what is written within one step, follows a change and gives the thermostat back."""
+    if TESTCASES[case].get("spawn") and not shutil.which("spawn"):
+        pytest.skip("needs the spawn program of BOPTEST on PATH")
     env = BoptestEnv(case, step_s=60.0)
     bases = env.spec["inputs"]["setpoints"]
 

@@ -24,7 +24,8 @@ SANS, MONO = "DejaVu Sans", "DejaVu Sans Mono"
 SYSTEMS = {"bestest_hydronic_heat_pump": "house · heat pump · floor", "twozone_apartment_hydronic": "2 rooms · heat pump · floor",
            "bestest_hydronic": "house · gas · radiators", "multizone_residential_hydronic": "5 rooms + hall · gas · radiators",
            "bestest_air": "house · fan coil", "singlezone_commercial_hydronic": "office 8500 m² · district heat",
-           "multizone_office_simple_hydronic": "2-zone office · fan coils", "multizone_office_simple_air": "5-zone office · ventilation"}
+           "multizone_office_simple_hydronic": "2-zone office · fan coils", "multizone_office_simple_air": "5-zone office · ventilation",
+           "multizone_office_complex_air": "12 floors, 15 zones · ventilation"}
 ORDER = list(SYSTEMS)
 PERIODS = ("peak_heat_day", "typical_heat_day")
 WEEKS = {"peak_heat_day": "coldest two weeks", "typical_heat_day": "typical two weeks"}

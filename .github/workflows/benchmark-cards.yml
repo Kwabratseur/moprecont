@@ -38,7 +38,7 @@ jobs:
       matrix:
         testcase: [bestest_hydronic_heat_pump, twozone_apartment_hydronic, bestest_hydronic,
                    multizone_residential_hydronic, bestest_air, singlezone_commercial_hydronic,
-                   multizone_office_simple_hydronic, multizone_office_simple_air]
+                   multizone_office_simple_hydronic, multizone_office_simple_air, multizone_office_complex_air]
         period: [peak_heat_day, typical_heat_day]
         prices: ${{ fromJSON(inputs.prices == 'all' && '["constant","dynamic","highly_dynamic"]' || format('["{0}"]', inputs.prices || 'dynamic')) }}
     steps:
@@ -65,6 +65,11 @@ jobs:
         env:
           MOPRECONT_BOPTEST_LIBDIR: /tmp/gflib
         run: |
+          if [ "${{ matrix.testcase }}" = "multizone_office_complex_air" ]; then
+            # EnergyPlus for this building: the program BOPTEST installs in its own image
+            curl -sfL "$(python -c 'from bench.boptest_env import SPAWN_URL; print(SPAWN_URL)')" | tar -xz -C /tmp
+            export PATH="$PATH:$(dirname "$(find /tmp/Spawn-* -path '*/bin/spawn' | head -1)")"
+          fi
           python -m bench.run_boptest --testcase "${{ matrix.testcase }}" --period ${{ matrix.period }} \
               --prices ${{ matrix.prices }} --out "/tmp/bop_${{ matrix.testcase }}_${{ matrix.period }}_${{ matrix.prices }}.json"
       - uses: actions/upload-artifact@v4
@@ -110,9 +115,9 @@ jobs:
           v=$(python -c "import moprecont;print(moprecont.__version__)")
           python -m bench.cards battery --out docs/battery_benchmark.png /tmp/res/battery-bench/battery_bench.json
           n=$(ls /tmp/res/bop-*/*_dynamic.json 2>/dev/null | grep -vc highly_dynamic || true)
-          echo "BOPTEST results: $n of 16"
-          # only replace the BOPTEST card with a complete set of runs (8 buildings x 2 periods)
-          if [ "$n" = "16" ]; then
+          echo "BOPTEST results: $n of 18"
+          # only replace the BOPTEST card with a complete set of runs (9 buildings x 2 periods)
+          if [ "$n" = "18" ]; then
             python -m bench.cards boptest --version "$v" --out docs/boptest_benchmark.png \
                 $(ls /tmp/res/bop-*/*_dynamic.json | grep -v highly_dynamic)
           fi

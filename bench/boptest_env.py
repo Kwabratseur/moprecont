@@ -16,10 +16,11 @@ Requires the optional extra: pip install "moprecont[bench]" (fmpy). The JModelic
 link against libgfortran.so.4: point MOPRECONT_BOPTEST_LIBDIR (or lib_dir=) at a directory
 containing it; it is preloaded with RTLD_GLOBAL before the FMU library is loaded.
 
-Not in TESTCASES: multizone_office_complex_air runs EnergyPlus inside the simulation and needs BOPTEST's
-``spawn`` program on PATH; it starts with it, but simulates far slower than the others. The classic
-testcase1/2/3 have neither weather outputs nor setpoints to overwrite, only actuators.
+multizone_office_complex_air runs EnergyPlus inside the simulation and needs BOPTEST's ``spawn`` program on
+PATH (SPAWN_URL). Not in TESTCASES: the classic testcase1/2/3 have neither weather outputs nor setpoints to
+overwrite, only actuators.
 """
+import contextlib
 import ctypes
 import os
 import tempfile
@@ -39,12 +40,17 @@ FMU_URL = ("https://raw.githubusercontent.com/ibpsa/project1-boptest/"
 TOLERANCE = 1e-4
 AIR_J_M3K = 1.2 * 1006.0                        # heat capacity of air
 WARMUP_S = 7 * 86400.0                          # own control before an official test period starts
+# the program BOPTEST installs for EnergyPlus (service/worker/Dockerfile); its bin folder goes on PATH
+SPAWN_URL = "https://spawn.s3.amazonaws.com/builds/Spawn-light-0.4.3-7048a72798-Linux.tar.gz"
+
+_SIDES = ("Cor", "Sou", "Eas", "Nor", "Wes")
 
 TESTCASES = {
     # zones      controlled zones; temp/qrad list these first, then the passive rooms
     # comfort    comfort source in kpis.json of every entry of temp
     # qrad       heat from the emitter into the room (W), for identification and the estimator
     # air        for heating with air, instead of qrad: supply flow (m3/s) and temperature per room
+    # copies     how many equal rooms one simulated room stands for
     # heat_input heat entering the water circuit (W) when that differs from the purchased energy
     # heat_gate  a master thermostat of its own that starts the heat distribution: it follows the
     #            setpoint of the named zone, or drops to ``off`` (degC) when the plan needs no heat.
@@ -171,6 +177,21 @@ TESTCASES = {
         "t_sup": "heaPum_reaTSup_y",
         "t_set": [f"hvac_oveZonSup{z}_TZonHeaSet_y" for z in ("Cor", "Sou", "Eas", "Nor", "Wes")],
     },
+    "multizone_office_complex_air": {
+        "year": 2017,
+        "floor": False,                    # heated and ventilated with air, reheat per zone
+        "zones": [f"{f}_{z}" for f in ("bot", "mid", "top") for z in ("cor", "sou", "eas", "nor", "wes")],
+        # one simulated floor stands for the ten in the middle
+        "copies": [n for n in (1.0, 10.0, 1.0) for _ in range(5)],
+        "zone_areas": [n * a for n in (1.0, 10.0, 1.0) for a in (2532.32, 313.42, 201.98, 313.42, 201.98)],
+        "comfort": [f"{f}_floor_{z}" for f in ("bot", "mid", "top") for z in ("cor", "sou", "eas", "nor", "wes")],
+        "inputs": {"setpoints": [f"floor{f}_oveZon{z}_TZonHeaSet" for f in (1, 2, 3) for z in _SIDES], "supply": None},
+        "temp": [f"floor{f}_reaZon{z}_TZon_y" for f in (1, 2, 3) for z in _SIDES],
+        "air": [(f"floor{f}_reaZon{z}_V_flow_y", f"floor{f}_reaZon{z}_TSup_y") for f in (1, 2, 3) for z in _SIDES],
+        "t_sup": "reaHotWatSys_THWSup_y",
+        "t_set": [f"floor{f}_oveZon{z}_TZonHeaSet_y" for f in (1, 2, 3) for z in _SIDES],
+        "spawn": True,                     # EnergyPlus inside
+    },
 }
 
 # what is added up during a run; kpis() derives the official scores from it
@@ -210,17 +231,19 @@ class Simulator:
 
     MAX_RESTARTS = 3
 
-    def __init__(self, make, start, stop, error):
-        self._make, self._span, self._error = make, (float(start), float(stop)), error
+    def __init__(self, make, start, stop, error, own_folder=False):
+        self._make, self._span, self._error, self._own_folder = make, (float(start), float(stop)), error, own_folder
         self._done, self.restarts = [], 0
         self._start()
 
     def _start(self):
-        self._fmu = self._make()
-        self._fmu.setupExperiment(tolerance=TOLERANCE / 10.0 ** self.restarts, startTime=self._span[0],
-                                  stopTime=self._span[1])
-        self._fmu.enterInitializationMode()
-        self._fmu.exitInitializationMode()
+        # EnergyPlus writes its files in the working directory: a new one for every simulator
+        with contextlib.chdir(tempfile.mkdtemp(prefix="boptest_")) if self._own_folder else contextlib.nullcontext():
+            self._fmu = self._make()
+            self._fmu.setupExperiment(tolerance=TOLERANCE / 10.0 ** self.restarts, startTime=self._span[0],
+                                      stopTime=self._span[1])
+            self._fmu.enterInitializationMode()
+            self._fmu.exitInitializationMode()
 
     def _do(self, name, *args):
         self._done.append((name, args))
@@ -355,7 +378,7 @@ class BoptestEnv:
         self.close()
         first = max(float(start_time) - warmup_s, 0.0)
         self.fmu = Simulator(lambda: self._fmpy.instantiate_fmu(self.unzipdir, self.md, fmi_type="CoSimulation"),
-                             first, start_time + period_s, self._fmpy.fmi1.FMICallException)
+                             first, start_time + period_s, self._fmpy.fmi1.FMICallException, self.spec.get("spawn", False))
         for k in range(int(round((start_time - first) / self.integration_s))):
             self.fmu.doStep(first + k * self.integration_s, self.integration_s)
         self.t = float(start_time)
@@ -457,7 +480,7 @@ class BoptestEnv:
         q_energy = float(self._get(self.res.heat).sum()) if self.res.heat else 0.0
         if spec.get("air"):                     # what the supply air brings (or takes) in each room
             flow, t_air = (self._get([pair[i] for pair in spec["air"]]) for i in (0, 1))
-            qrad = AIR_J_M3K * np.maximum(flow, 0.0) * (t_air - self._get(spec["temp"])[:len(flow)])
+            qrad = AIR_J_M3K * np.maximum(flow, 0.0) * (t_air - self._get(spec["temp"])[:len(flow)]) * spec.get("copies", 1.0)
         else:
             qrad = self._get(spec["qrad"]) * spec.get("qrad_scale", 1.0)
         if spec.get("q_cool"):

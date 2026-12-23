@@ -71,7 +71,7 @@ def test_card_has_no_overlapping_text(cards, tmp_path):
     wide = {"base": (1234.5, 12345.6, 456.7, 456.7), "mpc": (2345.6, 23456.7, 999.9, 999.9), "air": (98765.0, 123456.0),
             "peak": (0.1234, 0.2345)}
     results = [_run(case, f"boptest_{period}_dynamic", **wide) for case in cards.ORDER for period in cards.PERIODS]
-    assert len(results) == 16
+    assert len(results) == 18
     fig = cards.boptest(results, tmp_path / "card.png", "1.20.0")
     try:
         assert (tmp_path / "card.png").stat().st_size > 10_000
