@@ -135,6 +135,8 @@ def ev_outlook_series(evx, week, grid):
 
 class EngineCore:
     """One MPC cycle per call of run_cycle(); fit, outlook and bookkeeping. No I/O: see the hooks."""
+    plan_passes = 3        # rounds of the plan search; 0 only evaluates the plan it starts from (bench/replay.py)
+    outlook_seed = None    # the 7-day outlook draws its weather at random; a replay sets this so runs can be repeated
 
     PATTERN_KEEP_S = 8 * 86400
 
@@ -1119,7 +1121,7 @@ class EngineCore:
                                            init=init,
                                            supply_control=bool(cfg.get("supply_setpoint")),
                                            ctx=ctx, weights=(cr or {}).get("w"),
-                                           q_known=q_known, q_sun=self._sun_now)
+                                           q_known=q_known, q_sun=self._sun_now, passes=self.plan_passes)
             self._criteria = cr
             self._est, self._p = out["est"], out["p"]
             self._plant = {k: v for k, v in (out["plant"] or {}).items() if not str(k).startswith("storage_")}
@@ -2864,7 +2866,7 @@ class EngineCore:
                "snap_strength": max(float(((self._act.get("outlook") or {}).get("cold_snap") or {}).get("strength") or 0.0),
                                     self._storm_strength(cfg))}
         t_start = time.time()
-        ens = ens_mod.run(mc, ctx, members=int(float(cfg.get("outlook_members") or 40)))
+        ens = ens_mod.run(mc, ctx, members=int(float(cfg.get("outlook_members") or 40)), seed=self.outlook_seed)
         ens["seconds"] = round(time.time() - t_start, 1)
         # calibration: store today's forecasts per lead, compare finished days with what was measured
         today = _date.today()

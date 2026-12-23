@@ -577,24 +577,29 @@ pip install -e ".[replay]"       # or: PYTHONPATH=src
 # quick check: 14 days at 15-minute steps (a few minutes)
 PYTHONPATH=src python -m bench.replay --days 14 --step-s 900 --out replay_14d.json
 
-# a full year at hourly steps (8760 cycles, overnight on a laptop)
+# a full year at hourly steps (8760 cycles) on one core
 PYTHONPATH=src python -m bench.replay --days 365 --step-s 3600 --out replay_year.json
 
-# parallel + live feed: the year is split into slices, each replayed by its own worker process
-# (engine learning state resets at slice boundaries); fragments are merged into --live
+# on several cores, with a live feed: same results, sooner
 PYTHONPATH=src python -m bench.replay --days 365 --step-s 3600 --workers 24 \
     --live replay_live.jsonl --out replay_year.json
 ```
 
-Options: `--days`, `--step-s`, `--out` (summed report: per-cycle invariants + window KPIs — cost plan
-vs baseline, comfort Kh, fuse headroom, backup incidents), `--workers N`, `--live FILE.jsonl`
-(per-cycle fragments for the dashboard), `--outlook` (also run the hourly 7-day outlook), `--seed`,
+Options: `--days`, `--step-s`, `--out` (report: per-cycle invariants + window KPIs — cost plan
+vs baseline, comfort Kh, fuse headroom, backup incidents), `--workers N` (at most 75 % of the CPUs),
+`--live FILE.jsonl` (one line per cycle for the dashboard), `--outlook` (also run the hourly 7-day outlook), `--seed`,
 `--scenario` (named price profile from `bench/data/days.json`) and `--thermal` (independent RC plant
 trajectories with realized electric KPIs). Without the scenario flag, the canonical case's `scenario`
 is used; an explicit flag takes precedence. Default room temperatures are fixed readings. Thermal mode
-requires `--workers 1`, no `--slice`, and a positive 900-second multiple for `--step-s`; its report
+requires `--workers 1` and a positive 900-second multiple for `--step-s`; its report
 contains `baseline`/`mpc` realized KPIs and keeps optimizer-horizon KPIs separately under
 `plan_horizon_kpi`.
+
+With several workers each process replays whole days and the days appear in chronological order. The
+readings in the default mode do not depend on the plans, so one pass without the plan search finds the
+engine state every day starts from; the feed, the plan and the report are therefore the same for any
+number of workers. The price is that no day uses the previous day's plan as a first guess (nor the
+previous outlook with `--outlook`), also with one worker.
 
 ### Live replay dashboard
 

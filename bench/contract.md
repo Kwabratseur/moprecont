@@ -228,7 +228,7 @@ mapping-voorstel:
 gebruikt dezelfde contractversie en meta-sleutels, maar zet `cost_basis: "realized_electric"` en
 `thermal_trajectories: "independent"`. Gemengde of onbekende `thermal_mode`-waarden en ontbrekende
 `realized.base`/`realized.mpc`-velden weigert de adapter. Deze modus is alleen serieel toegestaan en
-vereist een stapgrootte die een positief veelvoud van 900 seconden is; slices zijn niet toegestaan
+vereist een stapgrootte die een positief veelvoud van 900 seconden is; meer dan één worker kan niet
 omdat de planttoestand pad-afhankelijk is.
 
 De synthetische true plant start voor base en MPC vanuit dezelfde gemeten begintoestand, maar heeft

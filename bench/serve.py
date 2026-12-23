@@ -83,6 +83,7 @@ def log_ctl(action, **details):
 
 class Ctl:
     proc = None
+    run = str(time.time_ns())     # names the feed file: a page with another run starts over
     workers = 0
     days = 365.0
     step_s = 3600.0
@@ -164,6 +165,7 @@ def _pythonpath():
 
 def start_replay(workers):
     stop_replay()
+    CTL.run = str(time.time_ns())
     for path in (LIVE, LIVE + ".plan"):
         try:
             os.remove(path)
@@ -218,25 +220,27 @@ def stop_replay():
     CTL.paused = False
 
 
-def status():
-    k = n = None
-    done = False
-    report = None
+def last_record(path, tail=1 << 18):
+    """The last complete JSON line of a file that is still growing, without reading all of it."""
     try:
-        with open(LIVE) as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    rec = json.loads(line)
-                    k, n, done = rec.get("k"), rec.get("n"), bool(rec.get("done"))
-                    if done:
-                        report = rec.get("report")
-                except (ValueError, TypeError):
-                    pass
+        with open(path, "rb") as f:
+            f.seek(max(0, f.seek(0, os.SEEK_END) - tail))
+            lines = f.read().splitlines()
     except FileNotFoundError:
-        pass
+        return {}
+    for line in reversed(lines):
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(rec, dict):
+            return rec
+    return {}
+
+
+def status():
+    rec = last_record(LIVE)
+    k, n, done, report = rec.get("k"), rec.get("n"), bool(rec.get("done")), rec.get("report")
     if not done:
         try:
             with open(OUT) as f:
@@ -277,6 +281,32 @@ class H(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _feed(self, query):
+        """The complete feed lines from byte ``from`` of run ``run`` on; from the start for another run."""
+        run = CTL.run
+        try:
+            start = int(query["from"][0])
+        except ValueError:
+            start = 0
+        try:
+            with open(LIVE, "rb") as f:
+                size = f.seek(0, os.SEEK_END)
+                if query.get("run") != [run] or not 0 <= start <= size:
+                    start = 0
+                f.seek(start)
+                body = f.read()
+        except FileNotFoundError:
+            start, body = 0, b""
+        body = body[:body.rfind(b"\n") + 1]
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Feed-Run", run)
+        self.send_header("X-Feed-From", str(start))
+        self.send_header("X-Feed-Next", str(start + len(body)))
         self.end_headers()
         self.wfile.write(body)
 
@@ -360,6 +390,10 @@ class H(BaseHTTPRequestHandler):
             self.send_header("Location", "/bench/replay_live.html")
             self.end_headers()
             return
+        if path == "/bench/live.jsonl":
+            query = parse_qs(parsed.query, keep_blank_values=True)
+            if "from" in query:
+                return self._feed(query)
         files = {
             "/bench/replay_live.html": (UI, "text/html; charset=utf-8"),
             "/bench/live.jsonl": (LIVE, "application/x-ndjson"),

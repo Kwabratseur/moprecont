@@ -46,7 +46,7 @@ def build_ctx(n, setpoints, band=1.0, price=0.30, warm_k=1.0):
 def run_shadow_plan(house, floor_envelope, calibration, zone_temps, zone_setpoints,
                     t_out, t_att, price=0.30, horizon_h=24, est=None, p=None, plant=None,
                     inp=None, grid=None, sup_base=None, d_slow=None, init=None, supply_control=True,
-                    ctx=None, weights=None, fixed_zones=None, q_known=None, q_sun=None):
+                    ctx=None, weights=None, fixed_zones=None, q_known=None, q_sun=None, passes=3):
     """One shadow cycle: estimator step + MPC optimisation. Pure; keeps state via est/p/plant.
 
     ``inp`` (per-step forecast inputs, see forecast.make_forecast_inputs) and ``grid`` override
@@ -93,7 +93,7 @@ def run_shadow_plan(house, floor_envelope, calibration, zone_temps, zone_setpoin
     try:
         opt = mc.optimise(sysd, p_pred, plant, est.T, d0, inp, sp_base, sup_base, ctx,
                           sup_limits=SUPPLY_LIMITS, init=init, weights=weights, fixed_zones=fixed_zones,
-                          **({} if supply_control else {"sup_delta": (0,)}))
+                          passes=passes, **({} if supply_control else {"sup_delta": (0,)}))
         opt = dict(opt)
         opt["optimised"] = True
     except Exception:

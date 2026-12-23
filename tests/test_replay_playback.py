@@ -353,6 +353,33 @@ readFeed(line(7));
 assert.deepStrictEqual(data.map(r => r.k), [7]);
 assert.strictEqual(doneRow, null);
 
+// our own server sends only new lines; a page left open across a restart starts over
+const served = [];
+const feedServer = (run, lines) => { global.fetch = async url => {
+  const query = new URL(url, "http://localhost/bench/").searchParams, all = lines.join("");
+  const from = query.get("run") === run ? Number(query.get("from")) : 0, body = all.slice(from);
+  served.push(body.length);
+  const headers = {"X-Feed-Run":run, "X-Feed-From":String(from), "X-Feed-Next":String(from + body.length)};
+  return {ok:true, text:async () => body, headers:{get:name => headers[name] ?? null}};
+}; };
+const feedChecks = async () => {
+  const lines = [line(0), line(1)];
+  feedServer("a", lines);
+  assert.strictEqual(await fetchFeed(1), true);
+  assert.deepStrictEqual(data.map(r => r.k), [0, 1]);
+  assert.strictEqual(await fetchFeed(2), false);
+  lines.push(line(2));
+  assert.strictEqual(await fetchFeed(3), true);
+  assert.deepStrictEqual(data.map(r => r.k), [0, 1, 2]);
+  assert.deepStrictEqual(served, [(line(0) + line(1)).length, 0, line(2).length]);
+  feedServer("b", [line(5)]);
+  assert.strictEqual(await fetchFeed(4), true);
+  assert.deepStrictEqual(data.map(r => r.k), [5]);
+  feedServer("c", []);
+  assert.strictEqual(await fetchFeed(5), true);
+  assert.deepStrictEqual(data, []);
+};
+
 // predicted = measured - residual, on the row that holds the measurement
 const shared = [{k:0, t:0, measured:{a:20}}, {k:1, t:3600, measured:{a:21}, res:[.5]}];
 assert.deepStrictEqual(predictedRows(shared, "a", 0), [{k:1, t:3600, measured:21, predicted:20.5}]);
@@ -378,6 +405,7 @@ assert($("heat-rooms").textContent.includes("+225"));
 
 // goals: loading keeps the rooms' own values, quick controls save by themselves, settings wait for the bar
 (async () => {
+  await feedChecks();
   const caseBody = {schema_version:1, case_id:"dom", scenario:null, goals:{}, devices:{battery:{}, ev:{}}};
   const posts = [];
   global.fetch = async (url, options = {}) => {

@@ -247,30 +247,28 @@ def simulate(grid, tank_now, sp_steps, prof, demand_k=None, boost=1.0, cold_c=10
     learned profile), the draws in ``demand_k``, and the heat pump reloading at the learned rise
     once the tank falls ``hyst`` below the setpoint. The standing loss scales with the tank's excess
     over 20 °C (the learned quiet-hour drop is taken as the loss at 50 °C). Also returns the K
-    loaded per step."""
-    import time as _t
-    T = float(tank_now)
+    loaded per step. ``sp_steps`` may hold several plans (plan, step): they are simulated together
+    and the results have the same shape."""
+    sp_steps = np.asarray(sp_steps, float)
+    plans = sp_steps.shape[:-1]
+    T = np.full(plans, float(tank_now))
     loss_q = float(np.percentile(prof["drop"], 25)) if prof.get("drop") else 0.15
     rise = float(prof.get("rise") or 2.5) * float(boost)
     hyst = float(prof.get("hyst") or 5.0)
-    out, loaded = [], []
-    loading = False
-    for k, t in enumerate(grid):
-        sp = float(sp_steps[min(k, len(sp_steps) - 1)])
+    out, loaded = np.empty(plans + (len(grid),)), np.empty(plans + (len(grid),))
+    loading = np.zeros(plans, bool)
+    for k in range(len(grid)):
+        sp = sp_steps[..., min(k, sp_steps.shape[-1] - 1)]
         # standing loss grows with the tank's excess over the room (learned at ~50 °C)
-        T -= loss_q * max(T - 20.0, 0.0) / 30.0 + (float(demand_k[k]) if demand_k is not None else 0.0)
-        T = max(T, float(cold_c))            # an empty tank holds cold inlet water, not less
-        if not loading and T < sp - hyst:
-            loading = True
-        add = 0.0
-        if loading:
-            add = max(0.0, min(rise, sp - T))
-            T += add
-            if T >= sp - 1e-6:
-                loading = False
-        out.append(T)
-        loaded.append(add)
-    return np.array(out), np.array(loaded)
+        T = T - (loss_q * np.maximum(T - 20.0, 0.0) / 30.0 + (float(demand_k[k]) if demand_k is not None else 0.0))
+        T = np.maximum(T, float(cold_c))     # an empty tank holds cold inlet water, not less
+        loading = loading | (T < sp - hyst)
+        add = np.where(loading, np.maximum(0.0, np.minimum(rise, sp - T)), 0.0)
+        T = T + add
+        loading = loading & (T < sp - 1e-6)
+        out[..., k] = T
+        loaded[..., k] = add
+    return out, loaded
 
 
 def deadline_plan(grid, price, tank_now, prof, demand, cfg, base_sp, now=None, min_c=45.0, max_c=60.0,
@@ -324,30 +322,29 @@ def deadline_plan(grid, price, tank_now, prof, demand, cfg, base_sp, now=None, m
     win_opts = sorted(set(int(np.ceil(v)) for v in np.arange(max(lo, floor + hyst), hi + 1, 1.0)) | {lo})
     cop0, cpk = float(cfg["cop"]), float(cfg["cop_per_k"])
     p_avg = float(np.mean(price))
-    best = None
-    for Tw in win_opts:
-        for Tp in pre_opts:
-            for s in starts:
-                sp = base_sp.copy()
-                if Tp is not None:
-                    m = pre & (np.arange(n) >= s)
-                    sp[m] = np.maximum(sp[m], Tp)
-                sp[inw] = np.maximum(sp[inw], Tw)
-                sim, loaded = simulate(grid, tank_now, sp, prof, dem)
-                short = float(max(0.0, floor - sim[inw].min())) if inw.any() else 0.0
-                cop = np.where(sim > hp_max, 1.0, np.maximum(1.0, cop0 - cpk * cop0 * np.maximum(sim - 45.0, 0.0)))
-                cost = float(np.sum((loaded * price / cop)[upto]))
-                # heat still in the tank after the window is not lost: credit it at the average price,
-                # so a plan that simply ends the evening colder does not look cheaper
-                cost -= max(float(sim[-1]) - floor, 0.0) * p_avg / cop0
-                # feasible: cheapest, then coolest. Not feasible: smallest shortfall, then reheat as
-                # hard as allowed (the hottest window setpoint), cost last
-                infeasible = short > 0.05
-                key = ((True, round(short, 1), -Tw, -(Tp or 0), round(cost, 4)) if infeasible
-                       else (False, 0.0, round(cost, 4), Tw, Tp or 0))
-                if best is None or key < best[0]:
-                    best = (key, Tp, s, Tw, sp, sim, loaded, short, cost)
-    _, Tp, s, Tw, sp, sim, loaded, short, cost = best
+    # every combination is one plan; the tank is simulated for all of them at once
+    plans = [(Tw, Tp, k) for Tw in win_opts for Tp in pre_opts for k in starts]
+    sps = np.tile(base_sp, (len(plans), 1))
+    if not in_window_now:
+        preload = pre & (np.arange(n) >= np.array([k for _, _, k in plans])[:, None])
+        sps = np.where(preload, np.maximum(sps, np.array([Tp for _, Tp, _ in plans], float)[:, None]), sps)
+    sps = np.where(inw, np.maximum(sps, np.array([Tw for Tw, _, _ in plans], float)[:, None]), sps)
+    sims, loads = simulate(grid, tank_now, sps, prof, dem)
+    shorts = np.maximum(0.0, floor - sims[:, inw].min(axis=1)) if inw.any() else np.zeros(len(plans))
+    cop = np.where(sims > hp_max, 1.0, np.maximum(1.0, cop0 - cpk * cop0 * np.maximum(sims - 45.0, 0.0)))
+    # heat still in the tank after the window is not lost: credit it at the average price,
+    # so a plan that simply ends the evening colder does not look cheaper
+    costs = np.sum((loads * price / cop)[:, upto], axis=1) - np.maximum(sims[:, -1] - floor, 0.0) * p_avg / cop0
+
+    def rank(i):
+        # feasible: cheapest, then coolest. Not feasible: smallest shortfall, then reheat as
+        # hard as allowed (the hottest window setpoint), cost last
+        (Tw, Tp, _), short, cost = plans[i], float(shorts[i]), round(float(costs[i]), 4)
+        return (True, round(short, 1), -Tw, -(Tp or 0), cost) if short > 0.05 else (False, 0.0, cost, Tw, Tp or 0)
+
+    i = min(range(len(plans)), key=rank)
+    Tw, Tp, s = plans[i]
+    sp, sim, loaded, short, cost = sps[i], sims[i], loads[i], float(shorts[i]), float(costs[i])
     k_ready = min(int(np.searchsorted(grid, max(t_ready, now))), len(sim) - 1)
     t_at_ready = float(sim[k_ready - 1] if k_ready > 0 and not in_window_now else tank_now if in_window_now else sim[0])
     load_idx = np.where((loaded > 0) & pre)[0]
