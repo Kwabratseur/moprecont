@@ -23,7 +23,6 @@ LOSS_PER_M2, GROUND_SHARE = 1.2, 0.15
 HOUSE_M2 = 250.0
 SUN_TO_MASS = 0.6       # share of the sunlight that warms floors and walls first (ISO 13790)
 WATCH_DAYS = 2          # days with a rise of the comfort limit watched before the take-over
-SHORT_K, MAX_DISTANCE_K = 0.005, 0.5       # K, see distance_to_limit()
 LEADS = (0, 1, 2, 4, 8, 12, 18, 26)     # optimal start: quarters before a rise of the comfort limit
 SUP_BASE, SUP_RANGE = 50.0, (35.0, 60.0)      # degC, radiators; floor heating gets a lower range
 SUP_BASE_FLOOR, SUP_RANGE_FLOOR = 35.0, (25.0, 45.0)
@@ -174,16 +173,6 @@ def after_rise(env, usual, t0, n):
     return out
 
 
-def distance_to_limit(needed):
-    """How far (K) above its floor every room has to be planned so that it really stays there. A thermostat hunts and a
-    model errs, so a room that is planned exactly on its limit is below it half of the time. needed: per
-    quarter of the past week and per room the distance that would just have been enough. Returns the
-    smallest distance at which the rooms would have been short by at most SHORT_K on average."""
-    tried = np.arange(0.0, MAX_DISTANCE_K + 1e-9, 0.05)
-    enough = np.array([np.maximum(np.asarray(needed) - m, 0.0).mean(axis=0) for m in tried]) <= SHORT_K
-    return np.where(enough.any(axis=0), tried[np.argmax(enough, axis=0)], MAX_DISTANCE_K)
-
-
 def held_at(sp, temp, share):
     """Where each thermostat really holds its room, with the production estimator: how far (K) below what was
     asked. The share of its capacity a room draws plays the role of the valve position. (offsets, samples)"""
@@ -257,37 +246,27 @@ def run_mpc(env, p, plant, eta, start, days, step_s=DT, usual=None, horizon_h=36
     offs, gas = np.asarray(plant["th_offset"], float), bool(env.res.heat)
     init, gate, log, plan_s, done = None, None, [], 0.0, False
     plant, seen = dict(plant), {"sp": [], "temp": [], "share": []}
-    # the same house with nobody but its own control, as the model sees it: what a plan is compared with
-    alone = est.T.copy()
-    above, needed, warm = np.zeros(nc), [], np.ones(nc, bool)
     while not done:
         t = env.t
         if seen["sp"] and t % DAY < 1.0:
             # every night, as HeatMind does: measure again where the thermostats hold the rooms
             plant = fitpipe.kept_on_reject(plant, {}, held_at(**seen)[0], nc, mc.THERMOSTAT_OFFSET)
             offs = np.asarray(plant["th_offset"], float)
-            above = distance_to_limit(needed[-7 * 96:])
         inp = forecast(env, t, n)
         lower, upper = env.res.band(spec["comfort"][:nc], t, n)
-        limit = limits(env, t - DT, sub + 1)
         # the normal programme is a thermostat's: the setpoint goes up when the limit does, not before
         normal = np.column_stack([env.res.lower(z, t + DT * (np.arange(n) + 0.5)) for z in spec["comfort"][:nc]])
         normal = normal + offs
         if spec.get("q_cool"):          # the house cools itself; what the plan heats too much comes back as electricity
             inp["T_cool"] = np.column_stack([env.res.upper(z, t + DT * (np.arange(n) + 0.5)) for z in spec["comfort"][:nc]])
         price = np.array([env.price_mean(t + j * DT, DT) for j in range(n)])
-        # After a rise of the limit the rooms may lag behind it, but not more than they used to, or than they would
-        # today under the existing control. That comes from the same model as the plan, so where the model is too slow
-        # the plan does not start hours early to be better than it really has to be.
-        today = mc.simulate(sysd, p, plant, alone, est.d, inp, normal, np.full(n, sup0))["T"]
-        alone = today[sub]
-        floor = np.minimum(lower - after_rise(env, usual, t, n), today[1:, :nc])
-        ctx = {"pref": lower + above, "lower": lower + above, "upper": np.maximum(upper, lower + above), "price_eff": price,
-               "lead_set": LEADS, "align": True, "comfort_ref": floor + above}
+        ctx = {"pref": lower, "lower": lower, "upper": upper, "price_eff": price, "lead_set": LEADS, "align": True}
+        # after a rise of the limit the rooms may lag behind it, but never more than they used to
+        ctx["comfort_ref"] = lower - after_rise(env, usual, t, n)
         if gas:
             ctx.update(heat_carrier="gas", price_gas=np.array([env.heat_price(t + j * DT, DT) for j in range(n)]), gas_eta=eta, q_loss_w=0.0)
         s = time.time()
-        opt = mc.optimise(sysd, p, plant, est.T, est.d, inp, normal + above, np.full(n, sup0), ctx,
+        opt = mc.optimise(sysd, p, plant, est.T, est.d, inp, normal, np.full(n, sup0), ctx,
                           sup_limits=sup_lim, init=init, weights=MPC_WEIGHTS)
         plan_s += time.time() - s
         init = dict(opt["decisions"], age=sub)
@@ -302,18 +281,13 @@ def run_mpc(env, p, plant, eta, start, days, step_s=DT, usual=None, horizon_h=36
             seen["sp"].append(opt["sp"][0])
             seen["temp"].append(room)
             seen["share"].append(heat[:nc] / np.maximum(q["t_sup"] - room, 1.0) / np.asarray(plant["UA"][:nc]) * action["heat"])
-            # a room that still warms up after a rise is late, which no distance solves; from the moment it is
-            # (nearly) there it counts
-            warm = (warm & ~(limit[j + 1] > limit[j] + 0.3)) | (room >= floor[j] - 0.3)
-            needed.append(np.where(warm, floor[j] + above - room, 0.0))
             known, hv = mc.zone_heat_inputs(p, inp["S"][j], inp["I"][j], inp["Qv"][j], est.T[:mc.NZ])
             est.step(inp["T_o"][j], inp["T_att"][j],
                      mc.pad_q(heat) + known + hv * (inp["T_o"][j] - est.T[:mc.NZ]), q["temp_end"],
                      sun=p["g"] * inp["S"][j])
         log.append({**log_row(obs), "sp": [float(v) for v in opt["sp"][0]], "sup": action["supply"],
                     "heat": action["heat"], "T_pred": [float(v) for v in predicted],
-                    "held": [float(v) for v in offs], "above": [float(v) for v in above],
-                    "T_ref": [float(v) for v in floor[sub - 1]],
+                    "held": [float(v) for v in offs], "T_ref": [float(v) for v in ctx["comfort_ref"][sub - 1]],
                     "stored_j": round(stored_j(p, opt), 0), "term_eur": round(float(opt["terminal"]), 4)})
     env.close()
     return env.kpis(), log, plan_s / max(len(log), 1)
