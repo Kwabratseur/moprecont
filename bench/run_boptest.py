@@ -55,6 +55,9 @@ GATE_MAX_DELTA_COST_PCT = {
     "multizone_residential_hydronic": 0.0,
     "bestest_air": 0.0,
     "bestest_hydronic": 20.0,
+    "singlezone_commercial_hydronic": 0.0,
+    "multizone_office_simple_hydronic": 0.0,
+    "multizone_office_simple_air": 0.0,
 }
 GATE_MAX_DELTA_ENERGY_PCT = 10.0
 GATE_COMFORT_REL_MARGIN = 0.25
