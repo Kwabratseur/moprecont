@@ -140,10 +140,10 @@ eigen extra velden toevoegen; documenteer ze hier.
 ### BOPTEST (nu, via de adapter)
 
 `python3 -m bench.run_boptest --out <run>.json` schrijft o.a.
-`"logs": {"baseline": log_base, "mpc": log_mpc}` (bench/run_boptest.py:416), met per stap:
+`"logs": {"baseline": log_base, "mpc": log_mpc}` (`main()` in bench/run_boptest.py), met per stap:
 
-- baseline (bench/run_boptest.py:213-214): `{t, T[], P, q, t_set[], price}`
-- mpc (bench/run_boptest.py:280-282): `{t, T[], P, sp[], sup, q, t_set[], price}`, plus in
+- baseline (`log_row()` in bench/boptest_mpc.py): `{t, T[], P, q, t_set[], price}`
+- mpc (`run_mpc()` in bench/boptest_mpc.py): `{t, T[], P, sp[], sup, q, t_set[], price}`, plus in
   nieuwere runs `stored_j` en `term_eur`.
 
 `bench/boptest_to_contract.py` leest zo'n JSON en schrijft contract-v1.1 JSONL:

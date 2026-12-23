@@ -15,6 +15,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 
+from bench.boptest_env import BOPTEST_TAG
 from bench.mcp_client import MCPClient, MCPError, main as client_main
 from bench.mcp_common import PROTOCOL_VERSION, ensure_token, load_token
 from bench.mcp_server import (
@@ -397,7 +398,7 @@ def test_boptest_mcp_run_builds_contract_and_aggregates(mcp, monkeypatch):
     assert manifest["status"] == "complete" and manifest["kind"] == "boptest"
     assert manifest["report_ok"] is True and manifest["case_key"] == first["case_key"]
     assert manifest["config"]["scenario_spec"]["start_day"] == 350.0
-    assert manifest["config"]["boptest_tag"] == "v0.6.0"
+    assert manifest["config"]["boptest_tag"] == BOPTEST_TAG
 
     _, _, second_body = request(mcp, tool_call("boptest_run", arguments))
     second = json.loads(second_body)["result"]["structuredContent"]

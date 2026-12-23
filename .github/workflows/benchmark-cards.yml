@@ -1,47 +1,50 @@
-# Release cards: after every successful publish (or by hand), run the full BOPTEST suite
-# (5 test cases x 2 weather windows, 3-day identification + 7-day evaluation) and the battery
-# benchmark, render docs/boptest_benchmark.png and docs/battery_benchmark.png and commit them to
-# the default branch, so the README always shows the latest release.
+# Release cards: after every successful publish (or by hand), run every BOPTEST building on its official
+# heating periods (two weeks each, official prices and scores) and the battery benchmark, render
+# docs/boptest_benchmark.png and docs/battery_benchmark.png and commit them to the default branch, so
+# the README always shows the latest release. Started by hand on another branch it measures that branch
+# and leaves the cards as an artifact.
 name: benchmark-cards
 on:
   workflow_run:
     workflows: [publish]
     types: [completed]
   workflow_dispatch:
+    inputs:
+      prices:
+        description: official price scenario; the card shows dynamic
+        type: choice
+        options: [dynamic, constant, highly_dynamic, all]
+        default: dynamic
 
 permissions:
   contents: write
 
 concurrency:
-  group: benchmark-cards
+  group: benchmark-cards-${{ github.sha }}-${{ inputs.prices }}
   cancel-in-progress: false
+
+env:
+  # what is measured: the released default branch, or the commit the workflow was started on
+  REF: ${{ github.event_name == 'workflow_dispatch' && github.sha || github.event.repository.default_branch }}
+  BRANCH: ${{ github.event_name == 'workflow_dispatch' && github.ref_name || github.event.repository.default_branch }}
 
 jobs:
   boptest:
     if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:
         testcase: [bestest_hydronic_heat_pump, twozone_apartment_hydronic, bestest_hydronic,
-                   multizone_residential_hydronic, bestest_air]
-        day: [350, 340]
-        # empty scenario = the original custom weather window; the include entries below set a
-        # real scenario, which would overwrite this value, so they become separate matrix jobs
-        # instead of merging into the (twozone, 350) combination
-        scenario: [""]
-        include:
-          # official scenario tags (bench/data/days.json) side by side with the custom windows,
-          # on the same weather window; price profile comes from the scenario
-          - {testcase: twozone_apartment_hydronic, day: 350, scenario: official_constant}
-          - {testcase: twozone_apartment_hydronic, day: 350, scenario: official_winter_typical}
-          - {testcase: twozone_apartment_hydronic, day: 350, scenario: official_winter_peak}
-          - {testcase: twozone_apartment_hydronic, day: 350, scenario: official_autumn_typical}
+                   multizone_residential_hydronic, bestest_air, singlezone_commercial_hydronic,
+                   multizone_office_simple_hydronic, multizone_office_simple_air, multizone_office_complex_air]
+        period: [peak_heat_day, typical_heat_day]
+        prices: ${{ fromJSON(inputs.prices == 'all' && '["constant","dynamic","highly_dynamic"]' || format('["{0}"]', inputs.prices || 'dynamic')) }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.repository.default_branch }}
+          ref: ${{ env.REF }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -58,21 +61,20 @@ jobs:
           fi
           dpkg-deb -x /tmp/gf.deb /tmp/gf
           cp -a /tmp/gf/usr/lib/x86_64-linux-gnu/libgfortran.so.4* /tmp/gflib/
-      - name: BOPTEST ${{ matrix.testcase }} day ${{ matrix.day }}${{ matrix.scenario && format(' scenario {0}', matrix.scenario) }}
+      - name: BOPTEST ${{ matrix.testcase }} ${{ matrix.period }} ${{ matrix.prices }}
         env:
           MOPRECONT_BOPTEST_LIBDIR: /tmp/gflib
         run: |
-          scen=""
-          if [ -n "${{ matrix.scenario }}" ]; then scen="--scenario ${{ matrix.scenario }}"; fi
-          tag="d${{ matrix.day }}"; [ -n "${{ matrix.scenario }}" ] && tag="${{ matrix.scenario }}"
-          python -m bench.run_boptest --testcase "${{ matrix.testcase }}" --start-day ${{ matrix.day }} \
-              --ident-days 3 --eval-days 7 $scen --out "/tmp/bop_${{ matrix.testcase }}_${tag}.json"
-          # the logs are large; the card needs only the summary
-          python -c "import json,sys;p=sys.argv[1];d=json.load(open(p));d.pop('logs',None);json.dump(d,open(p,'w'))" \
-              "/tmp/bop_${{ matrix.testcase }}_${tag}.json"
+          if [ "${{ matrix.testcase }}" = "multizone_office_complex_air" ]; then
+            # EnergyPlus for this building: the program BOPTEST installs in its own image
+            curl -sfL "$(python -c 'from bench.boptest_env import SPAWN_URL; print(SPAWN_URL)')" | tar -xz -C /tmp
+            export PATH="$PATH:$(dirname "$(find /tmp/Spawn-* -path '*/bin/spawn' | head -1)")"
+          fi
+          python -m bench.run_boptest --testcase "${{ matrix.testcase }}" --period ${{ matrix.period }} \
+              --prices ${{ matrix.prices }} --out "/tmp/bop_${{ matrix.testcase }}_${{ matrix.period }}_${{ matrix.prices }}.json"
       - uses: actions/upload-artifact@v4
         with:
-          name: bop-${{ matrix.testcase }}-${{ matrix.day }}${{ matrix.scenario }}
+          name: bop-${{ matrix.testcase }}-${{ matrix.period }}-${{ matrix.prices }}
           path: /tmp/bop_*.json
 
   battery:
@@ -82,7 +84,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.repository.default_branch }}
+          ref: ${{ env.REF }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -100,7 +102,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.repository.default_branch }}
+          ref: ${{ env.BRANCH }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -112,15 +114,20 @@ jobs:
         run: |
           v=$(python -c "import moprecont;print(moprecont.__version__)")
           python -m bench.cards battery --out docs/battery_benchmark.png /tmp/res/battery-bench/battery_bench.json
-          n=$(ls /tmp/res/bop-*/*.json 2>/dev/null | wc -l)
-          echo "BOPTEST results: $n of 14"
-          # only replace the BOPTEST card with a complete set of runs
-          # (5 cases x 2 custom windows + 4 official scenario runs)
-          if [ "$n" = "14" ]; then
-            python -m bench.cards boptest --version "$v" --out docs/boptest_benchmark.png /tmp/res/bop-*/*.json
+          n=$(ls /tmp/res/bop-*/*_dynamic.json 2>/dev/null | grep -vc highly_dynamic || true)
+          echo "BOPTEST results: $n of 18"
+          # only replace the BOPTEST card with a complete set of runs (9 buildings x 2 periods)
+          if [ "$n" = "18" ]; then
+            python -m bench.cards boptest --version "$v" --out docs/boptest_benchmark.png \
+                $(ls /tmp/res/bop-*/*_dynamic.json | grep -v highly_dynamic)
           fi
           echo "VERSION=$v" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cards
+          path: docs/*_benchmark.png
       - name: Commit
+        if: env.BRANCH == github.event.repository.default_branch
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

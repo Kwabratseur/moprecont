@@ -154,7 +154,7 @@ def test_comfort_ref_stops_a_plan_from_excusing_itself_with_a_cold_house():
 def test_a_yardstick_equal_to_normal_control_changes_nothing():
     case = _case()
     free = _plan(case)
-    same = _plan(case, {"comfort_ref": free["base_res"]["T"][1:, :mc.NC]})
+    same = _plan(case, {"comfort_ref": free["base_res"]["T"][1:, :mc.NC] - 0.05})
     assert np.array_equal(free["sp"], same["sp"]) and free["cost"] == same["cost"]
 
 

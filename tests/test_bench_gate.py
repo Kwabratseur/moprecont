@@ -285,8 +285,8 @@ def test_a_baseline_that_used_nothing_has_no_percentage():
 
 
 def test_gate_limits_per_case_and_non_finite_values():
-    assert _gate(cost=19.0, case="bestest_hydronic")["passed"] is True
-    assert set(rb.GATE_MAX_DELTA_COST_PCT.values()) == {0.0, 20.0}
+    assert _gate(cost=4.9, case="bestest_hydronic")["passed"] is True
+    assert set(rb.GATE_MAX_DELTA_COST_PCT.values()) == {0.0, 5.0}
     for bad in ("cost", "energy", "under", "over"):
         assert _gate(**{bad: float("nan")})["passed"] is False
     assert _gate(case="unknown") == {"axes": {}, "passed": None, "limit_delta_cost_pct": None}

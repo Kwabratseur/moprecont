@@ -114,13 +114,29 @@ def test_heat_balance_and_priors_scale_with_the_house():
     d = {"Tz": np.full((n, 1), 20.0), "T_o": np.zeros(n), "Qrad": np.full((n, 1), 3000.0),
          "S": np.full(n, 600.0), "I": np.full(n, 400.0)}
     assert abs(bm.heat_balance(d) - 200.0) < 1e-9
+    # a week in summer says nothing about the loss; heat that does not add up in winter is a wrong signal
+    assert bm.heat_balance(dict(d, T_o=np.full(n, 24.0))) is None
+    assert bm.heat_balance(dict(d, T_o=np.full(n, 16.0))) is None
+    with pytest.raises(ValueError, match="does not add up"):
+        bm.heat_balance(dict(d, Qrad=np.full((n, 1), -3000.0)))
     for case, spec in TESTCASES.items():
-        p, _ = bm.build_house(spec, 200.0)
-        assert abs(mc.model_h(p) - 200.0) < 1.0, case
         # without a measurement the loss follows the floor area
+        plain, _ = bm.build_house(spec)
+        usual = mc.model_h(plain)
+        for loss in (0.8 * usual, 1.5 * usual):
+            p, _ = bm.build_house(spec, loss)
+            assert abs(mc.model_h(p) - loss) < 1.0, case
         plain, _ = bm.build_house(spec)
         ground = bm.GROUND_SHARE * bm.LOSS_PER_M2 * sum(bm.zone_areas(spec))
         assert abs(float(plain["H_floor"][0]) - ground) < 1e-6, case
+
+
+def test_a_large_building_is_planned_as_a_slice_the_size_of_a_house():
+    house = {"zone_areas": [100.0, 80.0], "passive": [{"id": "hal", "oppervlak_m2": 20.0}]}
+    assert bm.slices(house) == 1.0 and bm.zone_areas(house) == [100.0, 80.0, 20.0]
+    office = {"zone_areas": [2500.0, 2500.0]}
+    assert bm.slices(office) == 20.0 and bm.zone_areas(office) == [125.0, 125.0]
+    assert max(sum(bm.zone_areas(spec)) for spec in TESTCASES.values()) <= bm.HOUSE_M2 + 1e-6
 
 
 def test_a_plan_equal_to_the_own_programme_leaves_the_thermostat_alone():
@@ -133,3 +149,52 @@ def test_a_plan_equal_to_the_own_programme_leaves_the_thermostat_alone():
 def test_the_loop_knows_no_case_by_name():
     source = open(bm.__file__).read()
     assert not [case for case in TESTCASES if case in source]
+
+
+class LooseThermostat:
+    """A one-room house at -2 degC whose thermostat holds the room 0.4 K below what was asked."""
+
+    def __init__(self):
+        self.spec = {"zones": ["a"], "zone_areas": [100.0], "comfort": ["A"], "year": 2000, "floor": False,
+                     "inputs": {"setpoints": ["a"], "supply": None}}
+        self.asked, self.step_s = [], 900.0
+        flat = lambda v: (lambda zone, t: np.full(np.shape(t), v))  # noqa: E731
+        self.res = type("Res", (), {"heat": ["gas"], "lower": staticmethod(flat(20.0)), "upper": staticmethod(flat(24.0)),
+                                    "band": lambda s, zones, t0, n, dt=900.0: (np.full((n, 1), 20.0), np.full((n, 1), 24.0)),
+                                    "forecast": lambda s, t0, n, dt=900.0: {"T_o": np.full(n, -2.0), "S": np.zeros(n), "I": np.zeros(n)}})()
+
+    def price_mean(self, t, dt):
+        return 0.3
+
+    def heat_price(self, t, dt):
+        return 0.1
+
+    def _obs(self):
+        one = {"temp": np.array([self.T]), "qrad": np.array([3000.0]), "t_sup": 50.0, "p_ele": 50.0, "q_energy": 3300.0}
+        return {**one, "time": self.t, "t_set": np.array([20.0]), "mean": one, "price": 0.3,
+                "fine": [{**one, "temp_end": one["temp"], "dt": 900.0}]}
+
+    def reset(self, start_time, period_s, warmup_s=0.0):
+        self.t, self.end, self.T = start_time, start_time + period_s, 19.6
+
+    def step(self, action):
+        self.asked.append(action["setpoints"][0] if action["setpoints"][0] is not None else 20.0)
+        self.t, self.T = self.t + 900.0, self.asked[-1] - 0.4
+        return self._obs(), 0.0, self.t >= self.end, False, {}
+
+    def kpis(self):
+        return {}
+
+    def close(self):
+        pass
+
+
+def test_the_thermostats_are_measured_again_every_night():
+    env = LooseThermostat()
+    p, plant = bm.build_house(env.spec, 140.0)
+    plant.update(th_offset=[0.0], UA=[200.0], UA_p=[])
+    _, log, _ = bm.run_mpc(env, p, plant, 0.9, 40 * DAY + 19 * 3600.0, 5.75 / 24)
+    before, after = [r for r in log if r["t"] <= 41 * DAY], [r for r in log if r["t"] > 41 * DAY]
+    assert {r["held"][0] for r in before} == {0.0} and {r["held"][0] for r in after} == {0.4}
+    assert before[-1]["T"][0] < 19.7 and after[-1]["T"][0] > 19.9            # the limit is 20 degC
+    assert plant["th_offset"] == [0.0]                                       # the caller keeps its own
