@@ -1,7 +1,7 @@
 """Gymnasium-style environment around a BOPTEST test-case FMU (no Docker needed).
 
 The BOPTEST test cases (ibpsa/project1-boptest) ship as FMI 2.0 co-simulation FMUs that are
-committed in the git tags up to v0.6.0. This module downloads the FMU from the tag, extracts
+committed in its git tags. This module downloads the FMU from the tag, extracts
 it and drives it with fmpy's co-simulation API, exposing the standard gym interface:
 
     obs, info = env.reset(start_time=..., period_s=...)
@@ -16,13 +16,9 @@ Requires the optional extra: pip install "moprecont[bench]" (fmpy). The JModelic
 link against libgfortran.so.4: point MOPRECONT_BOPTEST_LIBDIR (or lib_dir=) at a directory
 containing it; it is preloaded with RTLD_GLOBAL before the FMU library is loaded.
 
-Known exclusions: singlezone_commercial_hydronic and multizone_office_simple_air are NOT in
-TESTCASES — their JModelica FMUs fail fmi2DoStep with status 3 in plain passive scans (any tag
-v0.6.0–v0.9.0, any step size, any start day). The v0.9.0 office cases multizone_office_simple_
-hydronic / multizone_office_complex_air are EnergyPlus-spawn hybrids: they need the `spawn`
-executable on PATH, which is not available here. The classic testcase1/2/3 BESTEST FMUs expose
-neither weather outputs nor setpoint overrides (actuator-only control), so the identification
-harness (weather scan + setpoint excitation) cannot drive them.
+Not in TESTCASES: multizone_office_complex_air runs EnergyPlus inside the simulation and needs BOPTEST's
+``spawn`` program on PATH; it starts with it, but simulates far slower than the others. The classic
+testcase1/2/3 have neither weather outputs nor setpoints to overwrite, only actuators.
 """
 import ctypes
 import os
