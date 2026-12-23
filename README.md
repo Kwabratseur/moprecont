@@ -487,9 +487,9 @@ controllers, the harness gives the same scores as BOPTEST's own code.
 ![BOPTEST benchmark results card](docs/boptest_benchmark.png)
 
 BOPTEST compares controllers; it has no pass mark. The limits on the card are those of our own CI gate: cost not
-higher than the building's own controller (`bestest_hydronic`: at most +20 %), energy at most +10 %, and
+higher than the building's own controller (`bestest_hydronic`, whose own controller saves by staying cold: at most +5 %), energy at most +10 %, and
 discomfort at most 25 % + 2 K·h worse on either side of the band.
-`.github/workflows/benchmark-cards.yml` measures all sixteen tests again after every release. Started by hand it
+`.github/workflows/benchmark-cards.yml` measures all eighteen tests again after every release. Started by hand it
 measures any branch, and with `prices: all` the other price scenarios too.
 
 How it is measured:
@@ -512,9 +512,9 @@ How it is measured:
   the plan asks is left alone.
 - **Only heating is controlled.** The cooling and mixed periods of `bestest_air` and the offices are not run.
 
-Of BOPTEST's nine buildings with rooms to heat, `multizone_office_complex_air` is not measured: it runs
-EnergyPlus inside the simulation, needs BOPTEST's `spawn` program and is far slower than the others. The classic
-`testcase1/2/3` have no weather outputs and no setpoints to overwrite, only actuators.
+These are all nine BOPTEST buildings with rooms to heat. `multizone_office_complex_air` runs EnergyPlus inside
+the simulation and needs the `spawn` program that BOPTEST uses, on the `PATH`; the workflow shows where to get it.
+The classic `testcase1/2/3` have no weather outputs and no setpoints to overwrite, only actuators.
 The simulator of `multizone_residential_hydronic` sometimes finds no solution when its pump starts; the harness
 then repeats the run from its start with a stricter solver, and says so.
 

@@ -50,7 +50,6 @@ TESTCASES = {
     # comfort    comfort source in kpis.json of every entry of temp
     # qrad       heat from the emitter into the room (W), for identification and the estimator
     # air        for heating with air, instead of qrad: supply flow (m3/s) and temperature per room
-    # copies     how many equal rooms one simulated room stands for
     # heat_input heat entering the water circuit (W) when that differs from the purchased energy
     # heat_gate  a master thermostat of its own that starts the heat distribution: it follows the
     #            setpoint of the named zone, or drops to ``off`` (degC) when the plan needs no heat.
@@ -181,8 +180,7 @@ TESTCASES = {
         "year": 2017,
         "floor": False,                    # heated and ventilated with air, reheat per zone
         "zones": [f"{f}_{z}" for f in ("bot", "mid", "top") for z in ("cor", "sou", "eas", "nor", "wes")],
-        # one simulated floor stands for the ten in the middle
-        "copies": [n for n in (1.0, 10.0, 1.0) for _ in range(5)],
+        # one simulated floor stands for the ten in the middle; its air flows are those of all ten together
         "zone_areas": [n * a for n in (1.0, 10.0, 1.0) for a in (2532.32, 313.42, 201.98, 313.42, 201.98)],
         "comfort": [f"{f}_floor_{z}" for f in ("bot", "mid", "top") for z in ("cor", "sou", "eas", "nor", "wes")],
         "inputs": {"setpoints": [f"floor{f}_oveZon{z}_TZonHeaSet" for f in (1, 2, 3) for z in _SIDES], "supply": None},
@@ -480,7 +478,7 @@ class BoptestEnv:
         q_energy = float(self._get(self.res.heat).sum()) if self.res.heat else 0.0
         if spec.get("air"):                     # what the supply air brings (or takes) in each room
             flow, t_air = (self._get([pair[i] for pair in spec["air"]]) for i in (0, 1))
-            qrad = AIR_J_M3K * np.maximum(flow, 0.0) * (t_air - self._get(spec["temp"])[:len(flow)]) * spec.get("copies", 1.0)
+            qrad = AIR_J_M3K * np.maximum(flow, 0.0) * (t_air - self._get(spec["temp"])[:len(flow)])
         else:
             qrad = self._get(spec["qrad"]) * spec.get("qrad_scale", 1.0)
         if spec.get("q_cool"):

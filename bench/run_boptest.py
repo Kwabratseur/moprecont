@@ -43,7 +43,7 @@ DAY = 86400.0
 # CI gate (--gate): the MPC is judged on three axes against the case's own baseline controller in the
 # same run, each a hard limit:
 #   cost     delta_cost_pct <= the limit per case below. Every case must beat its baseline, except
-#            bestest_hydronic, which has a no-regression threshold;
+#            bestest_hydronic, whose own control saves by staying cold: some regression is allowed;
 #   energy   delta_energy_pct <= GATE_MAX_DELTA_ENERGY_PCT: load shifting may cost some energy, but
 #            not structurally;
 #   comfort  kh_under and kh_over (official BOPTEST bands) <= the baseline + 25 % + 2 Kh, because a
@@ -54,7 +54,7 @@ GATE_MAX_DELTA_COST_PCT = {
     "twozone_apartment_hydronic": 0.0,
     "multizone_residential_hydronic": 0.0,
     "bestest_air": 0.0,
-    "bestest_hydronic": 20.0,
+    "bestest_hydronic": 5.0,
     "singlezone_commercial_hydronic": 0.0,
     "multizone_office_simple_hydronic": 0.0,
     "multizone_office_simple_air": 0.0,

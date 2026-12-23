@@ -44,7 +44,10 @@ def heat_balance(d):
     """Heat loss of the whole house (W/K) from the mean heat input and the mean temperature difference."""
     n = len(d["Tz"])
     gain = np.asarray(d["Qrad"], float).reshape(n, -1).sum(axis=1) + np.asarray(d["S"])[:n] + np.asarray(d["I"])[:n]
-    return float(gain.mean() / np.mean(np.nanmean(d["Tz"], axis=1) - np.asarray(d["T_o"])[:n]))
+    loss = float(gain.mean() / np.mean(np.nanmean(d["Tz"], axis=1) - np.asarray(d["T_o"])[:n]))
+    if not loss > 0.0:
+        raise ValueError(f"the measured heat does not add up (loss {loss:.0f} W/K): check the qrad or air signals of this case")
+    return loss
 
 
 def build_house(spec, loss=None):

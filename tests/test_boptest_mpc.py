@@ -115,9 +115,12 @@ def test_heat_balance_and_priors_scale_with_the_house():
          "S": np.full(n, 600.0), "I": np.full(n, 400.0)}
     assert abs(bm.heat_balance(d) - 200.0) < 1e-9
     for case, spec in TESTCASES.items():
-        p, _ = bm.build_house(spec, 200.0)
-        assert abs(mc.model_h(p) - 200.0) < 1.0, case
         # without a measurement the loss follows the floor area
+        plain, _ = bm.build_house(spec)
+        usual = mc.model_h(plain)
+        for loss in (0.8 * usual, 1.5 * usual):
+            p, _ = bm.build_house(spec, loss)
+            assert abs(mc.model_h(p) - loss) < 1.0, case
         plain, _ = bm.build_house(spec)
         ground = bm.GROUND_SHARE * bm.LOSS_PER_M2 * sum(bm.zone_areas(spec))
         assert abs(float(plain["H_floor"][0]) - ground) < 1e-6, case
