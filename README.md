@@ -482,13 +482,14 @@ python -m bench.run_boptest --testcase twozone_apartment_hydronic --period peak_
 own price scenarios (`constant`, `dynamic`, `highly_dynamic`) and its own scores: cost and energy per m²,
 thermal discomfort (degrees outside the comfort band × hours, per room), air quality and peak power.
 moprecont learns from the week before that, in a simulation of its own. Replayed for the buildings' own
-controllers, the harness gives the same scores as BOPTEST's own code.
+controllers, the harness gives the same scores as BOPTEST's own code in eight of the nine buildings. In
+`multizone_office_complex_air` discomfort comes out 1 to 3 % higher, energy and cost within 1 %.
 
 ![BOPTEST benchmark results card](docs/boptest_benchmark.png)
 
 BOPTEST compares controllers; it has no pass mark. The limits on the card are those of our own CI gate: cost not
-higher than the building's own controller (`bestest_hydronic`, whose own controller saves by staying cold: at most +5 %), energy at most +10 %, and
-discomfort at most 25 % + 2 K·h worse on either side of the band.
+higher than the building's own controller (`bestest_hydronic`, whose own controller saves by staying cold: at
+most +5 %), energy at most +10 %, and discomfort at most 25 % + 2 K·h worse on either side of the band.
 `.github/workflows/benchmark-cards.yml` measures all eighteen tests again after every release. Started by hand it
 measures any branch, and with `prices: all` the other price scenarios too.
 
@@ -511,6 +512,7 @@ How it is measured:
 - **Nothing is written when there is nothing to improve.** A thermostat whose own programme already asks what
   the plan asks is left alone.
 - **Only heating is controlled.** The cooling and mixed periods of `bestest_air` and the offices are not run.
+  The typical heating period BOPTEST names for `multizone_office_complex_air` falls in August; it is run all the same.
 
 These are all nine BOPTEST buildings with rooms to heat. `multizone_office_complex_air` runs EnergyPlus inside
 the simulation and needs the `spawn` program that BOPTEST uses, on the `PATH`; the workflow shows where to get it.
