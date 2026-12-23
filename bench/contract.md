@@ -347,9 +347,10 @@ Vastgelegd zodat de UI-agent exact weet wat er in het bestand staat:
 - **term_eur** (terminale waarde aan horizon-einde; zit in nieuwere mpc-logs) wordt in v1.1
   **niet** overgenomen: het contract heeft daar geen veld voor.
 - **zone-namen**: (1) expliciete `zones`/`meta.zones` in de JSON, (2) `TESTCASES[testcase]` uit
-  bench/boptest_env.py (daar haalt run_boptest ze ook vandaan, bench/run_boptest.py:340),
+  bench/boptest_env.py, met geregelde zones gevolgd door passieve ruimten,
   (3) fallback `z0..zN`. De huidige run-JSONs bevatten zelf geen zone-namen, dus in de praktijk
-  route (2).
+  route (2). `T` bevat alle gemeten zones; `sp`/`t_set` alleen de geregelde zones als prefix,
+  omdat passieve ruimten geen eigen thermostat hebben.
 - **tijdas**: unie van de timestamps van beide logs; ontbreekt een kant op een tijdstip, dan
   wordt die series op die regel weggelaten.
 - **afronding** bij het schrijven (het contract legt geen precisie vast): `t` 3 decimalen (int
