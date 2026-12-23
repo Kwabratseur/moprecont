@@ -81,6 +81,7 @@ def _env(folder, spec=None, **kw):
     e.thermal_price, e.thermal_factor = kw.get("thermal_price"), 0.5
     e.comfort_index = {0: "Liv", 1: "Hal"}
     e.spec, e.fmu, e._written, e.price_scenario = spec, FakeFmu(), {}, kw.get("price_scenario")
+    e.bounds = {b: (K0, K0 + 95.0) for b in ("room", "hall", "supply")} | {"master": (K0 + 10.0, K0 + 95.0)}
     e.vr = type("Names", (dict,), {"__missing__": lambda self, k: k})()
     e._kpi = dict.fromkeys(KPIS, 0.0)
     return e
@@ -222,5 +223,5 @@ def test_an_unchanged_overwrite_is_not_written_again(folder):
     assert e.fmu.values["master_u"] == 20.0 + K0                    # the master follows the living room
     assert e.fmu.values["room_u"] == 21.0 + K0                      # whose own radiator valve stands open
     e._apply({**action, "heat": False})
-    assert e.fmu.values["master_u"] == 5.0 + K0 and e.fmu.values["room_u"] == 20.0 + K0
+    assert e.fmu.values["master_u"] == 10.0 + K0 and e.fmu.values["room_u"] == 20.0 + K0
     assert len(e.fmu.writes) == n + 2

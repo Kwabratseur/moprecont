@@ -274,6 +274,10 @@ class BoptestEnv:
         self.md = self._fmpy.read_model_description(
             os.path.join(self.unzipdir, "modelDescription.xml"), validate=False)
         self.vr = {v.name: v.valueReference for v in self.md.modelVariables}
+        # the range the case allows for each overwrite; BOPTEST cuts every command off at it
+        self.bounds = {v.name[:-2]: (float(v.min) if v.min is not None else -np.inf,
+                                     float(v.max) if v.max is not None else np.inf)
+                       for v in self.md.modelVariables if v.causality == "input" and v.name.endswith("_u")}
         self.fmu = None
         self.t = None
         self.n_steps = 0
@@ -349,11 +353,12 @@ class BoptestEnv:
 
         The switch is a Boolean and has to be written as one: written as a number it reads back as set, but
         the simulator only looks at it when something else happens in the building, hours later or never."""
+        value = float(np.clip(value, *self.bounds[base]))
         if base not in self._written:
             self.fmu.setBoolean([self.vr[base + "_activate"]], [True])
-        if self._written.get(base) != float(value):
-            self.fmu.setReal([self.vr[base + "_u"]], [float(value)])
-            self._written[base] = float(value)
+        if self._written.get(base) != value:
+            self.fmu.setReal([self.vr[base + "_u"]], [value])
+            self._written[base] = value
 
     def _release(self, base):
         """Give one overwrite input back to the test case's own control."""

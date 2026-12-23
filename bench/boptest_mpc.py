@@ -10,7 +10,7 @@ import time
 import numpy as np
 
 import moprecont.core.mpc_core as mc
-from moprecont import control
+from moprecont import control, fitpipe
 
 DT, DAY = 900.0, 86400.0
 # sun through the glass: effective glass (area x transmittance) per m2 of floor. A usual figure for a
@@ -173,6 +173,13 @@ def after_rise(env, usual, t0, n):
     return out
 
 
+def held_at(sp, temp, share):
+    """Where each thermostat really holds its room, with the production estimator: how far (K) below what was
+    asked. The share of its capacity a room draws plays the role of the valve position. (offsets, samples)"""
+    return mc.thermostat_offsets({"sp": np.asarray(sp, float), "Tz": np.asarray(temp, float), "valve": np.asarray(share, float),
+                                  "dhw": np.zeros(len(sp))}, min_steps=16, max_spread=0.5)
+
+
 def fit_plant(d, plant, spec):
     """Heating system from the measurements: supply curve, emitter capacity per room, where each
     thermostat holds its room, and the efficiency of the source."""
@@ -197,10 +204,7 @@ def fit_plant(d, plant, spec):
         work = ua[on & (d["Qrad"][:, z] > 0.05 * np.max(d["Qrad"][:, z])), z]
         cap.append(float(np.percentile(work, 90)) if len(work) > 12 else float(prior[z]))
     plant["UA"], plant["UA_p"] = cap[:nc], cap[nc:]
-    # where each thermostat holds its room, with the production estimator: the share of its capacity
-    # a room draws plays the role of the valve position
-    off, n_off = mc.thermostat_offsets({"sp": d["sp"], "Tz": d["Tmean"], "dhw": np.zeros(len(q)),
-                                        "valve": np.where(d["on"][:, None], ua / np.asarray(cap), 0.0)}, min_steps=16, max_spread=0.5)
+    off, n_off = held_at(d["sp"], d["Tmean"], np.where(d["on"][:, None], ua / np.asarray(cap), 0.0))
     off = [round(v, 2) if v is not None else mc.THERMOSTAT_OFFSET for v in off]       # as the nightly fit does
     plant["th_offset"], plant["q_loss"] = off, 0.0
     if d["q_energy"].sum() > 0:
@@ -241,8 +245,13 @@ def run_mpc(env, p, plant, eta, start, days, step_s=DT, usual=None, horizon_h=36
     est.init(obs["temp"])
     offs, gas = np.asarray(plant["th_offset"], float), bool(env.res.heat)
     init, gate, log, plan_s, done = None, None, [], 0.0, False
+    plant, seen = dict(plant), {"sp": [], "temp": [], "share": []}
     while not done:
         t = env.t
+        if seen["sp"] and t % DAY < 1.0:
+            # every night, as HeatMind does: measure again where the thermostats hold the rooms
+            plant = fitpipe.kept_on_reject(plant, {}, held_at(**seen)[0], nc, mc.THERMOSTAT_OFFSET)
+            offs = np.asarray(plant["th_offset"], float)
         inp = forecast(env, t, n)
         lower, upper = env.res.band(spec["comfort"][:nc], t, n)
         # the normal programme is a thermostat's: the setpoint goes up when the limit does, not before
@@ -268,13 +277,17 @@ def run_mpc(env, p, plant, eta, start, days, step_s=DT, usual=None, horizon_h=36
         predicted = opt["res"]["T"][sub, :nc]
         obs, _, done, _, _ = env.step(action)
         for j, q in enumerate(obs["fine"]):
+            heat, room = q["qrad"] / slices(spec), q["temp"][:nc]
+            seen["sp"].append(opt["sp"][0])
+            seen["temp"].append(room)
+            seen["share"].append(heat[:nc] / np.maximum(q["t_sup"] - room, 1.0) / np.asarray(plant["UA"][:nc]) * action["heat"])
             known, hv = mc.zone_heat_inputs(p, inp["S"][j], inp["I"][j], inp["Qv"][j], est.T[:mc.NZ])
             est.step(inp["T_o"][j], inp["T_att"][j],
-                     mc.pad_q(q["qrad"] / slices(spec)) + known + hv * (inp["T_o"][j] - est.T[:mc.NZ]), q["temp_end"],
+                     mc.pad_q(heat) + known + hv * (inp["T_o"][j] - est.T[:mc.NZ]), q["temp_end"],
                      sun=p["g"] * inp["S"][j])
         log.append({**log_row(obs), "sp": [float(v) for v in opt["sp"][0]], "sup": action["supply"],
                     "heat": action["heat"], "T_pred": [float(v) for v in predicted],
-                    "T_ref": [float(v) for v in ctx["comfort_ref"][sub - 1]],
+                    "held": [float(v) for v in offs], "T_ref": [float(v) for v in ctx["comfort_ref"][sub - 1]],
                     "stored_j": round(stored_j(p, opt), 0), "term_eur": round(float(opt["terminal"]), 4)})
     env.close()
     return env.kpis(), log, plan_s / max(len(log), 1)
