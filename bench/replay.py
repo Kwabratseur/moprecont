@@ -10,16 +10,16 @@ control paths are exercised for the whole year. Missing device data (sensor outa
 still emitted on some stretches: the engine's no_reading/fallback paths cover those, and the
 invariants are only asserted where the data exists.
 
-Run on your own hardware, e.g. a full year at hourly steps (8760 cycles, overnight):
+Run on your own hardware, e.g. a full year at hourly steps (8760 cycles):
 
     python -m bench.replay --days 365 --step-s 3600 --out /tmp/replay_year.json
     python -m bench.replay --days 14  --step-s 900  --out /tmp/replay_14d.json   # quick check
     python -m bench.replay --days 365 --step-s 3600 --workers 24 --live bench/live.jsonl \
         --out /tmp/replay_year.json                                        # parallel, live feed
 
-With --workers > 1 the year is split into slices, each replayed by an independent worker process
-(engine learning state resets at slice boundaries); live fragments are merged into --live and
-the per-slice reports are summed into --out.
+With --workers > 1 the days are replayed on several processes and published in chronological order.
+One pass without the plan search finds the engine state every day starts from, so the results are
+the same for any number of workers (see replay_days).
 
 Report: per-cycle invariants + window KPIs (cost plan vs baseline, comfort Kh, fuse headroom,
 backup incidents).
@@ -34,13 +34,17 @@ PYTHONPATH=src, or install moprecont[replay] and use the moprecont-replay comman
 """
 import argparse
 import json
+import multiprocessing
 import os
+import pickle
+import threading
 import time
+from collections import deque
+from concurrent.futures import BrokenExecutor, ProcessPoolExecutor
 from contextlib import contextmanager
 
 import numpy as np
 
-from bench.runtime import replay_command
 from bench.thermal_replay import ThermalReplay
 from moprecont import simcase
 from moprecont.core import mpc_core as mc
@@ -278,6 +282,8 @@ def synthetic_year(days, step_s, seed=20261213, price_profile=None):
 
 
 class ReplayEngine(EngineCore):
+    scout = False       # run cycles without the plan search: the same state for a fraction of the time
+
     def __init__(self, data=None, outlook=False):
         # location is a generic NL grid point, not a real coordinate; all constants below are
         # synthetic placeholders (house geometry, device sizes, tariffs), not real household data
@@ -289,9 +295,30 @@ class ReplayEngine(EngineCore):
     def _live_states(self):
         return StatesView(self.table)
 
+    @property
+    def plan_passes(self):
+        return 0 if self.scout else super().plan_passes
+
+    def new_day(self):
+        """Forget the previous plan and outlook, so a day can be replayed on its own."""
+        self._prev_dec = None
+        self._act.update(outlook=None, outlook_t=0.0)
+        self._track.pop("outlook_state", None)
+
+    def snapshot(self):
+        """The engine as it is now, to continue from in another process (searching plans again)."""
+        scout, self.scout = self.scout, False
+        try:
+            return pickle.dumps(self, pickle.HIGHEST_PROTOCOL)
+        finally:
+            self.scout = scout
+
+    def _network_block(self, out, inp, summary, cfg):
+        return None if self.scout else super()._network_block(out, inp, summary, cfg)
+
     def _maybe_outlook(self, cfg, summary):
-        # the 7-day outlook (ensemble + profile comparison) costs ~30 s; off unless asked for
-        if self.outlook:
+        # the 7-day outlook (ensemble + profile comparison) takes a second or more; off unless asked for
+        if self.outlook and not self.scout:
             super()._maybe_outlook(cfg, summary)
         else:
             summary["outlook"] = None
@@ -505,129 +532,316 @@ def next_prediction(T, n_zones, step_s):
     return T[:n_zones, min(ahead, T.shape[1] - 1)].copy()
 
 
-def chronological_prefix(records, start=0):
-    while start in records:
-        start += 1
-    return start
+def run_one(eng, clk, Y, k, step_s, case, thermal=None):
+    """One engine cycle on replay time; returns (output, realized) with ``realized`` in thermal mode."""
+    now = START + k * step_s
+    clk["t"] = now
+    states_at(eng, now, Y, k, step_s, simcase.legacy_goals(case), case)
+    if thermal is not None:
+        thermal.update_states(Y, k)
+    out = eng.run_cycle()
+    if thermal is None or "error" in out:
+        return out, None
+    try:
+        return out, thermal.step(out, Y, k, float(Y["price"][k]))
+    except Exception as err:
+        return {"error": f"thermal replay: {err}"}, None
 
 
-def run_parallel(args, n, sc_name=None):
-    """Split the year over --workers independent worker processes (each its own engine instance),
-    merge their live JSONL fragments into args.live and sum the per-slice reports into args.out.
-    Only the contiguous chronological prefix is published; future cycles and plans stay buffered.
-    ``sc_name`` is the scenario label resolved in main() (workers are subprocesses, so it must be
-    passed in explicitly; without it the report build raised NameError after all workers finished).
-    """
-    import os
-    import subprocess
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    nw = max(1, min(args.workers, int((os.cpu_count() or 4) * 0.75), n))
-    edges = np.linspace(0, n, nw + 1).astype(int)
-    live_path = args.live or os.path.join(os.getcwd(), "replay_live.jsonl")
-    base = os.path.dirname(os.path.abspath(live_path)) or "."
-    parts = [os.path.join(base, f".live.part{w}.jsonl") for w in range(nw)]
-    reps = [os.path.join(base, f".report.part{w}.json") for w in range(nw)]
-    env = dict(os.environ)
-    pythonpath = [root, os.path.join(root, "src")]
-    if env.get("PYTHONPATH"):
-        pythonpath.append(env["PYTHONPATH"])
-    env["PYTHONPATH"] = os.pathsep.join(pythonpath)
-    procs = []
-    for w in range(nw):
-        cmd = replay_command(["--days", str(args.days), "--step-s", str(args.step_s),
-                              "--seed", str(args.seed), "--slice", f"{edges[w]}:{edges[w + 1] - edges[w]}",
-                              "--live", parts[w], "--out", reps[w]]) \
-              + (["--outlook"] if args.outlook else []) \
-              + (["--scenario", args.scenario] if getattr(args, "scenario", None) else [])
-        with open(os.path.join(base, f".worker{w}.log"), "w") as log:
-            procs.append(subprocess.Popen(cmd, cwd=base, env=env, stdout=log, stderr=subprocess.STDOUT))
-        print(f"[parallel] worker {w}: cycles {edges[w]}..{edges[w + 1] - 1}")
-    merged, plan_best, published = {}, None, 0
-    t_start = time.time()
-
-    def absorb():
-        nonlocal plan_best
-        for w in range(nw):
-            try:
-                for ln in open(parts[w]):
-                    ln = ln.strip()
-                    if not ln:
-                        continue
-                    try:
-                        r = json.loads(ln)
-                    except Exception:
-                        continue
-                    merged[r.get("k", len(merged))] = ln
-            except FileNotFoundError:
-                pass
-            try:
-                for ln in open(parts[w] + ".plan"):
-                    try:
-                        r = json.loads(ln)
-                        if plan_best is None or r.get("k", -1) > plan_best[0]:
-                            plan_best = (r.get("k", -1), ln if ln.endswith("\n") else ln + "\n")
-                    except Exception:
-                        pass
-            except FileNotFoundError:
-                pass
-
-    def flush():
-        nonlocal published
-        published = chronological_prefix(merged, published)
-        tmp = live_path + ".tmp"
-        with open(tmp, "w") as f:
-            for k in range(published):
-                f.write(merged[k] + "\n")
-        os.replace(tmp, live_path)
-        if plan_best is not None and plan_best[0] < published:
-            with open(live_path + ".plan", "w") as f:
-                f.write(plan_best[1])
-
-    while any(p.poll() is None for p in procs):
-        absorb()
-        flush()
-        print(f"[parallel] {published}/{n} cycles published, {len(merged) - published} buffered, "
-              f"{time.time() - t_start:.0f}s elapsed")
-        time.sleep(2)
-    absorb()
-    flush()
-    for p in procs:
-        p.wait()
-
-    rep = {"days": args.days, "step_s": args.step_s, "seed": args.seed, "cycles": n, "scenario": sc_name,
-           "workers": nw, "seconds": round(time.time() - t_start, 1), "parts": []}
-    ok = True
-    for w in range(nw):
+def cycle_result(eng, out, realized, Y, k, step_s, case, live=True):
+    """What one cycle leaves behind, as far as it follows from that cycle alone: the feed row, the
+    plan for the dashboard, the predicted temperatures, the KPIs and the failed invariants. Running
+    totals need the cycles before it and are added in order by the Publisher."""
+    now = START + k * step_s
+    if "error" in out:
+        return {"k": k, "error": out["error"], "row": {"k": k, "n": Y["n"], "t": round(now), "error": out["error"]}}
+    result = {"k": k, "kpi": out.get("kpi") or {}, "bad": check(out), "realized": realized}
+    if not live:
+        return result
+    n = Y["n"]
+    zone_names = [z["name"] for z in eng.house.get("zones", [])]
+    s = out.get("series") or {}
+    zsum = out.get("zones") or {}
+    bat0 = out.get("battery") or {}
+    ev0 = (out.get("extras") or {}).get("ev") or {}
+    try:
+        sp_now = [(zsum.get(nm) or {}).get("sp_now") for nm in zone_names]
+    except Exception:
+        sp_now = None
+    try:
+        lo_now = [float(np.asarray(s.get("lower"))[i][0]) for i in range(len(zone_names))] \
+            if s.get("lower") is not None else None
+        hi_now = [float(np.asarray(s.get("upper"))[i][0]) for i in range(len(zone_names))] \
+            if s.get("upper") is not None else None
+    except Exception:
+        lo_now = hi_now = None
+    row = result["row"] = {
+        "k": k, "n": n, "t": round(now + step_s) if realized else round(now), "step_s": step_s,
+        "t_out": round(float(Y["t_out"][k]), 2), "price": round(float(Y["price"][k]), 4),
+        "solar": round(float(Y["solar"][k]), 0), "base": round(float(Y["base"][k]), 0),
+        "ev": round(float(Y["ev"][k]), 0), "hp_off": bool(Y["hp_off"][k]),
+        "measured": realized["mpc"]["T"] if realized else out.get("measured"),
+        "setpoints": out.get("setpoints"),
+        "sp_plan": sp_now, "lower": lo_now, "upper": hi_now,
+        "sup_plan": out.get("sup_now"),
+        "P_plan": (s.get("P") or [None])[0] if s.get("P") else None,
+        "Tw_plan": (s.get("Tw") or [None])[0] if s.get("Tw") else None,
+        "soc_pct": round(float(Y["bat_soc"][k]) * 100, 1),
+        "ev_w": round(float(Y["ev"][k]), 0),
+        "hp_meas_w": round(float(Y["hp_w"][k]), 0),
+        "bat_p": round(float(Y["bat_p"][k]), 1),
+        "battery_w": (bat0.get("now") or {}).get("power_w"),
+        "grid_w": round(float(Y["grid"][k]), 0),
+        "fuse_w": FUSE_W,
+        "kpi": out.get("kpi"),
+        "incidents": len(eng._act.get("incidents") or []),
+        "cycle_s": eng._act.get("cycle_s"),
+        "gate_veto": out.get("gate_veto"),
+        "no_reading": out.get("no_reading"),
+        "case": {key: case[key] for key in ("schema_version", "case_id", "scenario")},
+        "case_sha256": simcase.case_digest(case),
+        "battery_telemetry": simcase.telemetry(case, bat0, now),
+        "ev_telemetry": simcase.ev_telemetry(case, ev0),
+        "goals": simcase.legacy_goals(case),
+    }
+    device_telemetry = simcase.capability_telemetry(case, out.get("extras"))
+    if device_telemetry:
+        row["device_telemetry"] = device_telemetry
+    # heat-pump performance from the plan series: P (el W), cop, Tw per horizon step
+    try:
+        P = np.asarray(s.get("P"), float) if s.get("P") is not None else None
+        cop_s = np.asarray(s.get("cop"), float) if s.get("cop") is not None else None
+        Tw = np.asarray(s.get("Tw"), float) if s.get("Tw") is not None else None
+        if P is not None and P.size:
+            row["hp_el_w"] = round(float(P.flat[0]), 1)
+            if cop_s is not None and cop_s.size:
+                row["cop_now"] = round(float(cop_s.flat[0]), 2)
+                row["hp_th_w"] = round(float(P.flat[0]) * float(cop_s.flat[0]), 1)
+        if Tw is not None and Tw.size:
+            row["tw_now"] = round(float(Tw.flat[0]), 1)
+        Pb = np.asarray(s.get("P_base"), float) if s.get("P_base") is not None else None
+        if Pb is not None and Pb.size:
+            row["hp_base_w"] = round(float(Pb.flat[0]), 1)
+            row["grid_base_w"] = round(float(Y["base"][k]) + float(Pb.flat[0])
+                                       + float(Y["ev"][k]) - float(Y["solar"][k]), 0)
+    except Exception:
+        pass
+    if realized is not None:
+        row.update({
+            "thermal_mode": "independent",
+            "base_measured": realized["base"]["T"],
+            "realized": realized,
+            "sup_plan": realized["mpc"]["sup"],
+            "hp_el_w": realized["mpc"]["hp_el_w"],
+            "hp_meas_w": realized["mpc"]["hp_el_w"],
+            "hp_th_w": realized["mpc"]["q"],
+            "hp_base_w": realized["base"]["hp_el_w"],
+            "grid_w": realized["mpc"]["P"],
+            "grid_base_w": realized["base"]["P"],
+            "cop_now": realized["mpc"]["cop"],
+            "tw_now": realized["mpc"]["Tw"],
+        })
+    result["measured"] = [(out.get("measured") or {}).get(nm) for nm in zone_names]
+    # the full plan horizon goes to a separate single-line file (the dashboard only needs the latest)
+    if s.get("T") is not None:
         try:
-            p = json.load(open(reps[w]))
+            Tarr = np.asarray(s["T"], float)
+            nz = len(zone_names)
+            result["predicted"] = next_prediction(Tarr, nz, step_s)
+            sparr = np.asarray(s["sp"], float) if s.get("sp") is not None else None
+            plan = {"k": k, "n": n, "t": round(now),
+                    "T_plan": [[round(float(v), 2) for v in Tarr[i, :]] for i in range(min(nz, Tarr.shape[0]))]}
+            if sparr is not None:
+                plan["sp_series"] = [[round(float(v), 2) for v in sparr[i, :]] for i in range(min(nz, sparr.shape[0]))]
+            heat = network_summary(out.get("network"))
+            if heat is not None:
+                plan["network"] = heat
+            if out.get("outlook") is not None:
+                plan["outlook"] = out["outlook"]
+            result["plan"] = plan
         except Exception:
-            p = {"ok": False, "violations": {"errors": [f"worker {w} produced no report"]}}
-            ok = False
-        rep["parts"].append(p)
-        for key in ("cost_plan", "cost_base", "under_kh"):
-            rep[key] = round(rep.get(key, 0.0) + float(p.get(key) or 0.0), 2)
-        rep.setdefault("violations", {})
-        for vk, vv in (p.get("violations") or {}).items():
-            rep["violations"].setdefault(vk, [])
-            if isinstance(vv, list):
-                rep["violations"][vk] += vv[:20]
-        ok = ok and bool(p.get("ok"))
-    rep["delta_cost_pct"] = round(100 * (rep.get("cost_plan", 0.0) - rep.get("cost_base", 0.0))
-                                 / max(rep.get("cost_base", 1e-9), 1e-9), 2)
-    rep["ok"] = ok and not any(rep["violations"].values())
-    for f in parts + [q + ".plan" for q in parts] + reps + \
-            ([] if not rep["ok"] else [os.path.join(base, f".worker{w}.log") for w in range(nw)]):
-        try:
-            os.remove(f)      # worker fragments are merged; logs are kept only when something failed
-        except FileNotFoundError:
             pass
-    with open(args.out, "w") as f:
-        json.dump(rep, f, indent=1)
-    with open(live_path, "a") as f:
-        f.write(json.dumps({"k": n, "n": n, "t": round(START + n * args.step_s), "done": True, "report": rep}) + "\n")
-    print(json.dumps({k: rep[k] for k in ("ok", "cost_plan", "cost_base", "delta_cost_pct", "seconds", "workers")},
-                     indent=1))
-    return 0 if rep["ok"] else 1
+    return result
+
+
+class Publisher:
+    """Takes the results in chronological order: running totals, the live feed and the report."""
+
+    def __init__(self, live, n, step_s):
+        self.n, self.step_s, self.live = n, step_s, live
+        self.feed = open(live, "w") if live else None
+        self.started = time.perf_counter()
+        self.violations = {"errors": [], "battery_power": [], "fuse": [], "backup": [], "comfort_lo": [],
+                           "comfort_hi": []}
+        self.plan_kpi = {"cost_plan": 0.0, "cost_base": 0.0, "under_kh": 0.0}      # sums over the plan horizons
+        self.total = dict(self.plan_kpi)                                           # realized in thermal mode
+        self.published = 0
+        self._predicted = None            # one-step-ahead prediction per zone (for residuals/RMSE)
+        self._squares, self._n_res = 0.0, 0
+
+    def add(self, results):
+        """Publish consecutive cycles; the plan file only moves with the last one."""
+        plan = None
+        lines = []
+        for r in results:
+            if "error" in r:
+                print(f"cycle {r['k']}: ERROR {r['error']}")
+                self.violations["errors"].append((r["k"], r["error"]))
+                lines.append(r["row"])
+            else:
+                realized = r["realized"]
+                for total, kpi in (("cost_plan", "cost_plan"), ("cost_base", "cost_base"), ("under_kh", "under_kh_plan")):
+                    self.plan_kpi[total] += float(r["kpi"].get(kpi) or 0.0)
+                self.total = dict(self.plan_kpi) if realized is None else {
+                    "cost_plan": float(realized["mpc"]["cost_cum"]), "cost_base": float(realized["base"]["cost_cum"]),
+                    "under_kh": float(realized["mpc"]["under_kh_cum"])}
+                if self.feed:
+                    digits = 2 if realized is None else 6
+                    r["row"].update({
+                        "cost_plan": round(self.total["cost_plan"], digits),
+                        "cost_base": round(self.total["cost_base"], digits),
+                        "viol": {name: len(where) for name, where in self.violations.items()},
+                        "elapsed_s": round(time.perf_counter() - self.started, 1), **self._residuals(r)})
+                    lines.append(r["row"])
+                    plan = r.get("plan") or plan
+                for name in r["bad"]:
+                    self.violations[name].append(r["k"])
+            self.published = r["k"] + 1
+            if r["k"] % 24 == 0:
+                print(f"cycle {r['k']}/{self.n}: cost_plan so far {self.total['cost_plan']:.2f} EUR vs base "
+                      f"{self.total['cost_base']:.2f} ({time.perf_counter() - self.started:.0f}s elapsed)", flush=True)
+        if self.feed:
+            self.feed.write("".join(json.dumps(line) + "\n" for line in lines))
+            self.feed.flush()
+            if plan is not None:
+                with open(self.live + ".plan.tmp", "w") as f:
+                    f.write(json.dumps(plan) + "\n")
+                os.replace(self.live + ".plan.tmp", self.live + ".plan")
+
+    def _residuals(self, r):
+        """Measured now minus what the previous cycle predicted for now, and the running RMSE per zone."""
+        before = self._predicted
+        if r.get("predicted") is not None:
+            self._predicted = r["predicted"]
+        if before is None:
+            return {}
+        res = [None if m is None or i >= len(before) else round(float(m) - float(before[i]), 3)
+               for i, m in enumerate(r["measured"])]
+        if all(v is None for v in res):
+            return {}
+        self._n_res += 1
+        self._squares = self._squares + np.array([0.0 if v is None else v * v for v in res])
+        return {"res": res, "rmse": [round(float(v), 3) for v in np.sqrt(self._squares / self._n_res)],
+                "rmse_all": round(float(np.sqrt(self._squares.sum() / (self._n_res * len(res)))), 3)}
+
+    def finish(self, args, scenario, workers, incidents, thermal=None):
+        """Write the report and the closing line of the feed; returns the report."""
+        self.violations["backup"] = [x for x in incidents if x.get("kind") in ("power_cut", "doubt")]
+        cost_plan, cost_base = self.total["cost_plan"], self.total["cost_base"]
+        report = {
+            "days": args.days, "step_s": args.step_s, "seed": args.seed, "cycles": self.published,
+            "scenario": scenario, "workers": workers,
+            "seconds": round(time.perf_counter() - self.started, 1),
+            "cost_plan": round(cost_plan, 2), "cost_base": round(cost_base, 2),
+            "delta_cost_pct": round(100 * (cost_plan - cost_base) / max(cost_base, 1e-9), 2),
+            "under_kh": round(self.total["under_kh"], 1),
+            "violations": {name: where if len(where) < 20 else where[:20] + ["..."]
+                           for name, where in self.violations.items()},
+            "ok": not any(self.violations.values()),
+        }
+        if thermal is not None:
+            report.update(thermal.report())
+            report["thermal"] = thermal.metadata()
+            report["plan_horizon_kpi"] = {
+                "cost_plan": round(self.plan_kpi["cost_plan"], 2),
+                "cost_base": round(self.plan_kpi["cost_base"], 2),
+                "under_kh": round(self.plan_kpi["under_kh"], 1),
+                "semantics": "optimizer-horizon KPI only; not realized cost, savings or comfort",
+            }
+        with open(args.out, "w") as f:
+            json.dump(report, f, indent=1)
+        if self.feed:
+            self.feed.write(json.dumps({"k": self.published, "n": self.n, "t": round(START + self.published * self.step_s),
+                                        "done": True, "report": report}) + "\n")
+            self.feed.close()
+        return report
+
+
+_WORKER = {}
+
+
+def _worker_start(year, step_s, outlook, live):
+    """Once per worker process: the same synthetic year, and a first engine that sets up the RC model."""
+    # a killed replay must not leave workers behind that wait for work forever
+    threading.Thread(target=lambda: (multiprocessing.parent_process().join(), os._exit(1)), daemon=True).start()
+    days, seed, scenario = year
+    ReplayEngine(outlook=outlook)
+    _WORKER.update(Y=synthetic_year(days, step_s, seed, price_profile=scenario_settings(scenario)[0]),
+                   step_s=step_s, live=live)
+
+
+def replay_day(snapshot, first, cases):
+    """The cycles of one day, from the engine as it was at the start of that day."""
+    eng, Y, step_s = pickle.loads(snapshot), _WORKER["Y"], _WORKER["step_s"]
+    results = []
+    with sim_clock() as clk:
+        for k, case in enumerate(cases, first):
+            out, _ = run_one(eng, clk, Y, k, step_s, case)
+            results.append(cycle_result(eng, out, None, Y, k, step_s, case, _WORKER["live"]))
+    return results, list(eng._act.get("incidents") or [])
+
+
+def replay_days(args, Y, workers, publish):
+    """Replay the year day by day on ``workers`` processes and publish the days in order.
+
+    The measurements do not depend on the plans here, so neither does the state a day starts from.
+    This process runs ahead through the year without the plan search (a scout) and hands each day,
+    with the engine as it stood that morning, to a worker. Every day therefore starts without the
+    previous day's plan as a first guess (and with --outlook without the previous outlook), for any
+    number of workers: the results are the same on one core and on many. Returns the incidents."""
+    step_s, n, live = args.step_s, Y["n"], bool(args.live)
+    per_day = max(1, int(round(86400 / step_s)))
+    eng = ReplayEngine(outlook=args.outlook)
+    eng.t0 = START
+    if workers == 1 and not args.outlook:       # nothing to hand out: the scout's state is the engine's own
+        with sim_clock() as clk:
+            for k in range(n):
+                if k % per_day == 0:
+                    eng.new_day()
+                case = load_case()
+                out, _ = run_one(eng, clk, Y, k, step_s, case)
+                publish([cycle_result(eng, out, None, Y, k, step_s, case, live)])
+        return eng._act.get("incidents") or []
+
+    eng.scout = True
+    incidents, waiting = [], deque()
+
+    def collect(wait):
+        nonlocal incidents
+        while waiting and (wait or waiting[0].done()):
+            results, incidents = waiting.popleft().result()
+            publish(results)
+            wait = False
+
+    pool = ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn"), initializer=_worker_start,
+                               initargs=((args.days, args.seed, args.scenario), step_s, args.outlook, live))
+    try:
+        with sim_clock() as clk:
+            for first in range(0, n, per_day):
+                eng.new_day()
+                snapshot = eng.snapshot()
+                cases = []
+                for k in range(first, min(first + per_day, n)):
+                    cases.append(load_case())
+                    run_one(eng, clk, Y, k, step_s, cases[-1])
+                    collect(wait=False)
+                waiting.append(pool.submit(replay_day, snapshot, first, cases))
+                collect(wait=len(waiting) >= 2 * workers)      # not further ahead: changed goals must show soon
+        while waiting:
+            collect(wait=True)
+    finally:
+        pool.shutdown(cancel_futures=True)
+    return incidents
 
 
 def main():
@@ -637,11 +851,9 @@ def main():
     ap.add_argument("--seed", type=int, default=20261213)
     ap.add_argument("--out", default="replay_report.json")
     ap.add_argument("--live", default=None,
-                    help="append one JSON line per cycle to this file (live dashboard feed, see bench/replay_live.html)")
-    ap.add_argument("--slice", default=None,
-                    help="start:count — replay only this slice of the year with global cycle indices (worker mode)")
+                    help="write one JSON line per cycle to this file (live dashboard feed, see bench/replay_live.html)")
     ap.add_argument("--workers", type=int, default=1,
-                    help="split the year over N parallel worker processes (~75%% of CPU), merge live+report")
+                    help="replay the days on N worker processes (at most 75%% of the CPUs); same results, sooner")
     ap.add_argument("--outlook", action="store_true", help="also run the hourly 7-day outlook (slow)")
     ap.add_argument("--thermal", action="store_true",
                     help="independent base/MPC RC-plant trajectories with realized electric KPIs; requires one worker")
@@ -649,244 +861,37 @@ def main():
                     help="named scenario from bench/data/days.json: its 24 h price profile replaces the "
                          "synthetic tariff (weather/solar/load stay synthetic). Default: synthetic tariff")
     args = ap.parse_args()
-    if args.thermal and (args.workers != 1 or args.slice is not None):
-        raise SystemExit("--thermal requires --workers 1 and no --slice: plant trajectories are path-dependent")
+    if args.thermal and args.workers != 1:
+        raise SystemExit("--thermal requires --workers 1: plant trajectories are path-dependent")
     if args.thermal and (args.step_s <= 0 or args.step_s % 900 != 0):
         raise SystemExit("--thermal requires --step-s to be a positive multiple of 900")
 
-    case = load_case()
-    args.scenario = args.scenario or case.get("scenario")
+    args.scenario = args.scenario or load_case().get("scenario")
     prof, sc_name = scenario_settings(args.scenario)
     if args.scenario:
         print(f"scenario {args.scenario} tags={sc_name['tags']} price: "
               f"min={prof.min():.3f} max={prof.max():.3f} mean={prof.mean():.3f} EUR/kWh")
 
     Y = synthetic_year(args.days, args.step_s, args.seed, price_profile=prof)
-    n = Y["n"]
-    if args.workers > 1 and args.slice is None:
-        raise SystemExit(run_parallel(args, n, sc_name))
-    start, count = (tuple(map(int, args.slice.split(":"))) if args.slice else (0, n))
-
-    eng = ReplayEngine(outlook=args.outlook)
-    t0 = START
-    eng.t0 = t0
-    thermal = ThermalReplay(eng, args.step_s) if args.thermal else None
-    eng.thermal_replay = thermal
-
-    violations = {"errors": [], "battery_power": [], "fuse": [], "backup": [], "comfort_lo": [], "comfort_hi": []}
-    cost_plan = cost_base = 0.0
-    plan_cost_plan = plan_cost_base = plan_under_kh = 0.0
-    under_kh = 0.0
-    t_start = time.perf_counter()
-    clock = sim_clock()
-    clk = clock.__enter__()
-    live_f = open(args.live, "w") if args.live else None
-    zone_names = [z["name"] for z in eng.house.get("zones", [])]
-    prev_T1 = None                      # one-step-ahead predicted T per zone (for residuals/RMSE)
-    ss_res = np.zeros(len(zone_names))
-    n_res = 0
-    for j in range(count):
-        k = start + j
-        now = t0 + k * args.step_s
-        clk["t"] = now
-        case = load_case()
-        goals = simcase.legacy_goals(case)
-        states_at(eng, now, Y, k, args.step_s, goals, case)
-        if thermal is not None:
-            thermal.update_states(Y, k)
-        out = eng.run_cycle()
-        realized = None
-        if thermal is not None and "error" not in out:
-            try:
-                realized = thermal.step(out, Y, k, float(Y["price"][k]))
-            except Exception as err:
-                out = {"error": f"thermal replay: {err}"}
-        if "error" in out:
-            print(f"cycle {k}: ERROR {out['error']}")
-            violations["errors"].append((k, out["error"]))
-            if live_f:
-                live_f.write(json.dumps({"k": k, "n": n, "t": round(now), "error": out["error"]}) + "\n")
-                live_f.flush()
-            continue
-        if live_f:   # one JSON line per cycle for the realtime dashboard
-            s = out.get("series") or {}
-            zsum = out.get("zones") or {}
-            bat0 = out.get("battery") or {}
-            ev0 = (out.get("extras") or {}).get("ev") or {}
-            try:
-                sp_now = [ (zsum.get(nm) or {}).get("sp_now") for nm in zone_names ]
-            except Exception:
-                sp_now = None
-            try:
-                lo_now = [float(np.asarray(s.get("lower"))[i][0]) for i in range(len(zone_names))] \
-                    if s.get("lower") is not None else None
-                hi_now = [float(np.asarray(s.get("upper"))[i][0]) for i in range(len(zone_names))] \
-                    if s.get("upper") is not None else None
-            except Exception:
-                lo_now = hi_now = None
-            kpi = out.get("kpi") or {}
-            current_cost_plan = float(realized["mpc"]["cost_cum"]) if realized else \
-                cost_plan + float(kpi.get("cost_plan") or 0.0)
-            current_cost_base = float(realized["base"]["cost_cum"]) if realized else \
-                cost_base + float(kpi.get("cost_base") or 0.0)
-            rec = {
-                "k": k, "n": n, "t": round(now + args.step_s) if realized else round(now), "step_s": args.step_s,
-                "t_out": round(float(Y["t_out"][k]), 2), "price": round(float(Y["price"][k]), 4),
-                "solar": round(float(Y["solar"][k]), 0), "base": round(float(Y["base"][k]), 0),
-                "ev": round(float(Y["ev"][k]), 0), "hp_off": bool(Y["hp_off"][k]),
-                "measured": realized["mpc"]["T"] if realized else out.get("measured"),
-                "setpoints": out.get("setpoints"),
-                "sp_plan": sp_now, "lower": lo_now, "upper": hi_now,
-                "sup_plan": out.get("sup_now"),
-                "P_plan": (s.get("P") or [None])[0] if s.get("P") else None,
-                "Tw_plan": (s.get("Tw") or [None])[0] if s.get("Tw") else None,
-                "soc_pct": round(float(Y["bat_soc"][k]) * 100, 1),
-                "ev_w": round(float(Y["ev"][k]), 0),
-                "hp_meas_w": round(float(Y["hp_w"][k]), 0),
-                "bat_p": round(float(Y["bat_p"][k]), 1),
-                "battery_w": (bat0.get("now") or {}).get("power_w"),
-                "grid_w": round(float(Y["grid"][k]), 0),
-                "fuse_w": FUSE_W,
-                "kpi": out.get("kpi"),
-                "cost_plan": round(current_cost_plan, 6 if realized else 2),
-                "cost_base": round(current_cost_base, 6 if realized else 2),
-                "viol": {kk: len(vv) for kk, vv in violations.items()},
-                "incidents": len(eng._act.get("incidents") or []),
-                "cycle_s": eng._act.get("cycle_s"),
-                "elapsed_s": round(time.perf_counter() - t_start, 1),
-                "gate_veto": out.get("gate_veto"),
-                "no_reading": out.get("no_reading"),
-                "case": {key: case[key] for key in ("schema_version", "case_id", "scenario")},
-                "case_sha256": simcase.case_digest(case),
-                "battery_telemetry": simcase.telemetry(case, bat0, now),
-                "ev_telemetry": simcase.ev_telemetry(case, ev0),
-                "goals": goals,
-            }
-            device_telemetry = simcase.capability_telemetry(case, out.get("extras"))
-            if device_telemetry:
-                rec["device_telemetry"] = device_telemetry
-            # heat-pump performance from the plan series: P (el W), cop, Tw per horizon step
-            try:
-                P = np.asarray(s.get("P"), float) if s.get("P") is not None else None
-                cop_s = np.asarray(s.get("cop"), float) if s.get("cop") is not None else None
-                Tw = np.asarray(s.get("Tw"), float) if s.get("Tw") is not None else None
-                if P is not None and P.size:
-                    rec["hp_el_w"] = round(float(P.flat[0]), 1)
-                    if cop_s is not None and cop_s.size:
-                        rec["cop_now"] = round(float(cop_s.flat[0]), 2)
-                        rec["hp_th_w"] = round(float(P.flat[0]) * float(cop_s.flat[0]), 1)
-                if Tw is not None and Tw.size:
-                    rec["tw_now"] = round(float(Tw.flat[0]), 1)
-                Pb = np.asarray(s.get("P_base"), float) if s.get("P_base") is not None else None
-                if Pb is not None and Pb.size:
-                    rec["hp_base_w"] = round(float(Pb.flat[0]), 1)
-                    rec["grid_base_w"] = round(float(Y["base"][k]) + float(Pb.flat[0])
-                                               + float(Y["ev"][k]) - float(Y["solar"][k]), 0)
-            except Exception:
-                pass
-            if realized is not None:
-                rec.update({
-                    "thermal_mode": "independent",
-                    "base_measured": realized["base"]["T"],
-                    "realized": realized,
-                    "sup_plan": realized["mpc"]["sup"],
-                    "hp_el_w": realized["mpc"]["hp_el_w"],
-                    "hp_meas_w": realized["mpc"]["hp_el_w"],
-                    "hp_th_w": realized["mpc"]["q"],
-                    "hp_base_w": realized["base"]["hp_el_w"],
-                    "grid_w": realized["mpc"]["P"],
-                    "grid_base_w": realized["base"]["P"],
-                    "cop_now": realized["mpc"]["cop"],
-                    "tw_now": realized["mpc"]["Tw"],
-                })
-            # one-step-ahead residuals + running RMSE per zone (previous cycle's T[:,1] vs measured now)
-            meas = out.get("measured") or {}
-            if prev_T1 is not None:
-                res = []
-                for i, nm in enumerate(zone_names):
-                    m = meas.get(nm)
-                    r = None if (m is None or i >= len(prev_T1)) else round(float(m) - float(prev_T1[i]), 3)
-                    res.append(r)
-                    if r is not None:
-                        ss_res[i] += r * r
-                if any(r is not None for r in res):
-                    n_res += 1
-                    rec["res"] = res
-                    rec["rmse"] = [round(float(np.sqrt(ss_res[i] / n_res)), 3) for i in range(len(zone_names))]
-                    rec["rmse_all"] = round(float(np.sqrt(ss_res.sum() / (n_res * len(zone_names)))), 3)
-            # full plan horizon goes to a separate single-line file (the dashboard only needs the latest)
-            if s.get("T") is not None:
-                try:
-                    Tarr = np.asarray(s["T"], float)
-                    nz = len(zone_names)
-                    predicted = next_prediction(Tarr, nz, args.step_s)
-                    if predicted is not None:
-                        prev_T1 = predicted
-                    sparr = np.asarray(s["sp"], float) if s.get("sp") is not None else None
-                    plan = {"k": k, "n": n, "t": round(now),
-                            "T_plan": [[round(float(v), 2) for v in Tarr[i, :]] for i in range(min(nz, Tarr.shape[0]))]}
-                    if sparr is not None:
-                        plan["sp_series"] = [[round(float(v), 2) for v in sparr[i, :]]
-                                             for i in range(min(nz, sparr.shape[0]))]
-                    heat = network_summary(out.get("network"))
-                    if heat is not None:
-                        plan["network"] = heat
-                    if out.get("outlook") is not None:
-                        plan["outlook"] = out["outlook"]
-                    with open(args.live + ".plan", "w") as pf:
-                        pf.write(json.dumps(plan) + "\n")
-                except Exception:
-                    pass
-            live_f.write(json.dumps(rec) + "\n")
-            live_f.flush()
-        kpi = out.get("kpi") or {}
-        plan_cost_plan += float(kpi.get("cost_plan") or 0.0)
-        plan_cost_base += float(kpi.get("cost_base") or 0.0)
-        plan_under_kh += float(kpi.get("under_kh_plan") or 0.0)
-        if realized is not None:
-            cost_plan = float(realized["mpc"]["cost_cum"])
-            cost_base = float(realized["base"]["cost_cum"])
-            under_kh = float(realized["mpc"]["under_kh_cum"])
-        else:
-            cost_plan = plan_cost_plan
-            cost_base = plan_cost_base
-            under_kh = plan_under_kh
-        for name in check(out):
-            violations[name].append(k)
-        if k % 24 == 0:
-            print(f"day {k // 24}: cost_plan so far {cost_plan:.2f} EUR vs base {cost_base:.2f} "
-                  f"({time.perf_counter() - t_start:.0f}s elapsed)", flush=True)
-    clock.__exit__(None, None, None)
-
-    inc = eng._act.get("incidents") or []
-    violations["backup"] = [x for x in inc if x.get("kind") in ("power_cut", "doubt")]
-    report = {
-        "days": args.days, "step_s": args.step_s, "seed": args.seed, "cycles": count,
-        "scenario": sc_name,
-        "slice": [start, start + count],
-        "seconds": round(time.perf_counter() - t_start, 1),
-        "cost_plan": round(cost_plan, 2), "cost_base": round(cost_base, 2),
-        "delta_cost_pct": round(100 * (cost_plan - cost_base) / max(cost_base, 1e-9), 2),
-        "under_kh": round(under_kh, 1),
-        "violations": {k: (v if not isinstance(v, list) or len(v) < 20 else v[:20] + ["..."]) for k, v in violations.items()},
-        "ok": not any(violations.values()),
-    }
-    if thermal is not None:
-        report.update(thermal.report())
-        report["thermal"] = thermal.metadata()
-        report["plan_horizon_kpi"] = {
-            "cost_plan": round(plan_cost_plan, 2),
-            "cost_base": round(plan_cost_base, 2),
-            "under_kh": round(plan_under_kh, 1),
-            "semantics": "optimizer-horizon KPI only; not realized cost, savings or comfort",
-        }
-    with open(args.out, "w") as f:
-        json.dump(report, f, indent=1)
-    if live_f:
-        if not args.slice:   # the parallel orchestrator writes the merged done line
-            live_f.write(json.dumps({"k": start + count, "n": n, "t": round(t0 + (start + count) * args.step_s),
-                                     "done": True, "report": report}) + "\n")
-        live_f.close()
+    workers = max(1, min(args.workers, int((os.cpu_count() or 4) * 0.75), Y["n"]))
+    publisher = Publisher(args.live, Y["n"], args.step_s)
+    thermal, incidents = None, []
+    if args.thermal:                      # each cycle needs the temperatures the previous plan led to
+        eng = ReplayEngine(outlook=args.outlook)
+        eng.t0 = START
+        thermal = eng.thermal_replay = ThermalReplay(eng, args.step_s)
+        with sim_clock() as clk:
+            for k in range(Y["n"]):
+                case = load_case()
+                out, realized = run_one(eng, clk, Y, k, args.step_s, case, thermal)
+                publisher.add([cycle_result(eng, out, realized, Y, k, args.step_s, case, bool(args.live))])
+        incidents = eng._act.get("incidents") or []
+    else:
+        try:
+            incidents = replay_days(args, Y, workers, publisher.add)
+        except BrokenExecutor as err:     # a worker was killed (memory?): report what there is, and that it failed
+            publisher.violations["errors"].append((publisher.published, f"worker process died: {err}"))
+    report = publisher.finish(args, sc_name, workers, incidents, thermal)
     print(json.dumps(report, indent=1))
     raise SystemExit(0 if report["ok"] else 1)
 

@@ -1,10 +1,12 @@
 """Entry point for the standalone replay UI and its internal workers."""
+import multiprocessing
 import sys
 
 from bench.runtime import INTERNAL_REPLAY
 
 
 def main():
+    multiprocessing.freeze_support()      # a replay worker starts this same executable
     if INTERNAL_REPLAY in sys.argv[1:]:
         from bench import replay
         sys.argv = [sys.argv[0], *[arg for arg in sys.argv[1:] if arg != INTERNAL_REPLAY]]
