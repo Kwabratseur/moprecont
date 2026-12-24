@@ -519,7 +519,9 @@ def states_at(eng, now, Y, i, step_s, goals, case=None):
     if home is not None:                      # the size of the battery belongs to the house, how to use it to the case
         if home["battery_kwh"]:
             eng.cfg.update(battery_capacity_kwh=home["battery_kwh"],
-                           **{k: min(eng.cfg[k], eng.bat_w) for k in ("battery_max_w", "battery_max_discharge_w")})
+                           # a case that says nothing about the power has the standard 5 kW in it: then the house decides
+                           **{k: eng.bat_w if eng.cfg[k] == BATTERY_MAX_W else min(eng.cfg[k], eng.bat_w)
+                              for k in ("battery_max_w", "battery_max_discharge_w")})
         else:
             for key in [k for k in eng.cfg if k.startswith("battery_")]:
                 eng.cfg.pop(key)

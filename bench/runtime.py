@@ -1,5 +1,7 @@
 """Subprocess commands that work both from Python and a frozen executable."""
 import os
+import re
+import ssl
 import subprocess
 import sys
 
@@ -9,6 +11,33 @@ INTERNAL_HOUSE = "--internal-house"
 INTERNAL_MCP = "--internal-mcp"
 MODULES = {INTERNAL_REPLAY: "bench.replay", INTERNAL_BOPTEST: "bench.run_boptest",
            INTERNAL_HOUSE: "bench.local_house", INTERNAL_MCP: "bench.mcp_server"}
+
+
+# where Linux distributions and macOS keep their certificates in one file; Fedora, Debian, openSUSE, Alpine and macOS
+CERTIFICATES = ("/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem", "/etc/pki/tls/certs/ca-bundle.crt",
+                "/etc/ssl/certs/ca-certificates.crt", "/etc/ssl/ca-bundle.pem", "/etc/ssl/cert.pem")
+
+
+def find_certificates(places=CERTIFICATES):
+    """Make https work in a frozen program; returns the file it now uses, or None when nothing had to change.
+
+    A frozen Python looks for certificates where the computer that built it keeps them (Ubuntu), and finds
+    nothing on Fedora or a Mac. This computer's own file comes first, it can hold the user's own authority;
+    the list inside the package is the last resort. The workers inherit the choice through the environment."""
+    if os.name == "nt":                                     # Python asks Windows itself
+        return None
+    used = ssl.get_default_verify_paths()
+    if used.cafile or used.capath and any(re.fullmatch(r"[0-9a-f]{8}\.\d+", name) for name in os.listdir(used.capath)):
+        return None
+    found = next((place for place in places if os.path.isfile(place)), None)
+    if not found:
+        try:
+            import certifi
+        except ImportError:
+            return None
+        found = certifi.where()
+    os.environ["SSL_CERT_FILE"] = found
+    return found
 
 
 def _module_command(internal_flag, args):

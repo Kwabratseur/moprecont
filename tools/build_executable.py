@@ -37,6 +37,8 @@ def main():
         "--paths", str(root / "src"), "--paths", str(root),
         "--add-data", f"{root / 'bench' / 'data'}{separator}bench/data",
     ]
+    if args.kind in ("mcp", "app"):
+        command += ["--hidden-import", "certifi", "--collect-data", "certifi"]       # these two download buildings
     if args.kind in ("replay", "app"):
         command += ["--add-data", f"{root / 'bench' / 'replay_live.html'}{separator}bench"]
     if args.kind in ("mcp", "app"):

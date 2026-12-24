@@ -253,7 +253,9 @@ def settings(states, model):
                 out[entity] = probe[entity][0]
         except CallError:
             continue
-    out["switch.mpc_heating_active"] = "on"                       # the copy runs with HeatMind; its twin runs without
+    # the copy runs with HeatMind (its twin without), and the wishes it lives by are the ones after the correction for
+    # what the air feels like and with somebody at home: neither may be taken off a second time
+    out.update({"switch.mpc_heating_active": "on", "switch.mpc_heating_presence_override": "on", "number.mpc_heating_felt_weight": "0"})
     return out
 
 

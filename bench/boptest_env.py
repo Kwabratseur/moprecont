@@ -29,6 +29,7 @@ import shutil
 import sys
 import tarfile
 import tempfile
+import urllib.parse
 import urllib.request
 import zipfile
 
@@ -234,6 +235,16 @@ def _preload_libs(lib_dir):
                 pass
 
 
+def _download(url, target, what):
+    """Fetch one file; a failure says what could not be fetched, from where, and that the test can run again."""
+    try:
+        urllib.request.urlretrieve(url, target)
+    except OSError as err:                                  # URLError, HTTPError, a time-out, a broken connection
+        raise RuntimeError(f"could not download {what} from {urllib.parse.urlsplit(url).hostname}: "
+                           f"{getattr(err, 'reason', None) or err}. It is needed once; check the connection and run "
+                           "the test again.") from err
+
+
 def ensure_spawn(testcase, cache_dir=None):
     """Put ``spawn`` on PATH for a building with EnergyPlus inside; downloads it (48 MB) once, checksum and all."""
     if not TESTCASES[testcase].get("spawn") or shutil.which("spawn"):
@@ -245,7 +256,7 @@ def ensure_spawn(testcase, cache_dir=None):
         with tempfile.TemporaryDirectory(prefix="spawn.", dir=cache_dir) as tmp:
             part = os.path.join(tmp, "download")
             print("downloading EnergyPlus for this building (once) ...", flush=True)
-            urllib.request.urlretrieve(SPAWN_URL, part)
+            _download(SPAWN_URL, part, "EnergyPlus")
             with open(part, "rb") as f:
                 if hashlib.file_digest(f, "sha256").hexdigest() != SPAWN_SHA256:
                     raise RuntimeError(f"{SPAWN_URL} is not the file this version was tested with")
@@ -341,7 +352,7 @@ def ensure_fmu(testcase, cache_dir=None):
     with tempfile.TemporaryDirectory(prefix=testcase + ".", dir=cache_dir) as tmp:
         if not os.path.exists(fmu_path):
             part = os.path.join(tmp, "download")
-            urllib.request.urlretrieve(FMU_URL.format(testcase=testcase), part)
+            _download(FMU_URL.format(testcase=testcase), part, f"the building {testcase}")
             os.replace(part, fmu_path)
         ready = os.path.join(tmp, "case")
         with zipfile.ZipFile(fmu_path) as z:

@@ -110,16 +110,18 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
-  fedora:                                           # install the RPM on a real Fedora and open it there
+  fedora:                                           # install the RPM on a real Fedora, use it there and open it
     needs: package
     runs-on: ubuntu-latest
     container: fedora:latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: heatmind-lab-linux
-      - run: dnf install -y -q ./*.rpm xorg-x11-server-Xvfb
+      - run: dnf install -y -q ./*.rpm xorg-x11-server-Xvfb python3
+      - run: python3 tools/smoke_app.py "$(find /opt -name moprecont-app -type f)"      # downloads and runs a BOPTEST building
       - run: |
           Xvfb :99 -screen 0 1500x950x24 & sleep 2
           DISPLAY=:99 heatmind-lab --no-sandbox --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader --smoke="$PWD/smoke-fedora.png" || { cat smoke-fedora.log; exit 1; }

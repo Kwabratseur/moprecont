@@ -15,8 +15,10 @@ def main():
     if len(sys.argv) != 2:
         raise SystemExit("usage: python tools/smoke_app.py /path/to/moprecont-app")
     executable = Path(sys.argv[1]).resolve()
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("PYTHON", "MOPRECONT"))}      # as on a clean computer
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("PYTHON", "MOPRECONT", "SSL_CERT"))}      # as on a clean computer
     with tempfile.TemporaryDirectory(prefix="heatmind-lab-", ignore_cleanup_errors=True) as data:
+        subprocess.run([str(executable), "--get-pages", "--data", data], env=env, check=True, timeout=120)
+        print("[smoke] https works", flush=True)                  # the certificates of this computer are found
         app = subprocess.Popen([str(executable), "--no-browser", "--with-parent", "--data", data], env=env,
                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         try:
