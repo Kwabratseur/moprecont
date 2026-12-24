@@ -199,7 +199,8 @@ def _fetch(url, cache):
     return len(os.listdir(os.path.join(root, "binaries"))), os.path.getsize(os.path.join(root, "resources", "last.csv"))
 
 
-def test_processes_that_start_together_all_get_a_complete_case(tmp_path):
+def test_processes_that_start_together_all_get_a_complete_case(tmp_path, monkeypatch):
+    monkeypatch.setattr(boptest_env, "FMU_URL", boptest_env.FMU_URL)            # _fetch also runs in this process: put it back
     with zipfile.ZipFile(tmp_path / "wrapped.fmu", "w") as z:
         for i in range(300):
             z.writestr(f"binaries/{i}.so", b"x" * 2000)
