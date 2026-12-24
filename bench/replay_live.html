@@ -158,8 +158,9 @@
       <label class="switch" title="Independent base/MPC RC plants with realized electric KPIs; selects one worker and requires a 900 s multiple step"><input id="in-thermal" type="checkbox">Real comparison (two houses)</label>
       <label>Refresh<select id="sel-speed"><option value="250">0.25 s</option><option value="500">0.5 s</option><option value="1000" selected>1 s</option><option value="2000">2 s</option><option value="5000">5 s</option></select></label>
       <button id="btn-restart" class="btn primary" type="button">⟳ Start new run</button>
+      <button id="btn-later" class="btn" type="button">+ After the running one</button>
     </div>
-    <div class="note">“Real comparison” simulates the same house twice, with and without MPC, so cost and comfort are really comparable. Without it both share one temperature and the figures are plan figures, not savings. Starting a run replaces the current one.</div>
+    <div class="note">“Real comparison” simulates the same house twice, with and without MPC, so cost and comfort are really comparable. Without it both share one temperature and the figures are plan figures, not savings. Starting a new run replaces the current one; “After the running one” lets it finish first.</div>
     <span id="simstat">…</span>
   </div>
 </header>
@@ -379,8 +380,9 @@ moprecont-replay --mcp-data ./mcp-runtime --data ./replay-runtime</pre>
       <div class="note">Pick up to four scenarios to run them one after another with the settings above.</div>
       <div id="b-sweep-chips" class="chips"></div>
       <select id="b-sweep-scenarios" multiple hidden aria-label="Select one to four scenarios for a sweep with the shared form settings"></select>
-      <p><button id="b-sweep" class="btn" type="button" disabled>▶ Start these scenarios</button></p></details>
+      <p><button id="b-sweep" class="btn" type="button" disabled>▶ Start these scenarios</button> <button id="b-everywhere" class="btn" type="button" disabled>+ This scenario in every building</button></p></details>
     </form>
+    <div id="b-queue" class="note" hidden></div>
     <div id="b-status" class="note" aria-live="polite">No BOPTEST job selected.</div>
     <div id="b-kpis"></div>
     <div id="b-gate-result" class="note"></div>
@@ -605,12 +607,14 @@ $("btn-pause").onclick = async () => { try { await fetch(simPaused ? "/api/resum
 $("in-thermal").addEventListener("change", () => {
   if ($("in-thermal").checked) $("in-workers").value = 1;
 });
+const runParams = () => new URLSearchParams({
+  days: $("in-days").value, step_s: $("in-step-s").value, seed: $("in-seed").value,
+  workers: $("in-workers").value, outlook: $("in-outlook").checked ? "true" : "false",
+  thermal: $("in-thermal").checked ? "true" : "false",
+});
+$("btn-later").onclick = () => queueTests({ kind: "replay", query: String(runParams()) }, text => { $("simstat").textContent = text; });
 $("btn-restart").onclick = async () => {
-  const params = new URLSearchParams({
-    days: $("in-days").value, step_s: $("in-step-s").value, seed: $("in-seed").value,
-    workers: $("in-workers").value, outlook: $("in-outlook").checked ? "true" : "false",
-    thermal: $("in-thermal").checked ? "true" : "false",
-  });
+  const params = runParams();
   $("simstat").textContent = "restarting run…";
   try {
     const response = await fetch("/api/restart?" + params, { method: "POST" });
@@ -830,10 +834,38 @@ async function boptestRequest(path, options = {}) {
 function updateBoptestButton() {
   $("b-offline").hidden = boptestConnected; $("b-form").hidden = !boptestConnected;
   const busy = boptestStarting || boptestJob !== null;
-  $("b-run").disabled = !boptestConnected || busy;
-  $("b-sweep").disabled = !boptestConnected || !boptestSweepConnected || busy;
+  $("b-run").disabled = !boptestConnected || boptestStarting;
+  $("b-sweep").disabled = !boptestConnected || !busy && !boptestSweepConnected || boptestStarting;
+  $("b-everywhere").disabled = !boptestConnected || boptestStarting;
   $("b-stop").hidden = !boptestJob;
-  $("b-run").textContent = boptestJob ? "● Running…" : boptestStarting ? "Starting…" : "▶ Start";
+  $("b-run").textContent = boptestJob ? "+ Add to the queue" : boptestStarting ? "Starting…" : "▶ Start";
+  $("b-sweep").textContent = boptestJob ? "+ Add these scenarios to the queue" : "▶ Start these scenarios";
+}
+// what waits: the tests start one after another by themselves, also with this page closed
+async function queueTests(body, said) {
+  try {
+    const { waiting } = await boptestRequest("/api/queue/add", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    said(`In the queue: ${waiting.length} ${waiting.length === 1 ? "test waits" : "tests wait"}.`); setTimeout(followQueue, 1200);
+  } catch (e) { said(`not added: ${e.message}`); }
+}
+let queueKey = "", queueTimer = 0;
+async function followQueue() {
+  clearTimeout(queueTimer);
+  try {
+    const { waiting, running } = await (await fetch("/api/activity")).json(), key = JSON.stringify(waiting);
+    if (key !== queueKey) {
+      queueKey = key; const box = $("b-queue"), list = waiting.filter(w => w.kind === "boptest"); box.hidden = !list.length; box.textContent = "";
+      if (list.length) {
+        box.append(`${list.length} ${list.length === 1 ? "test waits" : "tests wait"} `);
+        const drop = (text, id) => { const b = document.createElement("button"); b.type = "button"; b.className = "btn"; b.textContent = text; b.onclick = async () => { try { await boptestRequest("/api/queue/remove", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(id ? { id } : {}) }); } catch (e) { $("b-status").textContent = e.message; } followQueue(); }; return b; };
+        for (const w of list) { const row = document.createElement("div"); row.append(`${w.what}${w.name ? ", " + w.name : ""} `, drop("Remove", w.id)); box.append(row); }
+      }
+    }
+    const job = running.find(r => r.kind === "boptest" && r.job);
+    if (job && !boptestJob && !boptestStarting) { boptestJob = job.job; boptestPollCount = 0; boptestProgress = ""; updateBoptestButton(); pollBoptestJob(); }      // the next one of the queue began
+    if (!waiting.length && !running.length) return;
+  } catch (e) { /* the next time */ }
+  queueTimer = setTimeout(followQueue, 3000);
 }
 // boptest_<period>_<prices> is one of BOPTEST's own tests, with a window of its own
 const boptestOfficial = name => /^boptest_(peak|typical)_heat_day_(.+)$/.exec(name || "");
@@ -1188,8 +1220,13 @@ async function startBoptestJob(path, payload) {
   updateBoptestButton();
   if (boptestJob) pollBoptestJob();
 }
+const queueBoptest = configs => queueTests({ kind: "boptest", tests: configs.map(config => ({ config, name: boptestLabel(config.scenario) })) }, text => { $("b-status").textContent = text; });
 $("b-run").onclick = () => {
-  if ($("b-form").reportValidity()) startBoptestJob("/api/boptest/run", boptestPayload());
+  if (!$("b-form").reportValidity()) return;
+  if (boptestJob) queueBoptest([boptestPayload()]); else startBoptestJob("/api/boptest/run", boptestPayload());
+};
+$("b-everywhere").onclick = () => {
+  if ($("b-form").reportValidity()) queueBoptest(Array.from($("b-testcase").options).map(o => ({ ...boptestPayload(), testcase: o.value })));
 };
 $("b-sweep").onclick = () => {
   if (!$("b-form").reportValidity()) return;
@@ -1198,6 +1235,7 @@ $("b-sweep").onclick = () => {
     $("b-status").textContent = "select 1–4 scenarios for the sweep";
     return;
   }
+  if (boptestJob) { queueBoptest(scenarios.map(scenario => boptestPayload(scenario))); return; }
   startBoptestJob("/api/boptest/sweep", {
     testcase: $("b-testcase").value,
     variants: scenarios.map(scenario => { const { testcase, ...variant } = boptestPayload(scenario); return variant; }),
@@ -1989,7 +2027,7 @@ updatePlaybackControls([]);
 setInterval(playbackTick, 100);
 window.RESEARCH = { name: "", get at() { return (playbackIndex == null ? data[data.length - 1] : data[playbackIndex])?.t || null; } };
 if (TEST) openTest();
-else { poll(); pollStatus(); loadGoals(); loadBoptestOptions(); refreshBoptestRuns(); }
+else { poll(); pollStatus(); loadGoals(); loadBoptestOptions(); refreshBoptestRuns(); followQueue(); }
 if (APP) { $("b-stored").hidden = true; $("b-stored").removeAttribute("data-tabs"); $("b-library").hidden = false; $("b-library").querySelector("button").onclick = () => APP.open("library"); }
 </script>
 </body>

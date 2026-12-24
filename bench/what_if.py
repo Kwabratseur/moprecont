@@ -21,9 +21,13 @@ import time
 
 import numpy as np
 
-from bench import houses, local_house as L, real_house, replay as R
-from bench.scenarios import list_scenarios
-from moprecont.core import mpc_core as mc
+from bench import engines
+if __name__ == "__main__" or os.environ.get(engines.VARIABLE):
+    engines.from_environment()                # another version of the controller, before anything of it is loaded
+import moprecont  # noqa: E402
+from bench import houses, local_house as L, real_house, replay as R  # noqa: E402
+from bench.scenarios import list_scenarios  # noqa: E402
+from moprecont.core import mpc_core as mc  # noqa: E402
 
 STEP, DAY = real_house.STEP, real_house.DAY
 SETTLE = 24                              # quarters the copy needs to find the heat in floors and walls
@@ -47,9 +51,12 @@ def number(raw, key, lo, hi, default=None):
 
 # ------------------------------------------------------------------ what can change
 def check_change(raw):
-    """The change of a run, complete and checked: {house, controls, wish_k, contract}."""
-    if not isinstance(raw, dict) or set(raw) - {"house", "controls", "wish_k", "contract"}:
+    """The change of a run, complete and checked: {house, controls, wish_k, contract, engine}."""
+    if not isinstance(raw, dict) or set(raw) - {"house", "controls", "wish_k", "contract", "engine"}:
         raise WhatIfError("unknown change")
+    engine = raw.get("engine")
+    if engine is not None and (not isinstance(engine, str) or not engines.OWN.fullmatch(engine)):
+        raise WhatIfError("unknown version of the controller")
     fields, controls, deal = raw.get("house") or {}, raw.get("controls") or {}, raw.get("contract") or {"kind": "same"}
     if not isinstance(fields, dict) or set(fields) - FIELDS:
         raise WhatIfError("this cannot change in a house")
@@ -65,6 +72,8 @@ def check_change(raw):
         raise WhatIfError("net must be true or false")
     if deal.get("net"):
         out["contract"]["net"] = True
+    if engine:
+        out["engine"] = engine
     return out
 
 
@@ -438,7 +447,8 @@ def run(spec, out_dir, start=None, house=None, lang="en", controls=None):
     twin = copy_.twin_file()
     twin["rows"] = rows
     status = {"twin": copy_.twin(), "t": copy_.now(), "step_s": STEP, "seed": copy_.seed, "scenario": copy_.scenario}
-    result = {"twin": twin, "status": status, "house": getattr(copy_, "shown", copy_.house), "controls": {k: v[0] for k, v in copy_.controls.items()}, "measured": copy_.measured()}
+    result = {"twin": twin, "status": status, "house": getattr(copy_, "shown", copy_.house), "controls": {k: v[0] for k, v in copy_.controls.items()}, "measured": copy_.measured(),
+              "engine": moprecont.__version__}
     L.write_json(os.path.join(out_dir, "result.json"), L.clean(result))
     tell(True)
     return result

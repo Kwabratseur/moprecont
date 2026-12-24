@@ -27,9 +27,11 @@ from bench.house_ui import FILES as HOUSE_FILES, HouseBook, HouseRunner
 from bench.library import KEEP_S, Library, LibraryError, now, reason
 from bench.mcp_common import DEFAULT_DATA as MCP_DEFAULT_DATA
 from bench.runtime import replay_command
+from bench import share
 from bench.scenarios import list_scenarios
+from bench.waiting import QueueError, Waiting
 from bench.what_if_ui import WhatIfs
-from moprecont import simcase
+from moprecont import __version__, simcase
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BENCH = os.path.dirname(os.path.abspath(__file__))
@@ -47,6 +49,7 @@ HA = None
 BOOK = None
 LIBRARY = None
 WHATIF = None
+QUEUE = None
 APP = os.path.join(BENCH, "app.html")
 HOUSES_UI = os.path.join(BENCH, "houses.html")
 LIBRARY_UI = os.path.join(BENCH, "library.html")
@@ -274,7 +277,7 @@ def activity():
     now_ = boptest_now()
     if now_.get("running"):
         job = next((j for j in list(BOPTEST.jobs.values()) if j["job_id"] == BOPTEST.active), None) or {}
-        out = {"kind": "boptest", "id": now_.get("run_id"), "name": job.get("name") or "", "part": None, "left_s": None, "paused": False}
+        out = {"kind": "boptest", "id": now_.get("run_id"), "job": BOPTEST.active, "name": job.get("name") or "", "part": None, "left_s": None, "paused": False}
         try:
             card = LIBRARY.card(out["id"])
             out.update(case=card["case"], scenario=card["scenario"])
@@ -293,7 +296,59 @@ def activity():
     what_if = WHATIF and WHATIF.busy()
     if what_if:
         running.append(what_if)
-    return {"running": running, "ended": Follow.ended, "seq": Follow.seq}
+    return {"running": running, "waiting": QUEUE.list() if QUEUE else [], "ended": Follow.ended, "seq": Follow.seq}
+
+
+# ---------------------------------------------------------------- the tests that wait
+def replay_free():
+    return CTL.proc is None or CTL.proc.poll() is not None
+
+
+def boptest_free():
+    if BOPTEST is None or BOPTEST.active is not None:
+        return False
+    Follow.seen = (0.0, {})                                         # ask again: somebody else can use the server too
+    return not boptest_now().get("running")
+
+
+def replay_order(settings, scenario, case, house, own_rooms):
+    """Everything a replay needs, as it is now: what changes on the pages meanwhile does not change it."""
+    return {"settings": settings, "scenario": scenario, "case": case, "house": house, "own_rooms": own_rooms}
+
+
+def begin_replay(order, name=""):
+    with CTL.lock:
+        stop_replay()                                               # stores the present one with its own goals
+        case = dict(order["case"])
+        case["scenario"] = order["scenario"]
+        write_case(case)
+        apply_settings(order["settings"])
+        CTL.scenario = None
+        start_replay(order["settings"]["workers"], house=order["house"], name=name, own_rooms=order["own_rooms"])
+
+
+def queue_post(action, raw):
+    """add: {kind: "boptest", tests: [{config, name}]} or {kind: "replay", query, name}; remove: {id}, or everything."""
+    if action == "remove":
+        return {"removed": QUEUE.remove(raw.get("id")), "waiting": QUEUE.list()}
+    if action != "add":
+        raise ValueError("unknown action")
+    label = lambda value: " ".join(str(value or "").split())[:80]
+    if raw.get("kind") == "boptest":
+        tests = raw.get("tests")
+        if not isinstance(tests, list) or not tests or not all(isinstance(t, dict) for t in tests):
+            raise QueueError("tests must be a list")
+        orders = [(config, label(t.get("name")), config["testcase"]) for t in tests for config in [BOPTEST.check(t.get("config"))]]
+    elif raw.get("kind") == "replay":
+        settings = restart_settings(parse_qs(str(raw.get("query") or ""), keep_blank_values=True))
+        house = BOOK.current() if BOOK.chosen() else None
+        case = read_case()
+        orders = [(replay_order(settings, CTL.scenario or case.get("scenario"), case, house, not house), label(raw.get("name")), settings["days"])]
+    else:
+        raise QueueError("unknown kind of test")
+    QUEUE.add(raw["kind"], orders)
+    log_ctl("queue", kind=raw["kind"], count=len(orders))
+    return {"waiting": QUEUE.list()}
 
 
 def again(raw):
@@ -311,6 +366,9 @@ def again(raw):
         config = {k: v for k, v in {**config, **changes}.items() if k in BOPTEST_ARGUMENT_KEYS and v is not None}
         if "scenario" in changes:                                   # the days belong to the scenario, unless they were asked for
             config = {k: v for k, v in config.items() if k not in ("start_day", "ident_days", "eval_days", "gate") or k in changes}
+        if BOPTEST.active is not None:
+            QUEUE.add("boptest", [(BOPTEST.check(config), name, config["testcase"])])
+            return {"kind": "boptest", "queued": True}
         return {"kind": "boptest", **BOPTEST.start(config, name)}
     if set(changes) - {"days", "step_s", "seed", "scenario", "thermal", "outlook"}:
         raise LibraryError("unknown setting")
@@ -335,14 +393,11 @@ def again(raw):
         return {"kind": "twin"}
     wanted = {k: [str(config[k])] for k in ("days", "step_s", "seed", "outlook", "thermal") if config.get(k) is not None}
     settings = restart_settings({**wanted, "workers": ["1" if config.get("thermal") else str(CTL.workers or os.cpu_count() or 4)]})
-    with CTL.lock:
-        stop_replay()                                               # stores the present one with its own goals
-        goals = simcase.normalize_case(case) if case else read_case()
-        goals["scenario"] = scenario
-        write_case(goals)
-        apply_settings(settings)
-        CTL.scenario = None
-        start_replay(settings["workers"], house=house, name=name, own_rooms=not house)
+    order = replay_order(settings, scenario, simcase.normalize_case(case) if case else read_case(), house, not house)
+    if not replay_free():
+        QUEUE.add("replay", [(order, name, settings["days"])])
+        return {"kind": "replay", "queued": True}
+    begin_replay(order, name)
     return {"kind": "replay"}
 
 
@@ -355,6 +410,8 @@ def library_post(action, raw):
         return LIBRARY.delete(raw)
     if action == "again":
         return again(raw)
+    if action == "import":
+        return {"ids": share.unpack(LIBRARY, raw)}
     if action == "keep-twin":
         if not HOUSE.running():
             raise LibraryError("the simulated house is not running")
@@ -371,6 +428,8 @@ def library_get(action, query):
         return LIBRARY.get(query.get("id", [""])[0])
     if action == "/compare":
         return LIBRARY.compare(ids)
+    if action == "/share":
+        return share.pack(LIBRARY, ids, "Kamer" if query.get("lang") == ["nl"] else "Room")
     if action == "/series":
         return LIBRARY.series(ids, _query_number(query, "points", 600, integer=True))
     raise LibraryError("unknown endpoint")
@@ -699,8 +758,16 @@ class H(BaseHTTPRequestHandler):
                 return self._json({"error": str(exc)}, 502)
         if path.startswith("/local/house/") and path[13:] in HOUSE_FILES:
             return self._file(HOUSE.file(path[13:]), "application/json")
+        if path == "/api/whatif/engines":                             # this one looks at PyPI, so only when it is asked for
+            try:
+                published, error = WHATIF.engines.published(), None
+            except ValueError as exc:
+                published, error = {}, str(exc)
+            here = WHATIF.engines.here()
+            return self._json({"now": __version__, "error": error, "versions": [{"name": v, "date": (published.get(v) or {}).get("date"), "here": v in here}
+                                                                              for v in dict.fromkeys([*here, *published]) if v != __version__]})
         if path == "/api/whatif":
-            return self._json({**WHATIF.state(), "connected": HA.status()["connected"], "token": HA.status()["token"], "scenarios": list_scenarios(),
+            return self._json({**WHATIF.state(), "version": __version__, "connected": HA.status()["connected"], "token": HA.status()["token"], "scenarios": list_scenarios(),
                                "house": BOOK.current(parse_qs(parsed.query).get("lang", ["en"])[0])})
         if path == "/api/activity":
             return self._json(activity())
@@ -785,10 +852,10 @@ class H(BaseHTTPRequestHandler):
             return self._json({"error": "cross-origin or invalid host request"}, 403)
         parsed = urlparse(self.path)
         path = parsed.path
-        if path.startswith(("/api/house/", "/api/houses/", "/api/library/", "/api/whatif/")) or path in {"/api/ha/connect", "/api/ha/disconnect"}:
+        if path.startswith(("/api/house/", "/api/houses/", "/api/library/", "/api/whatif/", "/api/queue/")) or path in {"/api/ha/connect", "/api/ha/disconnect"}:
             try:
                 length = int(self.headers.get("Content-Length") or 0)
-                if not 0 <= length <= 65_536:
+                if not 0 <= length <= (share.MAX_BYTES if path == "/api/library/import" else 65_536):
                     return self._json({"ok": False, "error": "body too large"}, 413)
                 raw = json.loads(self.rfile.read(length) if length else b"{}")
                 if path == "/api/ha/connect":
@@ -801,6 +868,8 @@ class H(BaseHTTPRequestHandler):
                     result = houses_post(path[12:], raw)
                 elif path.startswith("/api/library/"):
                     result = library_post(path[13:], raw)
+                elif path.startswith("/api/queue/"):
+                    result = queue_post(path[11:], raw)
                 elif path.startswith("/api/whatif/"):
                     result = what_if_post(path[12:], raw)
                 else:
@@ -889,7 +958,7 @@ class H(BaseHTTPRequestHandler):
 
 def main(argv=None, ready=None):
     """Serve until interrupted; ``ready(server)`` is called once the port is open."""
-    global BOPTEST, HOUSE, HA, BOOK, LIBRARY, WHATIF
+    global BOPTEST, HOUSE, HA, BOOK, LIBRARY, WHATIF, QUEUE
     parser = argparse.ArgumentParser(prog="moprecont-replay")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--bind", default="127.0.0.1", choices=["127.0.0.1", "localhost"])
@@ -927,6 +996,8 @@ def main(argv=None, ready=None):
     LIBRARY.busy = lambda: {boptest_now().get("run_id")}
     BOPTEST.on_done = boptest_ended
     WHATIF = WhatIfs(RUNTIME, LIBRARY, dict(os.environ, PYTHONPATH=_pythonpath()), what_if_ended)
+    QUEUE = Waiting({"replay": replay_free, "boptest": boptest_free}, {"replay": begin_replay, "boptest": lambda order, name: BOPTEST.start(order, name)},
+                    lambda item, error: ended(item["kind"], None, "failed", item["name"], error))
     CTL.workers = args.workers
     CTL.days = args.days
     CTL.step_s = args.step_s
@@ -953,6 +1024,7 @@ def main(argv=None, ready=None):
     except KeyboardInterrupt:
         pass
     finally:
+        QUEUE.close()
         with CTL.lock:
             stop_replay()
         leave_house()

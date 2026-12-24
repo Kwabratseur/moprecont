@@ -1,6 +1,7 @@
 """What if: a copy that follows the real house, changes that are checked, a longer past, and the queue of variants."""
 import json
 import os
+import shutil
 import sys
 import threading
 import time
@@ -18,6 +19,7 @@ from bench import houses, local_house as lh, real_house as rh, replay, what_if a
 from bench.ha_source import HAError, HomeAssistant  # noqa: E402
 from bench.library import Library  # noqa: E402
 from bench.what_if_ui import WhatIfs  # noqa: E402
+from moprecont import __version__  # noqa: E402
 from moprecont.publish import model_json_payload  # noqa: E402
 
 plain = lambda o: json.loads(json.dumps(o))
@@ -74,7 +76,7 @@ def test_too_short_a_past_gives_no_verdict(start):
 
 @pytest.mark.parametrize("order", [
     {"way": "sideways"}, {"days": 0}, {"days": 8}, {"days": True}, {"way": "free", "scenario": "none"}, {"scenario": "official_constant"}, {"change": []},
-    {"change": {"colour": 1}}, {"change": {"house": {"rooms": []}}}, {"change": {"wish_k": 9}}, {"change": {"controls": {"select.mpc_heating_profiel": "Nope"}}},
+    {"change": {"colour": 1}}, {"change": {"engine": "../x"}}, {"change": {"engine": 3}}, {"change": {"house": {"rooms": []}}}, {"change": {"wish_k": 9}}, {"change": {"controls": {"select.mpc_heating_profiel": "Nope"}}},
     {"change": {"controls": {"switch.kitchen": "on"}}}, {"change": {"contract": {"kind": "free"}}}, {"change": {"contract": {"kind": "fixed", "buy": .3}}},
     {"change": {"contract": {"kind": "same", "net": 1}}}])
 def test_an_order_that_makes_no_sense_is_refused(order):
@@ -288,6 +290,30 @@ def test_variants_next_to_the_house_as_it_is(desk, lived):
 
 def desk_saving(desk, run):
     return desk.library.get(run["id"])["report"]["saved_eur"]
+
+
+def test_two_versions_of_the_controller_next_to_each_other(desk):
+    """The simulation is the same; only what plans differs. Here the other version is one of your own that never plans."""
+    own = os.path.join(desk.engines.dir, "never-plans", "moprecont")
+    shutil.copytree(os.path.join(ROOT, "src", "moprecont"), own, ignore=shutil.ignore_patterns("__pycache__"))
+    for name, old, new in (("__init__.py", f'__version__ = "{__version__}"', '__version__ = "0.0.7"'),
+                           ("plan.py", "        opt = mc.optimise(", "        raise RuntimeError('no plan today')\n        opt = mc.optimise(")):
+        with open(os.path.join(own, name), encoding="utf-8") as fh:
+            text = fh.read()
+        assert text.count(old) == 1
+        with open(os.path.join(own, name), "w", encoding="utf-8") as fh:
+            fh.write(text.replace(old, new))
+    desk.order({"way": "free", "days": .25, "variants": [{"label": "Never plans", "change": {"engine": "never-plans"}}, {"label": "This one", "change": {"engine": __version__}}]}, houses.example("en"))
+    assert [j["label"] for j in desk.queue()] == ["", "Never plans"]            # the version of the app is no change
+    until(lambda: desk.ended)
+    assert [(j["state"], j["error"]) for j in desk.queue()] == [("complete", None)] * 2
+    runs = {r["what_if"]["label"]: r for r in desk.library.list()["runs"]}
+    mine, other = runs[""], runs["Never plans"]
+    assert (mine["version"], other["version"]) == (__version__, "never-plans (0.0.7)")
+    assert mine["metrics"]["base"]["cost"] == pytest.approx(other["metrics"]["base"]["cost"], abs=.01) and mine["metrics"]["mpc"] != other["metrics"]["mpc"]
+    assert "version" in desk.library.compare([mine["id"], other["id"]])["unfair"][1]
+    with pytest.raises(ValueError):
+        desk.order({"way": "free", "days": .25, "variants": [{"change": {"engine": "1.19.0"}}]}, houses.example("en"))
 
 
 def test_stopping_and_closing(desk):

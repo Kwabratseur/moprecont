@@ -1,6 +1,7 @@
 """Smoke-test the frozen app: the simulated house, a replay and (on Linux) a BOPTEST building, then a clean end."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -8,6 +9,7 @@ import time
 from pathlib import Path
 from urllib.request import Request, urlopen
 
+ENGINE = Path(__file__).resolve().parents[1] / "src" / "moprecont"
 BUILDING = {"testcase": "bestest_hydronic", "ident_days": 0.5, "eval_days": 0.25, "no_fit": True, "gate": False}
 
 
@@ -60,12 +62,21 @@ def main():
             call("/api/library/again", {"id": kept["id"], "name": "Better insulated", "changes": {"house": {"insulation": 4}}})
             again = until("runs again with a change", lambda: [r for r in call("/api/library")["runs"] if r["name"] == "Better insulated"], 120)[0]
             assert call(f"/api/library/compare?ids={kept['id']},{again['id']}")["unfair"][1] == ["plan", "insulation"]
+            for days in (0.125, 0.25):
+                call("/api/queue/add", {"kind": "replay", "query": f"days={days}&step_s=3600&workers=1", "name": "Waited"})
+            until("two that waited start by themselves", lambda: len([r for r in call("/api/library")["runs"] if r["name"] == "Waited"]) == 2, 120)
+            shared = call(f"/api/library/share?ids={kept['id']},{again['id']}")
+            assert not [n for n in names if json.dumps(n) in json.dumps(shared)], names
+            made = call("/api/library/import", shared)["ids"]
+            assert [r["shared"] for r in call("/api/library")["runs"] if r["id"] in made] == [True, True]
+            print("[smoke] a test is shared without names and opened again", flush=True)
             assert b"WATALS" in call("/app/whatif")
-            order = {"way": "free", "days": 0.25, "variants": [{"label": "Warmer", "change": {"wish_k": 1}}]}
+            shutil.copytree(ENGINE, os.path.join(data, "engines", "smoke", "moprecont"), ignore=shutil.ignore_patterns("__pycache__"))
+            order = {"way": "free", "days": 0.25, "variants": [{"label": "Warmer", "change": {"wish_k": 1}}, {"label": "Other version", "change": {"engine": "smoke"}}]}
             group = call("/api/whatif/run", order)["group"]
-            until("two variants of a house are calculated", lambda: not [j for j in call("/api/whatif")["queue"] if j["state"] in ("queued", "running")], 120)
+            until("variants of a house are calculated, one with another version of the controller", lambda: not [j for j in call("/api/whatif")["queue"] if j["state"] in ("queued", "running")], 120)
             both = [r["what_if"] for r in call("/api/library")["runs"] if (r.get("what_if") or {}).get("group") == group]
-            assert sorted(w["label"] for w in both) == ["", "Warmer"], call("/api/whatif")["queue"]
+            assert sorted(w["label"] for w in both) == ["", "Other version", "Warmer"], call("/api/whatif")["queue"]
             if sys.platform == "linux":
                 job = call("/api/boptest/run", BUILDING)["job"]["job_id"]
                 done = until("a BOPTEST building finishes", lambda: (j := call("/api/boptest/job?id=" + job)["job"])["status"] != "running" and j, 300)

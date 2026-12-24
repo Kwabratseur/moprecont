@@ -157,7 +157,7 @@ class Library:
                 "realized": realized, "metrics": sides, "ok": report.get("ok") if isinstance(report.get("ok"), bool) else None,
                 "gate": gate.get("passed") if isinstance(gate.get("passed"), bool) else None,
                 "feed": os.path.isfile(os.path.join(folder, "live.jsonl")), "contract": os.path.isfile(os.path.join(folder, "contract.jsonl")),
-                "size": size, "what_if": manifest.get("what_if") if isinstance(manifest.get("what_if"), dict) else None}
+                "size": size, "shared": bool(manifest.get("shared")), "what_if": manifest.get("what_if") if isinstance(manifest.get("what_if"), dict) else None}
 
     def list(self):
         cards = []
@@ -269,7 +269,7 @@ class Library:
             self.about(run_id, name=name[:MAX_NAME])
         return run_id
 
-    def keep_twin(self, twin, status, house, controls=None, name="", what_if=None, measured=None):
+    def keep_twin(self, twin, status, house, controls=None, name="", what_if=None, measured=None, engine=None):
         """Store what the simulated house of the app lived through since its start, or the result of a "what if":
         ``what_if`` holds {group, group_name, label, reference, way, start, change}."""
         keys, rows = twin.get("keys") or [], twin.get("rows") or []
@@ -285,6 +285,7 @@ class Library:
             change = what_if.get("change") or {}
             config.update(way=what_if["way"], start=what_if.get("start"), contract=change.get("contract") or {"kind": "same"}, wish_k=change.get("wish_k", 0.0))
         run_id, folder, manifest = self._new("twin", status.get("scenario") or ("real_house" if config.get("start") else "dutch_market"), config)
+        manifest["engine_version"] = engine or __version__
         if what_if:
             manifest["what_if"] = {k: what_if.get(k) for k in ("group", "group_name", "label", "reference", "way", "change")}
         meta = {"contract_version": "1.1", "case": run_id, "source": "replay", "step_s": step, "zones": ["heated rooms"],
@@ -311,7 +312,7 @@ class Library:
             write_json(os.path.join(folder, "measured.json"), measured)
         write_json(os.path.join(folder, "house.json"), house)
         manifest.update(status="complete", completed_at=now(), report_ok=True,
-                        case_key=make_case_key("replay", manifest["case_name"], {**config, "house": houses.digest(house)}, None, __version__))
+                        case_key=make_case_key("replay", manifest["case_name"], {**config, "house": houses.digest(house)}, None, engine or __version__))
         write_json(os.path.join(folder, "run.json"), manifest)
         if name:
             self.about(run_id, name=name[:MAX_NAME])

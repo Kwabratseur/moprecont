@@ -217,6 +217,8 @@ Home Assistant steers it.
   degrees it is off and how much the heat pump uses compared with the meter. HeatMind 1.49
   shares its complete model for this; with an older one the copy is a little rougher. All processor cores but one
   work at the same time, and a simulated day takes about 40 seconds on a core. Every result is a test in the library.
+  A variant can also be another **version of the controller**: any release from 1.20.0 on, fetched from pypi.org when you
+  choose it, or one of your own in `~/.heatmind-lab/engines/<name>/moprecont`. The simulated house stays the same.
 - **Research** is the replay page above, with the BOPTEST panel. The BOPTEST server starts with the app. All nine
   buildings can run a short experiment, or an official test: the two weeks with the highest or with an ordinary heat
   demand, at one of BOPTEST's three price scenarios. The page shows which day is being simulated and has a stop button.
@@ -224,6 +226,10 @@ Home Assistant steers it.
   Give a test a name and a note, search, throw away through a trash, run it again, or make a copy with one change. Up to
   six tests go into a comparison: curves over each other, what differs in the settings, and a verdict that says so when
   the amounts cannot be compared fairly (another building, period or weather, or plan figures instead of real costs).
+  **Share** makes one file of up to 24 tests for somebody else, who opens it in their own library. Rooms become "Room 1",
+  "Room 2" and the house has no name; your note, the log and what your sensors measured are not in it. What is in it: the
+  settings and size of the house, the costs, the energy use and the curves.
+- One BOPTEST test and one replay run at a time; what you start meanwhile waits in a **queue** and starts by itself.
 - A bar on every page shows which test is running, how far it is and how long it still takes; a message tells when it is
   done, or why it failed. The label at the top says what you are looking at: live (with the age of the data), a
   simulation (with its own clock) or saved tests.
