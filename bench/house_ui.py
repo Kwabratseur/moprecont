@@ -1,10 +1,15 @@
-"""The simulated house behind the app: starts ``bench.local_house``, passes commands on, serves its files."""
+"""The houses behind the app: which one is lived in, your own ones, and the process that simulates it.
+
+``HouseBook`` keeps the documents (see ``bench.houses``) in the data folder: ``house.json`` is the chosen house
+and ``houses/`` holds the ones somebody saved. ``HouseRunner`` starts ``bench.local_house``, passes commands on
+and serves its files."""
 import json
 import os
 import subprocess
 import threading
 
-from bench.local_house import MAX_SPEED, NAMES
+from bench import houses
+from bench.local_house import MAX_SPEED
 from bench.runtime import house_command, new_group
 from bench.scenarios import list_scenarios
 
@@ -23,8 +28,101 @@ def _number(raw, key, lo, hi, integer=False):
     return int(value) if integer else float(value)
 
 
+class HouseBook:
+    MAX_SAVED = 200
+
+    def __init__(self, data_dir):
+        self.current_path = os.path.join(data_dir, "house.json")
+        self.dir = os.path.join(data_dir, "houses")
+        self.lock = threading.Lock()
+
+    def current(self, lang="en"):
+        """The chosen house; a file that is damaged counts as no choice."""
+        try:
+            return houses.load(self.current_path) or houses.example(lang)
+        except (OSError, ValueError):
+            return houses.example(lang)
+
+    def chosen(self):
+        """Path of the chosen house for a simulation, None when nobody chose one."""
+        return self.current_path if os.path.isfile(self.current_path) else None
+
+    def saved(self):
+        out = []
+        try:
+            names = sorted(os.listdir(self.dir))
+        except FileNotFoundError:
+            return out
+        for name in names:
+            if name.endswith(".json"):
+                try:
+                    out.append(houses.load(os.path.join(self.dir, name)))
+                except (OSError, ValueError):
+                    continue
+        return sorted((h for h in out if h), key=lambda h: h["name"].lower())
+
+    def overview(self, lang="en"):
+        def card(h):
+            return {"house": h, "facts": houses.facts(h)}
+        current = self.current(lang)
+        return {"current": card(current), "standard": [card(h) for h in houses.standard(lang)], "saved": [card(h) for h in self.saved()]}
+
+    @staticmethod
+    def check(raw):
+        """The complete house and what it needs; ``again`` names sizes to estimate anew, ``insulation`` and ``type``
+        renovate it."""
+        house, again = raw.get("house"), raw.get("again") or []
+        if not isinstance(again, list) or set(again) - {"loss_w_k", "strength_w_k", "ground_w_k", "vent_m3h", "window_sun_w"}:
+            raise HouseError("again names fields that are not estimated")
+        if isinstance(house, dict) and again:
+            house = {**{k: v for k, v in house.items() if k not in again},
+                     "rooms": [{k: v for k, v in r.items() if k not in again} if isinstance(r, dict) else r
+                               for r in house.get("rooms") or []]}
+        house = houses.normalize(house)
+        if raw.get("insulation") is not None or raw.get("type") is not None:
+            house = houses.renovate(house, raw.get("insulation"), raw.get("type"))
+        return {"house": house, "facts": houses.facts(house)}
+
+    @staticmethod
+    def _write(path, house):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)      # it may be somebody's real house
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(house, fh, indent=1, ensure_ascii=False)
+        os.replace(path + ".tmp", path)
+
+    def use(self, raw):
+        house = houses.normalize(raw.get("house"))
+        with self.lock:
+            self._write(self.current_path, house)
+        return house
+
+    def save(self, raw):
+        """Keep a house under its own id; a standard one or a copy gets a new id."""
+        house = houses.normalize(raw.get("house"))
+        with self.lock:
+            taken = {h["id"] for h in self.saved()}
+            if house["id"] not in taken or house["source"] == "standard":
+                if len(taken) >= self.MAX_SAVED:
+                    raise HouseError("there is no room for more houses: delete one first")
+                base = houses.slug(house["name"])[:50]
+                house["id"] = next(i for i in (f"my_{base}{f'_{n}' if n else ''}" for n in range(self.MAX_SAVED + 1)) if i not in taken)
+            if house["source"] == "standard":
+                house["source"] = "own"
+            self._write(os.path.join(self.dir, house["id"] + ".json"), house)
+        return {"house": house, "facts": houses.facts(house)}
+
+    def delete(self, raw):
+        with self.lock:
+            if raw.get("id") not in [h["id"] for h in self.saved()]:
+                raise HouseError("this house is not in your list")
+            os.remove(os.path.join(self.dir, raw["id"] + ".json"))
+        return {"deleted": raw["id"]}
+
+
 class HouseRunner:
-    def __init__(self, data_dir, env=None):
+    def __init__(self, data_dir, env=None, book=None):
+        self.book = book
         self.dir = os.path.join(data_dir, "house")
         self.env = env
         self.proc = None
@@ -50,10 +148,12 @@ class HouseRunner:
 
     def start(self, raw):
         lang, speed = raw.get("lang", "en"), raw.get("speed", 900)
-        if lang not in NAMES:
-            raise HouseError(f"lang must be one of {', '.join(sorted(NAMES))}")
+        if lang not in houses.LANGS:
+            raise HouseError(f"lang must be one of {', '.join(sorted(houses.LANGS))}")
         args = ["--out", self.dir, "--lang", lang, "--speed", str(_number({"speed": speed}, "speed", 0, MAX_SPEED))]
         args += self._scenario(raw)
+        if self.book:
+            args += ["--house", self.book.current_path]       # read at every new start; without the file the example house
         with self.lock:
             if self.running():
                 return self.status()

@@ -45,6 +45,7 @@ from contextlib import contextmanager
 
 import numpy as np
 
+from bench import houses
 from bench.thermal_replay import ThermalReplay
 from moprecont import simcase
 from moprecont.core import mpc_core as mc
@@ -185,12 +186,23 @@ def scenario_settings(name):
     return price_profile(scenario), {"name": name, "tags": scenario.get("tags", [])}
 
 
-def synthetic_year(days, step_s, seed=20261213, price_profile=None):
+def year_sizes(house=None):
+    """What stands in the house and how much it needs; without a house the sizes this replay always had."""
+    if house is None:
+        return {"pv": 3900.0, "use": 1.0, "car": 75.0, "car_w": 7200.0, "ua": 170.0, "hp_w": 4300.0, "bat": 10.0, "bat_w": 5000.0}
+    return {"pv": house["pv_kwp"] * 1000.0, "use": house["use_kwh"] / houses.DEMO_USE_KWH, "car": house["car_kwh"],
+            "car_w": house["car_kw"] * 1000.0, "ua": houses.loss(house), "hp_w": house["heat_pump_kw"] * 1000.0,
+            "bat": house["battery_kwh"], "bat_w": house["battery_kw"] * 1000.0}
+
+
+def synthetic_year(days, step_s, seed=20261213, price_profile=None, house=None):
     """Seeded synthetic series for a full year: seasonal weather (cold winters, warm summers),
     dynamic tariffs with a daily peak, 3.9 kWp solar by season, base load with peaks, and
     logical device profiles — heat pump (4.3 kW th, weather curve, morning DHW), EV (75 kWh,
     weekday-evening 7.2 kW sessions) and a 10 kWh home battery (PV-surplus charge, evening
-    discharge, 10 % floor). Deliberate sensor-outage stretches exercise the fallback paths."""
+    discharge, 10 % floor). Deliberate sensor-outage stretches exercise the fallback paths.
+    ``house`` (bench.houses) replaces those sizes by its own; the weather and the people stay."""
+    size = year_sizes(house)
     rng = np.random.default_rng(seed)
     n = int(days * 86400 / step_s)
     hour = np.arange(n) * step_s / 3600.0
@@ -207,13 +219,15 @@ def synthetic_year(days, step_s, seed=20261213, price_profile=None):
         prof = np.asarray(price_profile, float)
         price = prof[(np.arange(n) * int(step_s) // 3600) % len(prof)]
     sun_elev = np.clip(np.sin((hod - 6) / 12 * np.pi), 0, None) * (hod >= 6) * (hod < 18)
-    solar = 3900.0 * sun_elev * np.clip(np.sin((doy - 80) / 365.0 * np.pi), 0.15, 1.0) * (1 + rng.normal(0, 0.05, n))
+    sun = sun_elev * np.clip(np.sin((doy - 80) / 365.0 * np.pi), 0.15, 1.0) * (1 + rng.normal(0, 0.05, n))
+    solar = size["pv"] * sun
     base = 400 + 500 * ((hod >= 7) & (hod < 9)) + 900 * ((hod >= 18) & (hod < 22)) + rng.normal(0, 40, n)
+    base = base * size["use"]
 
     # --- EV: 75 kWh pack, ~3x/week a 14-24 kWh session at 7.2 kW (weekday evenings, some weekend midday)
     ev = np.zeros(n)
     per_day = int(86400 / step_s)
-    cap_ev = 75.0
+    cap_ev = size["car"] or 75.0
     for d in range(int(days)):
         k0 = d * per_day
         dow = d % 7
@@ -227,8 +241,8 @@ def synthetic_year(days, step_s, seed=20261213, price_profile=None):
         delivered = 0.0
         k = k0 + int(start_h * 3600 / step_s)
         while k < n and delivered < energy - 1e-9:
-            ev[k] = 7200.0
-            delivered += 7.2 * step_s / 3600.0
+            ev[k] = size["car_w"]
+            delivered += size["car_w"] / 1000.0 * step_s / 3600.0
             k += 1
     ev_soc = np.full(n, 0.35)
     soc = 0.35
@@ -239,25 +253,25 @@ def synthetic_year(days, step_s, seed=20261213, price_profile=None):
             soc = max(0.25, soc - 0.002 * step_s / 3600.0)
         ev_soc[k] = soc
     ev_off = (doy > 70) & (doy < 73)                              # charger offline 3 days in March
-    ev = np.where(ev_off, 0.0, ev)
+    ev = np.where(ev_off, 0.0, ev) if size["car"] else np.zeros(n)
 
     # --- heat pump: 4.3 kW thermal max, weather curve 35-47 C, COP ~ Carnot*0.42, morning DHW
     hp_off = (doy > 160) & (doy < 162)                            # HP sensors down 2 days in June
-    ua = 170.0                                                    # W/K whole-house loss coefficient
+    ua = size["ua"]                                               # W/K whole-house loss coefficient
     q_th = np.clip(ua * (21.0 - t_out), 0.0, None) + np.where((hod >= 6) & (hod < 7), 900.0, 0.0)
-    q_th = np.minimum(q_th, 4300.0)
+    q_th = np.minimum(q_th, size["hp_w"])
     tw = 35.0 + np.clip(12.0 * (21.0 - t_out) / 26.0, 0.0, 12.0)
     cop = np.clip(0.42 * (tw + 273.15) / np.maximum(tw - t_out + 6.0, 1.0), 1.3, 8.0)
     hp_w = q_th / cop + 25.0                                      # + standby
     hp_out = tw + 3.0
 
     # --- home battery: 10 kWh, charge from PV surplus, discharge against the load, 10 % floor
-    cap_b, eta_b, pmax_b = 10.0, 0.95, 5000.0
+    cap_b, eta_b, pmax_b = size["bat"], 0.95, size["bat_w"]
     load = base + hp_w + ev
     bat_p = np.zeros(n)
     bat_soc = np.zeros(n)
     soc_b = 0.60
-    for k in range(n):
+    for k in range(n if cap_b else 0):
         net = load[k] - solar[k]                                  # >0: import needed from the grid
         if net <= 0.0 and soc_b < 0.98:
             p = min(pmax_b, -net)
@@ -276,7 +290,8 @@ def synthetic_year(days, step_s, seed=20261213, price_profile=None):
     indoor_temp = 21 + np.clip(t_out - 10, 0, 12) * 0.8
     indoor_rh = np.clip(45 + 4 * (t_out <= 15) + 4 * np.sin(hour / 24 * 2 * np.pi), 30, 70)
 
-    return {"n": n, "t_out": t_out, "price": price, "solar": np.clip(solar, 0, None),
+    more = {} if house is None else {"window_sun": np.clip(house["window_sun_w"] * sun, 0, None)}
+    return {**more, "n": n, "t_out": t_out, "price": price, "solar": np.clip(solar, 0, None),
             "base": np.clip(base, 0, None), "ev": ev, "hp_off": hp_off, "hp_w": hp_w,
             "hp_out": hp_out, "ev_soc": ev_soc, "bat_soc": bat_soc, "bat_p": bat_p, "grid": grid,
             "co2": co2, "rh_delta": rh_delta, "indoor_temp": indoor_temp, "indoor_rh": indoor_rh}
@@ -285,10 +300,15 @@ def synthetic_year(days, step_s, seed=20261213, price_profile=None):
 class ReplayEngine(EngineCore):
     scout = False       # run cycles without the plan search: the same state for a fraction of the time
 
-    def __init__(self, data=None, outlook=False):
+    def __init__(self, data=None, outlook=False, house=None):
         # location is a generic NL grid point, not a real coordinate; all constants below are
         # synthetic placeholders (house geometry, device sizes, tariffs), not real household data
-        super().__init__(effective_config(Entry(data or DATA)), location=(52.0, 7.0))
+        data = data or DATA
+        super().__init__(effective_config(Entry(data if house is None else houses.engine_config(house, data))), location=(52.0, 7.0))
+        self.home, self.bat_w, self.fuse_w = house, BATTERY_MAX_W, FUSE_W
+        if house is not None:
+            houses.apply_model(self, house)
+            self.bat_w, self.fuse_w = house["battery_kw"] * 1000.0, house["fuse_a"] * house["phases"] * 230.0
         self.table = {}
         self.outlook = outlook
         self.set_states(self.table)
@@ -329,14 +349,14 @@ class ReplayEngine(EngineCore):
             summary["outlook"] = None
 
 
-def check(out):
+def check(out, bat_w=BATTERY_MAX_W, fuse_w=FUSE_W):
     """The production invariants on one cycle's output; returns the names that failed."""
     bad = []
     bat = out.get("battery") or {}
     pw = (bat.get("now") or {}).get("power_w")
-    if pw is not None and abs(float(pw)) > BATTERY_MAX_W + 1e-6:
+    if pw is not None and abs(float(pw)) > bat_w + 1e-6:
         bad.append("battery_power")
-    if pw is not None and float(pw) > FUSE_W:
+    if pw is not None and float(pw) > fuse_w:
         bad.append("fuse")
     s = out.get("series") or {}
     sp, lo = s.get("sp"), s.get("lower")
@@ -350,14 +370,14 @@ def check(out):
     return bad
 
 
-def replay(days, step_s, seed=20261213, outlook=False, progress=None, goals=None, thermal=False):
+def replay(days, step_s, seed=20261213, outlook=False, progress=None, goals=None, thermal=False, house=None):
     """Replay ``days`` of synthetic history on a simulated clock with fixed goals (default
     DEFAULT_GOALS, not the configured goals file); returns (engine, outputs, series)."""
     case = simcase.normalize_case(goals)
     profile, _ = scenario_settings(case.get("scenario"))
-    Y = synthetic_year(days, step_s, seed, price_profile=profile)
+    Y = synthetic_year(days, step_s, seed, price_profile=profile, house=house)
     g = simcase.legacy_goals(case)
-    eng = ReplayEngine(outlook=outlook)
+    eng = ReplayEngine(outlook=outlook, house=house)
     eng.t0 = START
     thermal_run = ThermalReplay(eng, step_s) if thermal else None
     eng.thermal_replay = thermal_run
@@ -433,6 +453,52 @@ def device_states_at(case, Y, i):
     return states
 
 
+def room_states(eng, wanted):
+    """The rooms of the chosen house, near the temperature people want until a simulated building answers."""
+    out = {}
+    for j, r in enumerate(houses.ordered(eng.home)):
+        entity = next(x for x in eng.house["rooms"] if x["name"] == r["name"])
+        temp = r["wish"] - (0.0, 0.5, 0.2, 0.8)[j % 4]
+        if entity.get("climate"):
+            out[entity["climate"]] = S(entity["climate"], "heat", current_temperature=temp,
+                                       temperature=float(wanted.get(r["name"], r["wish"])))
+        elif entity.get("sensor"):
+            out[entity["sensor"]] = S(entity["sensor"], f"{temp:.1f}")
+    first = houses.ordered(eng.home)[0]
+    out["climate.master"] = S("climate.master", "heat", current_temperature=first["wish"] - .4,
+                              temperature=float(wanted.get(first["name"], first["wish"])))
+    return out
+
+
+def sun_forecast(Y, i, step_s, now):
+    """The Solcast sensors of the coming week (half-hourly, kW) as {entity: State}.
+
+    A forecast is not the truth: the further ahead, the more it leans on what is usual at that hour (the
+    mean of the days around it), with a wider band. Tomorrow is three quarters right, next week is a guess."""
+    per_day = max(1, int(round(86400 / step_s)))
+    if "solar_usual" not in Y:
+        days = int(np.ceil(Y["n"] / per_day))
+        table = np.pad(np.asarray(Y["solar"], float), (0, days * per_day - Y["n"]), mode="edge").reshape(days, per_day)
+        Y["solar_usual"] = np.stack([table[max(0, d - 5):d + 6].mean(axis=0) for d in range(days)]).reshape(-1)
+    local = time.localtime(now)
+    midnight = int(now - (local.tm_hour * 3600 + local.tm_min * 60 + local.tm_sec))
+    names = ["forecast_today", "forecast_tomorrow", *(f"forecast_day_{d}" for d in range(3, 8))]
+    ends = Y["n"] - 1
+    out = {}
+    for d, name in enumerate(names):
+        rows = []
+        for h in range(48):
+            t = midnight + d * 86400 + h * 1800
+            k = int(np.clip(i + (t - now) // step_s, 0, ends))
+            sure = float(np.exp(-max(t - now, 0.0) / (3.5 * 86400)))
+            usual, real = float(Y["solar_usual"][k]), float(Y["solar"][k])
+            mid = sure * real + (1 - sure) * usual
+            rows.append({"period_start": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(t)), "pv_estimate": round(mid / 1000, 4),
+                         "pv_estimate10": round(mid * (.35 + .5 * sure) / 1000, 4), "pv_estimate90": round(mid * (1.5 - .4 * sure) / 1000, 4)})
+        out["sensor.solcast_" + name] = S("sensor.solcast_" + name, f"{sum(r['pv_estimate'] for r in rows) / 2:.2f}", detailedForecast=rows)
+    return out
+
+
 def states_at(eng, now, Y, i, step_s, goals, case=None):
     case = case or simcase.normalize_case(goals)
     battery = case["devices"]["battery"]
@@ -449,7 +515,17 @@ def states_at(eng, now, Y, i, step_s, goals, case=None):
         eng.cfg.setdefault("extras", {}).pop(device, None)
     for device, values in extras.items():
         eng.cfg.setdefault("extras", {}).setdefault(device, {}).update(values)
-    ev_config = eng.cfg["extras"]["ev"]
+    home = eng.home
+    if home is not None:                      # the size of the battery belongs to the house, how to use it to the case
+        if home["battery_kwh"]:
+            eng.cfg.update(battery_capacity_kwh=home["battery_kwh"],
+                           **{k: min(eng.cfg[k], eng.bat_w) for k in ("battery_max_w", "battery_max_discharge_w")})
+        else:
+            for key in [k for k in eng.cfg if k.startswith("battery_")]:
+                eng.cfg.pop(key)
+        if not home["car_kwh"]:
+            eng.cfg["extras"].pop("ev", None)
+    ev_config = eng.cfg["extras"].get("ev") or {"volt": 230.0, "phases": 3, "max_a": 16.0}
     hours = [time.strftime("%Y-%m-%dT%H:00:00+00:00", time.gmtime(now + 3600 * k)) for k in range(48)]
     pf = [{"time": h, "value": round(float(Y["price"][min(i + k, len(Y["price"]) - 1)]), 4)} for k, h in enumerate(hours)]
     wf = [{"datetime": h, "temperature": round(float(Y["t_out"][min(i + k, len(Y["t_out"]) - 1)]), 2), "wind_speed": 12}
@@ -459,24 +535,27 @@ def states_at(eng, now, Y, i, step_s, goals, case=None):
     indoor = float(Y["indoor_temp"][i]) if case["devices"]["cooling"]["enabled"] else 21.0
     current = {"Living room": indoor, "kitchen": indoor - 0.5,
                "bedroom": indoor - 0.2, "study": indoor - 0.8}
-    eng.table = {
+    rooms = room_states(eng, sp) if home is not None else {
         "climate.livingroom": S("climate.livingroom", "heat", current_temperature=current["Living room"], temperature=sp["Living room"]),
         "climate.kitchen": S("climate.kitchen", "heat", current_temperature=current["kitchen"], temperature=sp["kitchen"]),
         "climate.bedroom": S("climate.bedroom", "heat", current_temperature=current["bedroom"], temperature=sp["bedroom"]),
         "climate.study": S("climate.study", "heat", current_temperature=current["study"], temperature=sp["study"]),
         "climate.master": S("climate.master", "heat", current_temperature=20.6, temperature=sp["Living room"]),
         "sensor.bathroom_temperature": S("sensor.bathroom_temperature", "20.2"),
+    }
+    eng.table = {
+        **rooms,
         "sensor.garden_temperature": S("sensor.garden_temperature", "unavailable" if hp_off else f"{Y['t_out'][i]:.1f}"),
         "weather.forecast_home": S("weather.forecast_home", "cloudy", temperature=round(float(Y["t_out"][i]), 1), forecast=wf),
         "sensor.price_with_forecast": S("sensor.price_with_forecast", f"{Y['price'][i]:.3f}", forecast=pf),
         "sensor.heat_pump_power": S("sensor.heat_pump_power", "unavailable" if hp_off else f"{Y['hp_w'][i]:.0f}"),
-        "sensor.heat_pump_capacity": S("sensor.heat_pump_capacity", "unavailable" if hp_off else "4.3"),
+        "sensor.heat_pump_capacity": S("sensor.heat_pump_capacity", "unavailable" if hp_off else str(home["heat_pump_kw"] if home else 4.3)),
         "sensor.heat_pump_outlet_temperature": S("sensor.heat_pump_outlet_temperature", "unavailable" if hp_off else f"{Y['hp_out'][i]:.1f}"),
         "number.heat_pump_supply_setpoint": S("number.heat_pump_supply_setpoint", str(goals["hp_supply"]), min=20, max=55),
         "sensor.boiler_setpoint": S("sensor.boiler_setpoint", "36.5"),
         "sensor.heat_pump_tank_temperature": S("sensor.heat_pump_tank_temperature", "50"),
         "binary_sensor.heat_pump_producing_hot_water": S("binary_sensor.heat_pump_producing_hot_water", "off"),
-        "sensor.ventilation_rate": S("sensor.ventilation_rate", "120"),
+        "sensor.ventilation_rate": S("sensor.ventilation_rate", f"{home['vent_m3h']:.0f}" if home else "120"),
         "sensor.solcast_power_now": S("sensor.solcast_power_now", f"{Y['solar'][i]:.0f}"),
         "sensor.internal_heat_input": S("sensor.internal_heat_input", f"{Y['base'][i]:.0f}"),
         "person.resident_1": S("person.resident_1", goals["presence"]),
@@ -513,6 +592,13 @@ def states_at(eng, now, Y, i, step_s, goals, case=None):
            for d, enabled in zip(("mon", "tue", "wed", "thu", "fri", "sat", "sun"), ev["days"])},
         **device_states_at(case, Y, i),
     }
+    if home is not None:
+        if home["pv_kwp"]:
+            eng.table.update(sun_forecast(Y, i, step_s, now))
+        for what, there in (("battery", home["battery_kwh"]), ("ev", home["car_kwh"])):
+            if not there:
+                for key in [k for k in eng.table if k.split(".")[1].startswith((what + "_", f"mpc_heating_{what}_"))]:
+                    del eng.table[key]
     eng.set_states(eng.table)
 
 
@@ -560,7 +646,7 @@ def cycle_result(eng, out, realized, Y, k, step_s, case, live=True):
     now = START + k * step_s
     if "error" in out:
         return {"k": k, "error": out["error"], "row": {"k": k, "n": Y["n"], "t": round(now), "error": out["error"]}}
-    result = {"k": k, "kpi": out.get("kpi") or {}, "bad": check(out), "realized": realized}
+    result = {"k": k, "kpi": out.get("kpi") or {}, "bad": check(out, eng.bat_w, eng.fuse_w), "realized": realized}
     if not live:
         return result
     n = Y["n"]
@@ -597,7 +683,7 @@ def cycle_result(eng, out, realized, Y, k, step_s, case, live=True):
         "bat_p": round(float(Y["bat_p"][k]), 1),
         "battery_w": (bat0.get("now") or {}).get("power_w"),
         "grid_w": round(float(Y["grid"][k]), 0),
-        "fuse_w": FUSE_W,
+        "fuse_w": eng.fuse_w,
         "kpi": out.get("kpi"),
         "incidents": len(eng._act.get("incidents") or []),
         "cycle_s": eng._act.get("cycle_s"),
@@ -609,6 +695,10 @@ def cycle_result(eng, out, realized, Y, k, step_s, case, live=True):
         "ev_telemetry": simcase.ev_telemetry(case, ev0),
         "goals": simcase.legacy_goals(case),
     }
+    if eng.home is not None:
+        wanted = row["goals"]["setpoints"]
+        row["goals"]["setpoints"] = {r["name"]: wanted.get(r["name"], r["wish"]) for r in houses.ordered(eng.home) if r["heated"]}
+        row["house"] = {"name": eng.home["name"], "id": eng.home["id"]}
     device_telemetry = simcase.capability_telemetry(case, out.get("extras"))
     if device_telemetry:
         row["device_telemetry"] = device_telemetry
@@ -746,6 +836,7 @@ class Publisher:
         report = {
             "days": args.days, "step_s": args.step_s, "seed": args.seed, "cycles": self.published,
             "scenario": scenario, "workers": workers,
+            "house": {"name": args.house["name"], "sha256": houses.digest(args.house)} if getattr(args, "house", None) else None,
             "seconds": round(time.perf_counter() - self.started, 1),
             "cost_plan": round(cost_plan, 2), "cost_base": round(cost_base, 2),
             "delta_cost_pct": round(100 * (cost_plan - cost_base) / max(cost_base, 1e-9), 2),
@@ -779,9 +870,9 @@ def _worker_start(year, step_s, outlook, live):
     """Once per worker process: the same synthetic year, and a first engine that sets up the RC model."""
     # a killed replay must not leave workers behind that wait for work forever
     threading.Thread(target=lambda: (multiprocessing.parent_process().join(), os._exit(1)), daemon=True).start()
-    days, seed, scenario = year
-    ReplayEngine(outlook=outlook)
-    _WORKER.update(Y=synthetic_year(days, step_s, seed, price_profile=scenario_settings(scenario)[0]),
+    days, seed, scenario, house = year
+    ReplayEngine(outlook=outlook, house=house)
+    _WORKER.update(Y=synthetic_year(days, step_s, seed, price_profile=scenario_settings(scenario)[0], house=house),
                    step_s=step_s, live=live)
 
 
@@ -806,7 +897,7 @@ def replay_days(args, Y, workers, publish):
     number of workers: the results are the same on one core and on many. Returns the incidents."""
     step_s, n, live = args.step_s, Y["n"], bool(args.live)
     per_day = max(1, int(round(86400 / step_s)))
-    eng = ReplayEngine(outlook=args.outlook)
+    eng = ReplayEngine(outlook=args.outlook, house=args.house)
     eng.t0 = START
     if workers == 1 and not args.outlook:       # nothing to hand out: the scout's state is the engine's own
         with sim_clock() as clk:
@@ -829,7 +920,7 @@ def replay_days(args, Y, workers, publish):
             wait = False
 
     pool = ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn"), initializer=_worker_start,
-                               initargs=((args.days, args.seed, args.scenario), step_s, args.outlook, live))
+                               initargs=((args.days, args.seed, args.scenario, args.house), step_s, args.outlook, live))
     try:
         with sim_clock() as clk:
             for first in range(0, n, per_day):
@@ -865,7 +956,17 @@ def main():
     ap.add_argument("--scenario", default=None,
                     help="named scenario from bench/data/days.json: its 24 h price profile replaces the "
                          "synthetic tariff (weather/solar/load stay synthetic). Default: synthetic tariff")
+    ap.add_argument("--house", default=None, help="JSON file with the house to replay (bench.houses); default: the house this "
+                                                  "replay always had")
     args = ap.parse_args()
+    if args.house:
+        try:
+            args.house = houses.load(args.house)
+        except (OSError, ValueError) as err:
+            raise SystemExit(f"--house: {err}") from None
+        if args.house is None:
+            raise SystemExit("--house: no such file")
+        print(f"house {args.house['name']}: {json.dumps(houses.facts(args.house))}")
     if args.thermal and args.workers != 1:
         raise SystemExit("--thermal requires --workers 1: plant trajectories are path-dependent")
     if args.thermal and (args.step_s <= 0 or args.step_s % 900 != 0):
@@ -877,12 +978,12 @@ def main():
         print(f"scenario {args.scenario} tags={sc_name['tags']} price: "
               f"min={prof.min():.3f} max={prof.max():.3f} mean={prof.mean():.3f} EUR/kWh")
 
-    Y = synthetic_year(args.days, args.step_s, args.seed, price_profile=prof)
+    Y = synthetic_year(args.days, args.step_s, args.seed, price_profile=prof, house=args.house)
     workers = max(1, min(args.workers, int((os.cpu_count() or 4) * 0.75), Y["n"]))
     publisher = Publisher(args.live, Y["n"], args.step_s)
     thermal, incidents = None, []
     if args.thermal:                      # each cycle needs the temperatures the previous plan led to
-        eng = ReplayEngine(outlook=args.outlook)
+        eng = ReplayEngine(outlook=args.outlook, house=args.house)
         eng.t0 = START
         thermal = eng.thermal_replay = ThermalReplay(eng, args.step_s)
         with sim_clock() as clk:

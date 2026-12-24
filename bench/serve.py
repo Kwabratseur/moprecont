@@ -21,7 +21,8 @@ from urllib.parse import parse_qs, urlparse
 
 from bench.boptest_ui import BoptestJobs, BoptestUIError
 from bench.ha_source import FILES as HA_FILES, HAError, HomeAssistant
-from bench.house_ui import FILES as HOUSE_FILES, HouseRunner
+from bench import houses
+from bench.house_ui import FILES as HOUSE_FILES, HouseBook, HouseRunner
 from bench.mcp_common import DEFAULT_DATA as MCP_DEFAULT_DATA
 from bench.runtime import replay_command
 from bench.scenarios import list_scenarios
@@ -40,7 +41,9 @@ CLOG = os.path.join(RUNTIME, "control.log")
 BOPTEST = None
 HOUSE = None
 HA = None
+BOOK = None
 APP = os.path.join(BENCH, "app.html")
+HOUSES_UI = os.path.join(BENCH, "houses.html")
 
 
 def dashboard():
@@ -79,8 +82,47 @@ def write_case(case):
 
 
 def case_response(case):
-    return {"ok": True, "case": case, "goals": simcase.legacy_goals(case),
-            "profiles": simcase.profiles(), "scenarios": list_scenarios()}
+    out = {"ok": True, "case": case, "goals": simcase.legacy_goals(case),
+           "profiles": simcase.profiles(), "scenarios": list_scenarios()}
+    if BOOK is not None and BOOK.chosen():         # without a chosen house the replay has its own four rooms
+        house = BOOK.current()
+        out["house"] = {"name": house["name"], "battery": bool(house["battery_kwh"]), "car": bool(house["car_kwh"]),
+                        "rooms": [{"id": houses.slug(r["name"]), "name": r["name"], "heated": r["heated"], "wish": r["wish"]}
+                                  for r in houses.ordered(house)]}
+    return out
+
+
+def move_in(house):
+    """The goals of the replay follow the rooms of a newly chosen house."""
+    with CTL.lock:
+        case = read_case()
+        case["goals"]["setpoints"] = {r["name"]: r["wish"] for r in house["rooms"] if r["heated"]}
+        ids = [houses.slug(r["name"]) for r in houses.ordered(house)]
+        if case["devices"]["blinds"]["zone"] not in ids:
+            case["devices"]["blinds"]["zone"] = ids[0]
+        write_case(simcase.normalize_case(case))
+
+
+def houses_post(action, raw):
+    """use, save, delete, check, from-ha: everything the page with houses can do."""
+    if action == "check":
+        return BOOK.check(raw)
+    if action == "save":
+        return BOOK.save(raw)
+    if action == "delete":
+        return BOOK.delete(raw)
+    if action == "from-ha":
+        house, notes = houses.from_heatmind(HA.file("mpc.json"), str(raw.get("name") or "My house")[:60])
+        return {"house": house, "facts": houses.facts(house), "notes": notes}
+    if action == "use":
+        house = BOOK.use(raw)
+        move_in(house)
+        log_ctl("house", source=house["source"], rooms=len(house["rooms"]))
+        if HOUSE.running():
+            scenario = HOUSE.status().get("scenario")
+            HOUSE.command("reset", {"scenario": scenario} if scenario in list_scenarios() else {})
+        return {"house": house, "facts": houses.facts(house)}
+    raise ValueError("unknown action")
 
 
 def log_ctl(action, **details):
@@ -189,6 +231,8 @@ def start_replay(workers):
                           "--live", LIVE, "--out", OUT])
     if CTL.scenario:
         cmd += ["--scenario", CTL.scenario]
+    if BOOK is not None and BOOK.chosen():
+        cmd += ["--house", BOOK.chosen()]
     if CTL.outlook:
         cmd += ["--outlook"]
     if CTL.thermal:
@@ -367,6 +411,9 @@ class H(BaseHTTPRequestHandler):
             return self._json({**HOUSE.status(), "pages": os.path.isfile(dashboard()), "scenarios": list_scenarios()})
         if path == "/api/ha":
             return self._json(HA.status())
+        if path == "/api/houses":
+            lang = parse_qs(parsed.query).get("lang", ["en"])[0]
+            return self._json({**BOOK.overview(lang), "connected": HA.status()["connected"]})
         if path.startswith("/ha/house/") and path[10:] in HA_FILES:
             try:
                 return self._json(HA.file(path[10:]))
@@ -426,6 +473,7 @@ class H(BaseHTTPRequestHandler):
                 return self._feed(query)
         files = {
             "/app": (APP, "text/html; charset=utf-8"),
+            "/app/houses": (HOUSES_UI, "text/html; charset=utf-8"),
             "/app/heatmind-dashboard.js": (dashboard(), "text/javascript; charset=utf-8"),
             "/bench/replay_live.html": (UI, "text/html; charset=utf-8"),
             "/bench/live.jsonl": (LIVE, "application/x-ndjson"),
@@ -442,7 +490,7 @@ class H(BaseHTTPRequestHandler):
             return self._json({"error": "cross-origin or invalid host request"}, 403)
         parsed = urlparse(self.path)
         path = parsed.path
-        if path.startswith("/api/house/") or path in {"/api/ha/connect", "/api/ha/disconnect"}:
+        if path.startswith(("/api/house/", "/api/houses/")) or path in {"/api/ha/connect", "/api/ha/disconnect"}:
             try:
                 length = int(self.headers.get("Content-Length") or 0)
                 if not 0 <= length <= 65_536:
@@ -452,6 +500,10 @@ class H(BaseHTTPRequestHandler):
                     result = HA.connect(raw)
                 elif path == "/api/ha/disconnect":
                     result = HA.disconnect()
+                elif not isinstance(raw, dict):
+                    raise ValueError("JSON object required")
+                elif path.startswith("/api/houses/"):
+                    result = houses_post(path[12:], raw)
                 else:
                     result = HOUSE.command(path[11:], raw)
             except (ValueError, UnicodeDecodeError) as exc:       # HouseError and HAError are ValueErrors
@@ -534,7 +586,7 @@ class H(BaseHTTPRequestHandler):
 
 def main(argv=None, ready=None):
     """Serve until interrupted; ``ready(server)`` is called once the port is open."""
-    global BOPTEST, HOUSE, HA
+    global BOPTEST, HOUSE, HA, BOOK
     parser = argparse.ArgumentParser(prog="moprecont-replay")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--bind", default="127.0.0.1", choices=["127.0.0.1", "localhost"])
@@ -565,7 +617,8 @@ def main(argv=None, ready=None):
     except BoptestUIError as exc:
         parser.error(str(exc))
     configure(args.data)
-    HOUSE = HouseRunner(RUNTIME, dict(os.environ, PYTHONPATH=_pythonpath()))
+    BOOK = HouseBook(RUNTIME)
+    HOUSE = HouseRunner(RUNTIME, dict(os.environ, PYTHONPATH=_pythonpath()), BOOK)
     HA = HomeAssistant(RUNTIME)
     CTL.workers = args.workers
     CTL.days = args.days
