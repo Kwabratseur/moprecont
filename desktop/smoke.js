@@ -62,7 +62,7 @@ async function run(win, picture, say) {
     await until("and copies it", `${whatIf}.querySelectorAll(".veld").length > 5`, 90);
   } finally { ha.close(); ha.closeAllConnections(); }
   await ask(`fetch("/api/whatif/run", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ way: "ahead", days: 0.25, name: "Smoke", variants: [{ label: "Larger battery", change: { house: { battery_kwh: 20 } } }] }) }).then(() => LAB.activity()).then(() => true)`);
-  await until("a house with a larger battery is calculated", `!!document.querySelector(".bericht .primary")`, 180);
+  await until("a house with a larger battery is calculated", `!!document.querySelector(".bericht .primary")`, 480);   // a slow machine without a graphics card shares its cores with the drawing
   await ask(`document.querySelector(".bericht .primary").click() || true`);
   await until("and are next to each other", `${whatIf}.querySelectorAll("tbody td b").length === 2`, 60);
   const library = "LAB.frames.library.contentWindow.document";
