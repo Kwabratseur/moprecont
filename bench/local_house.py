@@ -497,6 +497,7 @@ def serve(out_dir, speed=900.0, lang="en", seed=20261213, scenario=None, stdin=s
             born += 1
             chosen = houses.load(house_file) if house_file else None
             house = LocalHouse(seed, scenario, lang, days, history, controls, chosen)
+            write_json(os.path.join(out_dir, "house_now.json"), house.house)     # for the library: the chosen one can change meanwhile
             status("starting")
             house.warm_up(clk)
             clk["t"] = house.now()

@@ -501,7 +501,7 @@ def test_a_busy_boptest_run_shows_progress_and_can_be_stopped(mcp, monkeypatch):
     thread.join(timeout=10)
     assert "was stopped" in errors[0]
     runs = mcp.runner.registry.list()["runs"]
-    assert [run["status"] for run in runs] == ["failed"]                    # the second one never started
+    assert [run["status"] for run in runs] == ["stopped"]                   # and not failed; the second one never started
     assert mcp.runner.progress() == {"running": False}
     assert mcp.runner.run_slot.acquire(blocking=False)
     mcp.runner.run_slot.release()

@@ -52,16 +52,25 @@ def main():
             call("/api/restart?days=0.25&step_s=3600&workers=2", {})
             report = until("a replay on two cores finishes", lambda: call("/api/status")["done"] and call("/api/status")["report"], 120)
             assert report["ok"] is True and report["house"]["name"] == other["name"], report
+            assert b"BIEB" in call("/app/library")
+            kept = until("and is in the library", lambda: [r for r in call("/api/library")["runs"] if r["kind"] == "replay"], 10)[0]
+            assert kept["status"] == "complete" and kept["house"] == other["name"], kept
+            call("/api/library/again", {"id": kept["id"], "name": "Better insulated", "changes": {"house": {"insulation": 4}}})
+            again = until("runs again with a change", lambda: [r for r in call("/api/library")["runs"] if r["name"] == "Better insulated"], 120)[0]
+            assert call(f"/api/library/compare?ids={kept['id']},{again['id']}")["unfair"][1] == ["plan", "insulation"]
             if sys.platform == "linux":
                 job = call("/api/boptest/run", BUILDING)["job"]["job_id"]
                 done = until("a BOPTEST building finishes", lambda: (j := call("/api/boptest/job?id=" + job)["job"])["status"] != "running" and j, 300)
                 assert done["status"] == "complete", done
+                assert next(r for r in call("/api/library")["runs"] if r["kind"] == "boptest")["metrics"]["mpc"]["energy"] is not None
                 official = {"testcase": "bestest_hydronic", "scenario": "boptest_typical_heat_day_dynamic"}
                 job = call("/api/boptest/run", official)["job"]["job_id"]
                 until("an official test is busy", lambda: call("/api/boptest/progress").get("running"), 30)
                 call("/api/boptest/stop", {})
                 stopped = until("and stops on request", lambda: (j := call("/api/boptest/job?id=" + job)["job"])["status"] != "running" and j, 30)
                 assert "was stopped" in stopped["error"], stopped
+                told = until("which every page hears", lambda: [e for e in call("/api/activity")["ended"] if e["kind"] == "boptest"][1:], 10)[0]
+                assert told["status"] == "stopped" and told["run"]["scenario"] == official["scenario"], told
                 call("/api/boptest/run", official)
                 until("another one is busy when the app closes", lambda: call("/api/boptest/progress").get("running"), 30)
         except BaseException:

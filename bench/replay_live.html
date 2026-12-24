@@ -389,7 +389,8 @@ moprecont-replay --mcp-data ./mcp-runtime --data ./replay-runtime</pre>
       <h3>MPC log</h3><pre id="b-log-mpc" class="log">no run selected</pre>
       <h3>Report (log tails are bounded)</h3><pre id="b-report" class="log"></pre></details>
   </section>
-  <section class="card" data-tabs="experiments"><div class="device-h"><h2>Stored runs</h2><button id="b-refresh" class="btn" type="button">↻ Refresh</button></div>
+  <section class="card" id="b-library" data-tabs="experiments" hidden><h2>Finished tests are in the library</h2><p class="note">There you give a test a name, compare up to six of them, run one again with a change, or throw it away.</p><button class="btn" type="button">Open the library</button></section>
+  <section class="card" id="b-stored" data-tabs="experiments"><div class="device-h"><h2>Stored runs</h2><button id="b-refresh" class="btn" type="button">↻ Refresh</button></div>
     <div id="b-runlist" class="scroll"></div>
     <select id="b-runs" hidden aria-label="Recent runs"><option value="">select a run…</option></select>
     <select id="b-compare-runs" multiple hidden aria-label="Select one to ten completed runs to compare"></select>
@@ -414,7 +415,7 @@ window.addEventListener("error", e => showError("JS error: " + e.message + " @ "
 window.addEventListener("unhandledrejection", e => showError("unhandled rejection: " + (e.reason && (e.reason.stack || e.reason.message) || e.reason)));
 let data = [], doneRow = null, plan = null, rooms = [], roomSel = 0, planK = -1, POLL_MS = 1000, simPaused = false, simIdle = false;
 let feedText = "", feedRun = "", feedNext = 0, outlookKey = "";
-let runControlsDirty = false;
+let runControlsDirty = false, simStored = "";
 let timeWindow = null, windowDrag = null, followHours = 0;
 let playbackIndex = null, playbackPlaying = false, playbackSpeed = 24, playbackLastTick = 0;
 const HOUR = 3600, PLAN_STEP = 900;
@@ -471,7 +472,10 @@ $("btn-theme").onclick = () => {
 };
 
 // ---- tabs: one page, each block names the tabs it belongs to
-const TABS = ["overview", "rooms", "energy", "outlook", "goals", "model", "experiments"];
+// ?test=<id>: play a stored test of the library back; there is nothing to steer or to start then
+const TEST = /[?&]test=([0-9a-f]{16})/.exec(window.location?.search || "")?.[1] || null;
+const APP = (() => { try { return parent !== window && parent.LAB || null; } catch (e) { return null; } })();
+const TABS = ["overview", "rooms", "energy", "outlook", "goals", "model", "experiments"].filter(tab => !TEST || !["outlook", "goals", "experiments"].includes(tab));
 let activeTab = "overview";
 function showTab(name, remember = true) {
   activeTab = TABS.includes(name) ? name : "overview";
@@ -535,6 +539,23 @@ async function fetchFeed(stamp) {                        // our own server sends
   feedRun = run;
   feedNext = Number(response.headers.get("X-Feed-Next"));
   return addRows(text, fresh);
+}
+async function openTest() {                              // the whole stored feed at once, from its first hour
+  $("quick").removeAttribute("data-tabs");
+  ["btn-pause", "btn-newrun", "quick", "tab-outlook", "tab-goals", "tab-experiments"].forEach(id => { $(id).hidden = true; });
+  const back = el("button", "btn", "Back to the running simulation"); back.type = "button";
+  back.onclick = () => { if (APP) APP.replay(null); else location.href = "replay_live.html"; };
+  $("btn-theme").before(back);
+  try {
+    const answer = await (await fetch("/api/library/run?id=" + TEST)).json();
+    if (!answer.run) throw new Error(answer.error || "this test cannot be read");
+    const run = answer.run, title = run.name || `${run.house || "four rooms"}, ${num(run.days_done, run.days_done % 1 ? 1 : 0)} days`;
+    window.RESEARCH.name = title; if (answer.house) showHouse(answer.house);
+    simStored = `Saved test: ${title}${run.status === "complete" ? "" : `, ${run.status} after ${num(run.days_done)} of ${num(run.days)} days`}`;
+    addRows(await (await fetch("/api/library/feed?id=" + TEST)).text(), true);
+    if (!data.length) throw new Error("this test has no history to play back");
+    redraw();
+  } catch (e) { simStored = "This saved test cannot be shown"; renderState(null); showError(e.message); }
 }
 async function poll() {
   const started = Date.now();
@@ -626,7 +647,7 @@ function buildRoomCards(names, zoneNames) {
     title.onclick = () => { roomSel = i; showTab("rooms"); };
     head.append(title); head.append(el("span", controlled ? "tag" : "tag off", controlled ? "MPC" : "no thermostat"));
     const value = el("strong"); value.id = "meas-" + i; row.append(value);
-    if (controlled) {
+    if (controlled && !TEST) {
       const step = el("div", "step"), input = el("input");
       input.id = "g-" + name; input.type = "number"; input.step = "0.5"; input.value = String(MODE_BASE[name] ?? 21);
       input.setAttribute("aria-label", `Wanted temperature ${name}`);
@@ -719,8 +740,7 @@ function showHouse(house) {
   const zones = $("g-blinds_zone"), chosen = zones.value; zones.textContent = "";
   (house ? house.rooms.map(r => [r.id, r.name]) : REPLAY_ROOMS).forEach(([id, name]) => { const o = el("option", "", name); o.value = id; zones.append(o); });
   if (Array.from(zones.options).some(o => o.value === chosen)) zones.value = chosen;
-  const lab = (() => { try { return parent !== window && parent.LAB; } catch (e) { return null; } })();
-  const box = $("runhouse"); box.textContent = `House: ${house ? house.name : "the four rooms of the replay"} `;
+  const lab = APP, box = $("runhouse"); box.textContent = `House: ${house ? house.name : "the four rooms of the replay"} `;
   if (lab) { const b = el("button", "btn", "Choose another"); b.type = "button"; b.onclick = () => lab.open("house"); box.append(b); }
 }
 async function loadGoals() {
@@ -1412,7 +1432,7 @@ function updatePlaybackControls(rows) {
   const cursor = playbackRow(rows);
   $("playback-status").textContent = cursor ?
     `${playbackPlaying ? "▶ playing" : "❚❚ paused"} · cycle ${cursor.k + 1}/${cursor.n} · ${fmtDT(cursor.t)} · ${playbackSpeed} sim h/s` :
-    `live edge · playback off · ${rows.length} cycles`;
+    `${TEST ? "end of the test" : "live edge"} · playback off · ${rows.length} cycles`;
 }
 function pausePlayback() {
   playbackPlaying = false;
@@ -1758,7 +1778,7 @@ function tile(id, value, label, tone = "") {
 }
 function renderState(last) {
   const pill = $("statepill"), ok = doneRow?.report?.ok;
-  const [state, text] = doneRow ? (ok ? ["ok", "Finished, all checks passed"] : ["bad", "Finished, a check failed"]) :
+  const [state, text] = simStored ? ["paused", simStored] : doneRow ? (ok ? ["ok", "Finished, all checks passed"] : ["bad", "Finished, a check failed"]) :
     simPaused ? ["paused", "Simulation paused"] : simIdle ? ["stopped", last ? "Simulation stopped" : "No run yet: start one with New run…"] : ["running", "Simulation running"];
   pill.setAttribute("data-state", state); $("sim-state").textContent = text;
   if (last) $("state-detail").textContent = ` · ${last.thermal_mode === "independent" ? "real comparison" : "plan figures only"} · ${(last.goals?.presence ?? "home") === "home" ? "home" : "away"}`;
@@ -1844,7 +1864,7 @@ function render() {
   if (!rooms.length && last.measured) rooms = Object.keys(last.measured);
   if (roomSel >= rooms.length) roomSel = 0;
   const zoneNames = Object.keys(last.setpoints || {});
-  if (roomCardsBuilt !== rooms.join("|") && zoneNames.length) { buildRoomCards(rooms, zoneNames); loadGoals(); }
+  if (roomCardsBuilt !== rooms.join("|") && zoneNames.length) { buildRoomCards(rooms, zoneNames); if (!TEST) loadGoals(); }
   const thermal = last.thermal_mode === "independent", R = thin(rows);
   const kw = key => r => r[key] == null ? null : r[key] / 1000;
 
@@ -1852,7 +1872,7 @@ function render() {
   $("k-cycle").textContent = `${Math.min(last.k + 1, last.n)} / ${last.n}`;
   $("k-date").textContent = fmtDT(last.t);
   const eta = !doneRow && liveLast.elapsed_s && liveLast.k ? (liveLast.elapsed_s / (liveLast.k + 1)) * (liveLast.n - liveLast.k - 1) : null;
-  $("k-time").textContent = eta == null ? `${num(liveLast.elapsed_s / 60, 0)} min` : eta > 5400 ? `${num(eta / 3600, 1)} h to go` : `${num(eta / 60, 0)} min to go`;
+  $("k-time").textContent = TEST ? "saved test" : eta == null ? `${num(liveLast.elapsed_s / 60, 0)} min` : eta > 5400 ? `${num(eta / 3600, 1)} h to go` : `${num(eta / 60, 0)} min to go`;
   $("prog").firstElementChild.style.width = (100 * Math.min(liveLast.k + 1, liveLast.n) / liveLast.n) + "%";
   renderState(last);
   renderTiles(last, thermal);
@@ -1967,7 +1987,10 @@ initTheme();
 showTab(String(window.location?.hash || "").slice(1), false);
 updatePlaybackControls([]);
 setInterval(playbackTick, 100);
-poll(); pollStatus(); loadGoals(); loadBoptestOptions(); refreshBoptestRuns();
+window.RESEARCH = { name: "", get at() { return (playbackIndex == null ? data[data.length - 1] : data[playbackIndex])?.t || null; } };
+if (TEST) openTest();
+else { poll(); pollStatus(); loadGoals(); loadBoptestOptions(); refreshBoptestRuns(); }
+if (APP) { $("b-stored").hidden = true; $("b-stored").removeAttribute("data-tabs"); $("b-library").hidden = false; $("b-library").querySelector("button").onclick = () => APP.open("library"); }
 </script>
 </body>
 </html>

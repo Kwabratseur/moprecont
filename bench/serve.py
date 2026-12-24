@@ -10,6 +10,7 @@ import argparse
 import json
 import math
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -19,10 +20,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from bench.boptest_ui import BoptestJobs, BoptestUIError
+from bench.boptest_ui import BOPTEST_ARGUMENT_KEYS, BoptestJobs, BoptestUIError
 from bench.ha_source import FILES as HA_FILES, HAError, HomeAssistant
 from bench import houses
 from bench.house_ui import FILES as HOUSE_FILES, HouseBook, HouseRunner
+from bench.library import KEEP_S, Library, LibraryError, now, reason
 from bench.mcp_common import DEFAULT_DATA as MCP_DEFAULT_DATA
 from bench.runtime import replay_command
 from bench.scenarios import list_scenarios
@@ -42,8 +44,10 @@ BOPTEST = None
 HOUSE = None
 HA = None
 BOOK = None
+LIBRARY = None
 APP = os.path.join(BENCH, "app.html")
 HOUSES_UI = os.path.join(BENCH, "houses.html")
+LIBRARY_UI = os.path.join(BENCH, "library.html")
 
 
 def dashboard():
@@ -115,6 +119,7 @@ def houses_post(action, raw):
         house, notes = houses.from_heatmind(HA.file("mpc.json"), str(raw.get("name") or "My house")[:60])
         return {"house": house, "facts": houses.facts(house), "notes": notes}
     if action == "use":
+        leave_house()
         house = BOOK.use(raw)
         move_in(house)
         log_ctl("house", source=house["source"], rooms=len(house["rooms"]))
@@ -123,6 +128,213 @@ def houses_post(action, raw):
             HOUSE.command("reset", {"scenario": scenario} if scenario in list_scenarios() else {})
         return {"house": house, "facts": houses.facts(house)}
     raise ValueError("unknown action")
+
+
+# ------------------------------------------------------------------ the library: keep, follow and repeat tests
+class Follow:
+    """What is running and what has just ended, for the bar on every page."""
+    ended = []                       # {seq, id, kind, name, status, error}
+    seq = 0
+    seen = (0.0, {})                 # when the BOPTEST server was asked last, and its answer
+    first_day = None                 # (run id, time, day) when the MPC part of a BOPTEST test began
+    lock = threading.Lock()
+
+
+def ended(kind, run_id, status, name="", error=None):
+    try:
+        run = LIBRARY.card(run_id) if run_id else None
+    except LibraryError:                                            # a server with another data folder
+        run_id = run = None
+    with Follow.lock:
+        Follow.seq += 1
+        Follow.ended = [*Follow.ended[-19:], {"seq": Follow.seq, "id": run_id, "kind": kind, "status": status, "name": name, "error": error and reason(error), "run": run}]
+
+
+def boptest_ended(job):
+    """A BOPTEST job of this page ended: give the test its name and tell the pages."""
+    ids = job["run_ids"] or [job["run_id"]]
+    if ids == [None]:                                               # a job that failed does not say which test it was
+        fresh = [r for r in LIBRARY.list()["runs"] if r["kind"] == "boptest" and (r["created_at"] or "") >= job["created_at"]]
+        ids = [max(fresh, key=lambda r: r["created_at"])["id"]] if fresh else ids
+    status = "stopped" if job["status"] == "failed" and "was stopped" in (job["error"] or "") else job["status"]
+    if job.get("name") and len(ids) == 1 and ids[0]:
+        try:
+            LIBRARY.about(ids[0], name=job["name"])
+        except (OSError, LibraryError):
+            pass
+    ended("boptest", ids[0], status, job.get("name") or job["config"].get("testcase"), job["error"])
+
+
+def keep_replay(status):
+    """Store the replay that ended (the caller holds CTL.lock or is alone)."""
+    test, CTL.test = CTL.test, None
+    if LIBRARY is None or test is None:
+        return
+    settings = dict(test["settings"])
+    try:
+        if read_case() != test["case"]:
+            settings["goals_changed"] = True               # steered while it ran: the stored goals are those of the start
+    except (OSError, ValueError):
+        pass
+    try:
+        run_id = LIBRARY.keep_replay(LIVE, OUT, LOG, settings, test["case"], test["house"], status, test["created_at"], test["name"])
+    except (OSError, ValueError) as exc:
+        return log_ctl("keep_failed", error=str(exc))
+    if run_id:
+        card = LIBRARY.card(run_id)
+        ended("replay", run_id, card["status"], test["name"], card["error"])
+
+
+def watch(proc):
+    """Wait for a replay to end by itself; one that is stopped or replaced is stored by ``stop_replay``."""
+    code = proc.wait()
+    with CTL.lock:
+        if CTL.proc is proc:
+            keep_replay("complete" if code == 0 and last_record(LIVE).get("done") else "failed")
+
+
+def keep_twin(name=""):
+    house = houses.load(os.path.join(HOUSE.dir, "house_now.json")) or BOOK.current()
+    with open(HOUSE.file("twin.json"), encoding="utf-8") as fh:
+        twin = json.load(fh)
+    with open(HOUSE.file("states.json"), encoding="utf-8") as fh:
+        states = json.load(fh)
+    controls = {k: v.get("state") for k, v in states.items() if k.split(".")[0] in ("select", "number", "switch", "time")}
+    return LIBRARY.keep_twin(twin, HOUSE.status(), house, controls, name)
+
+
+def leave_house():
+    """The simulated house is about to start over: keep what it lived through when that was two days or more."""
+    if LIBRARY is None or HOUSE is None or not HOUSE.running():
+        return
+    try:
+        s = HOUSE.status()
+        if s.get("twin") and s["t"] - s["twin"]["since"] >= 2 * KEEP_S:
+            ended("twin", keep_twin(), "stopped")
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        log_ctl("keep_failed", error=str(exc))
+
+
+def boptest_now():
+    """The BOPTEST test that runs, also one that somebody else started at the MCP server; asked every two seconds."""
+    if BOPTEST is None:
+        return {}
+    if time.monotonic() - Follow.seen[0] > 2.0:
+        try:
+            answer = BOPTEST.progress()
+        except BoptestUIError:
+            answer = {}
+        Follow.seen = (time.monotonic(), answer)
+    return Follow.seen[1]
+
+
+def activity():
+    running = []
+    if CTL.proc is not None and CTL.proc.poll() is None and CTL.test:
+        rec, test = last_record(LIVE), CTL.test
+        part = (rec["k"] + 1) / rec["n"] if rec.get("n") else 0.0
+        spent = time.monotonic() - test["began"]
+        running.append({"kind": "replay", "id": None, "name": test["name"], "part": round(part, 4), "paused": CTL.paused,
+                        "days": CTL.days, "scenario": test["settings"]["scenario"], "house": (test["house"] or {}).get("name"),
+                        "left_s": round(spent / part * (1 - part)) if part > .01 and spent > 2 and not CTL.paused else None})
+    now_ = boptest_now()
+    if now_.get("running"):
+        job = next((j for j in list(BOPTEST.jobs.values()) if j["job_id"] == BOPTEST.active), None) or {}
+        out = {"kind": "boptest", "id": now_.get("run_id"), "name": job.get("name") or "", "part": None, "left_s": None, "paused": False}
+        try:
+            card = LIBRARY.card(out["id"])
+            out.update(case=card["case"], scenario=card["scenario"])
+        except LibraryError:                                        # a server with another data folder
+            out["id"] = None
+        day = re.search(r"MPC day (\d+) of (\d+)", now_.get("progress") or "")
+        if day:
+            d, of = int(day[1]), int(day[2])
+            if Follow.first_day is None or Follow.first_day[0] != out["id"]:
+                Follow.first_day = (out["id"], time.monotonic(), d)
+            _, t0, d0 = Follow.first_day
+            out.update(part=round((d - 1) / of, 4), day=d, of=of)
+            if d > d0:
+                out["left_s"] = round((time.monotonic() - t0) / (d - d0) * (of - d + 1))
+        running.append(out)
+    return {"running": running, "ended": Follow.ended, "seq": Follow.seq}
+
+
+def again(raw):
+    """Run a stored test again, with ``changes``: settings, and in ``house`` what stands in the house."""
+    if not isinstance(raw.get("id"), str) or not isinstance(raw.get("changes", {}), dict):
+        raise LibraryError("id and changes are required")
+    kind, config, case, house = LIBRARY.again(raw["id"])
+    changes, name = dict(raw.get("changes") or {}), " ".join(str(raw.get("name") or "").split())[:80]
+    fields = changes.pop("house", None) or {}
+    if kind == "boptest":
+        if fields or set(changes) - set(BOPTEST_ARGUMENT_KEYS):
+            raise LibraryError("a BOPTEST building is fixed: only its test can change")
+        config = {k: v for k, v in {**config, **changes}.items() if k in BOPTEST_ARGUMENT_KEYS and v is not None}
+        if "scenario" in changes:                                   # the days belong to the scenario, unless they were asked for
+            config = {k: v for k, v in config.items() if k not in ("start_day", "ident_days", "eval_days", "gate") or k in changes}
+        return {"kind": "boptest", **BOPTEST.start(config, name)}
+    if set(changes) - {"days", "step_s", "seed", "scenario", "thermal", "outlook"}:
+        raise LibraryError("unknown setting")
+    if fields:
+        if not house or not isinstance(fields, dict) or set(fields) - {*houses.LIMITS, "type"}:
+            raise LibraryError("only a test in a chosen house can get another battery, panels or insulation")
+        kept = {k: v for k, v in fields.items() if k not in ("insulation", "type")}
+        if kept.get("battery_kwh") and not house["battery_kwh"]:
+            kept.setdefault("battery_kw", kept["battery_kwh"] / 2)
+        house = houses.normalize({**house, **kept})
+        if set(fields) - set(kept):
+            house = houses.renovate(house, fields.get("insulation"), fields.get("type"))
+    config = {**config, **changes}
+    scenario = config.get("scenario") or None
+    if scenario is not None and scenario not in list_scenarios():
+        raise LibraryError("unknown scenario")
+    if kind == "twin":
+        leave_house()
+        BOOK.use({"house": house})
+        move_in(house)
+        HOUSE.command("reset" if HOUSE.running() else "start", {"scenario": scenario, "seed": config.get("seed")})
+        return {"kind": "twin"}
+    wanted = {k: [str(config[k])] for k in ("days", "step_s", "seed", "outlook", "thermal") if config.get(k) is not None}
+    settings = restart_settings({**wanted, "workers": ["1" if config.get("thermal") else str(CTL.workers or os.cpu_count() or 4)]})
+    with CTL.lock:
+        stop_replay()                                               # stores the present one with its own goals
+        goals = simcase.normalize_case(case) if case else read_case()
+        goals["scenario"] = scenario
+        write_case(goals)
+        apply_settings(settings)
+        CTL.scenario = None
+        start_replay(settings["workers"], house=house, name=name, own_rooms=not house)
+    return {"kind": "replay"}
+
+
+def library_post(action, raw):
+    if action == "describe":
+        return LIBRARY.describe(raw)
+    if action in ("trash", "restore"):
+        return LIBRARY.trash(raw, away=action == "trash")
+    if action == "delete":
+        return LIBRARY.delete(raw)
+    if action == "again":
+        return again(raw)
+    if action == "keep-twin":
+        if not HOUSE.running():
+            raise LibraryError("the simulated house is not running")
+        run_id = keep_twin(" ".join(str(raw.get("name") or "").split())[:80])
+        return {"run": LIBRARY.card(run_id)}
+    raise ValueError("unknown action")
+
+
+def library_get(action, query):
+    ids = query.get("ids", [""])[0].split(",")
+    if action == "":
+        return LIBRARY.list()
+    if action == "/run":
+        return LIBRARY.get(query.get("id", [""])[0])
+    if action == "/compare":
+        return LIBRARY.compare(ids)
+    if action == "/series":
+        return LIBRARY.series(ids, _query_number(query, "points", 600, integer=True))
+    raise LibraryError("unknown endpoint")
 
 
 def log_ctl(action, **details):
@@ -147,6 +359,7 @@ class Ctl:
     outlook = False
     thermal = False
     paused = False
+    test = None                   # the replay that runs: settings, goals and house of its start, for the library
     lock = threading.Lock()
 
 
@@ -218,8 +431,25 @@ def _pythonpath():
     return os.pathsep.join(entries)
 
 
-def start_replay(workers):
+def apply_settings(settings):
+    for key in ("days", "step_s", "seed", "outlook", "thermal"):
+        setattr(CTL, key, settings[key])
+
+
+def start_replay(workers, house=None, name="", own_rooms=False):
+    """Start a replay in ``house``, else in the chosen house; ``own_rooms``: in the four rooms of the replay."""
     stop_replay()
+    if house is None and not own_rooms and BOOK is not None and BOOK.chosen():
+        house = BOOK.current()
+    case = read_case()
+    if house:                                                      # its rooms need a wish; what was set stays
+        wishes = case["goals"]["setpoints"]
+        case = simcase.normalize_case({**case, "goals": {**case["goals"], "setpoints": {
+            **{r["name"]: r["wish"] for r in house["rooms"] if r["heated"]}, **wishes}}})
+        write_case(case)
+        house_file = os.path.join(RUNTIME, "replay_house.json")     # a copy: the house page can go on editing
+        with os.fdopen(os.open(house_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as fh:
+            json.dump(house, fh, ensure_ascii=False)
     CTL.run = str(time.time_ns())
     for path in (LIVE, LIVE + ".plan"):
         try:
@@ -231,8 +461,8 @@ def start_replay(workers):
                           "--live", LIVE, "--out", OUT])
     if CTL.scenario:
         cmd += ["--scenario", CTL.scenario]
-    if BOOK is not None and BOOK.chosen():
-        cmd += ["--house", BOOK.chosen()]
+    if house:
+        cmd += ["--house", house_file]
     if CTL.outlook:
         cmd += ["--outlook"]
     if CTL.thermal:
@@ -247,6 +477,10 @@ def start_replay(workers):
         )
     CTL.workers = workers
     CTL.paused = False
+    CTL.test = {"created_at": now(), "began": time.monotonic(), "case": case, "house": house, "name": name,
+                "settings": {"days": CTL.days, "step_s": CTL.step_s, "seed": CTL.seed, "outlook": CTL.outlook, "thermal": CTL.thermal,
+                             "scenario": CTL.scenario or case.get("scenario")}}
+    threading.Thread(target=watch, args=(CTL.proc,), daemon=True).start()
     log_ctl("start", workers=workers, pid=CTL.proc.pid, days=CTL.days,
             step_s=CTL.step_s, seed=CTL.seed, scenario=CTL.scenario, outlook=CTL.outlook,
             thermal=CTL.thermal)
@@ -264,6 +498,8 @@ def stop_replay():
                 proc.wait(timeout=10)
             else:
                 os.killpg(proc.pid, signal.SIGTERM)
+                if CTL.paused:
+                    os.killpg(proc.pid, signal.SIGCONT)             # a paused process only hears it when it goes on
                 proc.wait(timeout=10)
         except Exception:
             try:
@@ -274,6 +510,9 @@ def stop_replay():
             except ProcessLookupError:
                 pass
         log_ctl("stop", pid=proc.pid)
+        keep_replay("stopped")
+    elif proc and CTL.test:                                        # it had just ended by itself
+        keep_replay("complete" if proc.returncode == 0 and last_record(LIVE).get("done") else "failed")
     CTL.proc = None
     CTL.paused = False
 
@@ -421,6 +660,18 @@ class H(BaseHTTPRequestHandler):
                 return self._json({"error": str(exc)}, 502)
         if path.startswith("/local/house/") and path[13:] in HOUSE_FILES:
             return self._file(HOUSE.file(path[13:]), "application/json")
+        if path == "/api/activity":
+            return self._json(activity())
+        if path == "/api/library/feed":
+            try:
+                return self._file(LIBRARY.feed(parse_qs(parsed.query).get("id", [""])[0]) or "", "application/x-ndjson")
+            except LibraryError as exc:
+                return self._json({"error": str(exc)}, 404)
+        if path.startswith("/api/library"):
+            try:
+                return self._json(library_get(path[12:], parse_qs(parsed.query, keep_blank_values=True)))
+            except ValueError as exc:
+                return self._json({"error": str(exc)}, 400)
         if path == "/api/boptest/options":
             return self._boptest(lambda: BOPTEST.options())
         if path == "/api/boptest/runs":
@@ -474,6 +725,7 @@ class H(BaseHTTPRequestHandler):
         files = {
             "/app": (APP, "text/html; charset=utf-8"),
             "/app/houses": (HOUSES_UI, "text/html; charset=utf-8"),
+            "/app/library": (LIBRARY_UI, "text/html; charset=utf-8"),
             "/app/heatmind-dashboard.js": (dashboard(), "text/javascript; charset=utf-8"),
             "/bench/replay_live.html": (UI, "text/html; charset=utf-8"),
             "/bench/live.jsonl": (LIVE, "application/x-ndjson"),
@@ -490,7 +742,7 @@ class H(BaseHTTPRequestHandler):
             return self._json({"error": "cross-origin or invalid host request"}, 403)
         parsed = urlparse(self.path)
         path = parsed.path
-        if path.startswith(("/api/house/", "/api/houses/")) or path in {"/api/ha/connect", "/api/ha/disconnect"}:
+        if path.startswith(("/api/house/", "/api/houses/", "/api/library/")) or path in {"/api/ha/connect", "/api/ha/disconnect"}:
             try:
                 length = int(self.headers.get("Content-Length") or 0)
                 if not 0 <= length <= 65_536:
@@ -504,10 +756,16 @@ class H(BaseHTTPRequestHandler):
                     raise ValueError("JSON object required")
                 elif path.startswith("/api/houses/"):
                     result = houses_post(path[12:], raw)
+                elif path.startswith("/api/library/"):
+                    result = library_post(path[13:], raw)
                 else:
+                    if path[11:] in ("reset", "stop"):
+                        leave_house()
                     result = HOUSE.command(path[11:], raw)
-            except (ValueError, UnicodeDecodeError) as exc:       # HouseError and HAError are ValueErrors
+            except (ValueError, UnicodeDecodeError) as exc:       # HouseError, HAError and LibraryError are ValueErrors
                 return self._json({"ok": False, "error": str(exc)}, 400)
+            except BoptestUIError as exc:
+                return self._json({"ok": False, "error": str(exc)}, exc.status)
             return self._json({"ok": True, **result}, 202)
         if path == "/api/boptest/stop":
             log_ctl("boptest_stop")
@@ -552,16 +810,16 @@ class H(BaseHTTPRequestHandler):
                 return self._json({"ok": False, "error": str(exc)}, 400)
             with CTL.lock:
                 log_ctl("restart", **settings, prev_workers=CTL.workers, k=status().get("k"))
-                CTL.days = settings["days"]
-                CTL.step_s = settings["step_s"]
-                CTL.seed = settings["seed"]
-                CTL.outlook = settings["outlook"]
-                CTL.thermal = settings["thermal"]
+                stop_replay()
+                apply_settings(settings)
                 start_replay(settings["workers"])
             return self._json({"ok": True, **settings, "seed_text": str(settings["seed"])})
         if path == "/api/stop":
             with CTL.lock:
+                test, seq = CTL.test, Follow.seq
                 stop_replay()
+                if test and Follow.seq == seq:                      # under a simulated day: say that it is gone
+                    ended("replay", None, "stopped", test["name"], "too short to keep")
             return self._json({"ok": True, "running": False})
         if path in {"/api/goals", "/api/case"}:
             length = int(self.headers.get("Content-Length") or 0)
@@ -586,7 +844,7 @@ class H(BaseHTTPRequestHandler):
 
 def main(argv=None, ready=None):
     """Serve until interrupted; ``ready(server)`` is called once the port is open."""
-    global BOPTEST, HOUSE, HA, BOOK
+    global BOPTEST, HOUSE, HA, BOOK, LIBRARY
     parser = argparse.ArgumentParser(prog="moprecont-replay")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--bind", default="127.0.0.1", choices=["127.0.0.1", "localhost"])
@@ -620,6 +878,9 @@ def main(argv=None, ready=None):
     BOOK = HouseBook(RUNTIME)
     HOUSE = HouseRunner(RUNTIME, dict(os.environ, PYTHONPATH=_pythonpath()), BOOK)
     HA = HomeAssistant(RUNTIME)
+    LIBRARY = Library(args.mcp_data)
+    LIBRARY.busy = lambda: {boptest_now().get("run_id")}
+    BOPTEST.on_done = boptest_ended
     CTL.workers = args.workers
     CTL.days = args.days
     CTL.step_s = args.step_s
@@ -646,7 +907,9 @@ def main(argv=None, ready=None):
     except KeyboardInterrupt:
         pass
     finally:
-        stop_replay()
+        with CTL.lock:
+            stop_replay()
+        leave_house()
         HOUSE.stop()
         server.server_close()
     return 0

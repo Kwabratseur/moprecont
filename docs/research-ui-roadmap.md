@@ -5,8 +5,8 @@ What HeatMind Lab (the app) and its research page get, in the order they are bui
 | Step | What | Status |
 |---|---|---|
 | 0 | Your own house, or another one | in 1.21.0 |
-| 1 | One library for all tests | next |
-| 2 | Your real house as the starting point | planned |
+| 1 | One library for all tests | in 1.22.0 |
+| 2 | Your real house as the starting point | next |
 | 3 | More at the same time | planned |
 
 ## Step 0: your own house, or another one
@@ -36,6 +36,8 @@ What HeatMind Lab (the app) and its research page get, in the order they are bui
 - **What if, looking back**: replay the last 48 hours with other settings; further back with an access token, from the
   history of Home Assistant.
 - **How far to trust it**: first replay the real past and say how many degrees the copy is off.
+- **A test with battery and car**: a replay does not steer the battery, only the twin does. A what-if therefore becomes
+  a twin with a fixed number of days, at full speed, that ends up in the library by itself.
 - An exact copy needs HeatMind to publish its complete learned model: a small addition there.
 - The app only ever reads from Home Assistant. BOPTEST buildings cannot start from a real house.
 

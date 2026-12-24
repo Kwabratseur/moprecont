@@ -527,9 +527,10 @@ class ReplayRunner:
         except Exception as exc:
             if manifest is not None:
                 manifest.update({
-                    "status": "failed",
+                    "status": "stopped" if self.stopped.is_set() and "stopped" in str(exc) else "failed",
                     "completed_at": datetime.now(timezone.utc).isoformat(),
                     "error_type": type(exc).__name__,
+                    "error": str(exc)[-1000:],
                 })
                 try:
                     write_manifest(run_dir, manifest)
@@ -669,9 +670,10 @@ class ReplayRunner:
         except Exception as exc:
             if manifest is not None:
                 manifest.update({
-                    "status": "failed",
+                    "status": "stopped" if self.stopped.is_set() and "stopped" in str(exc) else "failed",
                     "completed_at": datetime.now(timezone.utc).isoformat(),
                     "error_type": type(exc).__name__,
+                    "error": str(exc)[-1000:],
                 })
                 try:
                     write_manifest(run_dir, manifest)
