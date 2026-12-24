@@ -50,6 +50,10 @@ def main():
                 job = call("/api/boptest/run", BUILDING)["job"]["job_id"]
                 done = until("a BOPTEST building finishes", lambda: (j := call("/api/boptest/job?id=" + job)["job"])["status"] != "running" and j, 300)
                 assert done["status"] == "complete", done
+        except BaseException:
+            for log in sorted(Path(data).rglob("*.log")):
+                print(f"--- {log.name}\n{log.read_text(errors='replace')[-3000:]}", flush=True)
+            raise
         finally:
             app.stdin.close()
             code = app.wait(timeout=30)

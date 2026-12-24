@@ -34,7 +34,10 @@ def mcp_command(args):
 
 
 def new_group():
-    """Popen arguments that give a worker its own process group, so it stops with all its children."""
+    """Popen arguments that give a worker its own process group, so it stops with all its children.
+
+    Give every worker a ``stdin`` as well. The app waits on its own standard input for the window to close, and
+    on Windows a new process that inherits a pipe somebody is reading hangs before its first line."""
     if os.name == "nt":
         return {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
     return {"start_new_session": True}

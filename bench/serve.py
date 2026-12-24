@@ -196,7 +196,8 @@ def start_replay(workers):
     env = dict(os.environ, PYTHONPATH=_pythonpath(), MOPRECONT_REPLAY_GOALS=GOALS)
     with open(LOG, "w") as log:
         CTL.proc = subprocess.Popen(
-            cmd, cwd=RUNTIME, env=env, stdout=log, stderr=subprocess.STDOUT,
+            cmd, cwd=RUNTIME, env=env, stdin=subprocess.DEVNULL,         # see bench.runtime.new_group
+            stdout=log, stderr=subprocess.STDOUT,
             start_new_session=os.name != "nt",
             creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) if os.name == "nt" else 0,
         )
@@ -214,7 +215,7 @@ def stop_replay():
         try:
             if os.name == "nt":
                 subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                timeout=10, check=False)
                 proc.wait(timeout=10)
             else:

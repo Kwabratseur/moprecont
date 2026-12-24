@@ -20,7 +20,11 @@ async function run(win, picture, say) {
   await until("the simulated house runs", `LAB.status.state === "running"`, 120);
   await until("Diorama draws it", "!!LAB.frames.diorama.contentWindow.HM_DIO.app", 60);
   await new Promise(r => setTimeout(r, 6000));
-  fs.writeFileSync(picture, (await win.webContents.capturePage()).toPNG());
+  const image = await win.webContents.capturePage(), bits = image.toBitmap(), colours = new Set();
+  fs.writeFileSync(picture, image.toPNG());
+  for (let i = 0; i + 3 < bits.length; i += 4 * 97) colours.add(bits.readUInt32LE(i));
+  say(`picture ${image.getSize().width} x ${image.getSize().height}, ${colours.size} colours`);
+  if (colours.size < 300) throw new Error("the picture is (almost) empty");
   await ask(`document.querySelector("home-assistant").hass.callService("select", "select_option", { entity_id: "select.mpc_heating_profiel", option: "Zuinig" }) && true`);
   await until("the house takes a new choice", `!LAB.status.error && document.querySelector("home-assistant").hass.states["select.mpc_heating_profiel"].state === "Zuinig"`, 30);
   await ask(`LAB.open("mpc") || true`);

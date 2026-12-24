@@ -81,11 +81,12 @@ jobs:
       - name: Open the app
         working-directory: desktop
         run: |
-          flags=(--use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader "--smoke=$PWD/out/smoke-${{ matrix.name }}.png")
+          # Linux and Windows runners have no graphics card, so there Chromium draws WebGL with the processor
+          smoke="--smoke=$PWD/out/smoke-${{ matrix.name }}.png" flags=(--use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader)
           case "${{ matrix.name }}" in
-            linux) xvfb-run -a -s "-screen 0 1500x950x24" ./out/linux-unpacked/heatmind-lab --no-sandbox "${flags[@]}" ;;
-            windows) "./out/win-unpacked/HeatMind Lab.exe" "${flags[@]}" ;;
-            macos) "./out/mac-arm64/HeatMind Lab.app/Contents/MacOS/HeatMind Lab" "${flags[@]}" ;;
+            linux) xvfb-run -a -s "-screen 0 1500x950x24" ./out/linux-unpacked/heatmind-lab --no-sandbox "${flags[@]}" "$smoke" ;;
+            windows) "./out/win-unpacked/HeatMind Lab.exe" "${flags[@]}" "$smoke" ;;
+            macos) "./out/mac-arm64/HeatMind Lab.app/Contents/MacOS/HeatMind Lab" "$smoke" ;;
           esac
       - if: ${{ !cancelled() }}
         run: cat desktop/out/smoke-*.log || true

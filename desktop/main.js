@@ -117,11 +117,13 @@ async function open() {
   }
 }
 
+app.commandLine.appendSwitch("disable-component-update");      // the app has everything it needs with it
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on("second-instance", () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
   app.whenReady().then(() => {
-    session.defaultSession.setSpellCheckerEnabled(false);        // it would fetch dictionaries from the internet
+    session.defaultSession.setSpellCheckerLanguages([]);         // it would fetch dictionaries from the internet
+    session.defaultSession.setSpellCheckerEnabled(false);
     session.defaultSession.setPermissionRequestHandler((contents, permission, answer) => answer(["clipboard-sanitized-write", "fullscreen"].includes(permission)));
     menu();
     return open();
