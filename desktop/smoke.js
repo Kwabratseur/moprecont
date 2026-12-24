@@ -1,7 +1,9 @@
 "use strict";
 // heatmind-lab --smoke=picture.png: does the installed app really work here? It waits until the simulated house
-// lives and Diorama and the control page draw it, changes one control, saves a picture and stops. CI runs this.
+// lives and Diorama and the control page draw it, changes one control, saves a picture, moves to another house,
+// watches a Home Assistant that still has the first one, and stops. CI runs this.
 const fs = require("node:fs");
+const http = require("node:http");
 
 module.exports = async (win, picture, quit) => {
   picture = picture || "smoke.png";
@@ -29,5 +31,24 @@ async function run(win, picture, say) {
   await until("the house takes a new choice", `!LAB.status.error && document.querySelector("home-assistant").hass.states["select.mpc_heating_profiel"].state === "Zuinig"`, 30);
   await ask(`LAB.open("mpc") || true`);
   await until("the control page draws it", `LAB.frames.mpc.contentWindow.document.querySelectorAll("svg").length > 2`, 60);
+
+  // another house, and a Home Assistant with the first one: what is simulated and what is real may never mix
+  const rooms = `LAB.frames.diorama.contentWindow.HM_DIO.app.g.rooms.map(r => r.name).sort().join()`;
+  await ask(`LAB.open("diorama") || true`);
+  const first = await ask(rooms), [mpc, live, states] = await ask(`Promise.all(["mpc", "live", "states"].map(n => fetch("/local/house/" + n + ".json").then(r => r.json())))`);
+  const other = await ask(`fetch("/api/houses").then(r => r.json()).then(async o => { const h = o.standard.at(-1).house;
+    await fetch("/api/houses/use", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ house: h }) }); return h.rooms.map(r => r.name).sort().join(); })`);
+  if (!first || !other || first === other) throw new Error(`two different houses expected: ${first} / ${other}`);
+  await until("Diorama follows to another house", `${rooms} === ${JSON.stringify(other)}`, 90);
+  const ha = http.createServer((req, res) => {
+    const body = { "/local/house/mpc.json": mpc, "/local/house/live.json": live, "/api/": { message: "API running." },
+      "/api/states": Object.entries(states).map(([entity_id, s]) => ({ entity_id, ...s })) }[req.url];
+    res.statusCode = body && req.method === "GET" ? 200 : 404; res.end(JSON.stringify(body || {}));
+  });
+  await new Promise(r => ha.listen(0, "127.0.0.1", r));
+  try {
+    await ask(`(() => { LAB.connect(); document.getElementById("ha-url").value = "http://127.0.0.1:${ha.address().port}"; document.getElementById("ha-token").value = "smoke"; document.getElementById("ha-ok").click(); return true; })()`);
+    await until("a real house shows its own rooms", `LAB.source === "ha" && ${rooms} === ${JSON.stringify(first)}`, 60);
+  } finally { ha.close(); ha.closeAllConnections(); }
   say("ok");
 }

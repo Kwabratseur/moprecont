@@ -118,6 +118,7 @@ async function open() {
 }
 
 app.commandLine.appendSwitch("disable-component-update");      // the app has everything it needs with it
+if (app.commandLine.hasSwitch("smoke")) app.setPath("userData", fs.mkdtempSync(path.join(app.getPath("temp"), "heatmind-lab-")));      // never somebody's own houses and settings
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on("second-instance", () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });

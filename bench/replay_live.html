@@ -148,6 +148,7 @@
   <div id="prog"><div></div></div>
   <div id="errbar" role="alert"></div>
   <div id="ctrlbar" class="card" hidden>
+    <p id="runhouse" style="margin:0 0 12px"></p>
     <div class="fields">
       <label>Days<input id="in-days" type="number" value="365" min="0.000001" step="any" title="Simulated days; must produce at least one cycle"></label>
       <label>Step (s)<input id="in-step-s" type="number" value="3600" min="0.000001" step="any" title="Simulation step in seconds"></label>
@@ -502,6 +503,7 @@ $("btn-newrun").onclick = () => {
   const open = $("ctrlbar").hidden;
   $("ctrlbar").hidden = !open;
   $("btn-newrun").setAttribute("aria-expanded", String(open));
+  if (open && !goalsDirty) loadGoals();                     // another house may have been chosen meanwhile
 };
 function redraw() {
   if (!data.length) return;
@@ -602,7 +604,7 @@ $("btn-restart").onclick = async () => {
   pollStatus();
 };
 $("sel-speed").onchange = () => { POLL_MS = parseInt($("sel-speed").value, 10); };
-const MODE_BASE = { "Living room": 21, "kitchen": 21, "bedroom": 21, "study": 20.8 };
+let MODE_BASE = { "Living room": 21, "kitchen": 21, "bedroom": 21, "study": 20.8 };
 const MODE_OFF = { eco: -1, comfort: 0, boost: 0.5 };
 let currentMode = "comfort", roomCardsBuilt = false, goalsDirty = false, quickTimer = 0;
 // Quick controls apply by themselves, as in Home Assistant; the detailed settings wait for the save bar.
@@ -642,7 +644,7 @@ function buildRoomCards(names, zoneNames) {
     [head, row, info, spark].forEach(part => card.append(part));
     c.append(card);
   });
-  roomCardsBuilt = true;
+  roomCardsBuilt = names.join("|");
 }
 function markMode(m) {
   currentMode = m;
@@ -710,6 +712,17 @@ function deviceControlsPayload() {
   });
   return result;
 }
+// The chosen house (the House tab of the app); without one the replay has its own four rooms.
+const REPLAY_ROOMS = [["living_room", "Living room"], ["kitchen", "kitchen"], ["bedroom", "bedroom"], ["study", "study"]];
+function showHouse(house) {
+  if (house) MODE_BASE = Object.fromEntries(house.rooms.filter(r => r.heated).map(r => [r.name, r.wish]));
+  const zones = $("g-blinds_zone"), chosen = zones.value; zones.textContent = "";
+  (house ? house.rooms.map(r => [r.id, r.name]) : REPLAY_ROOMS).forEach(([id, name]) => { const o = el("option", "", name); o.value = id; zones.append(o); });
+  if (Array.from(zones.options).some(o => o.value === chosen)) zones.value = chosen;
+  const lab = (() => { try { return parent !== window && parent.LAB; } catch (e) { return null; } })();
+  const box = $("runhouse"); box.textContent = `House: ${house ? house.name : "the four rooms of the replay"} `;
+  if (lab) { const b = el("button", "btn", "Choose another"); b.type = "button"; b.onclick = () => lab.open("house"); box.append(b); }
+}
 async function loadGoals() {
   let r = {};
   try { r = await (await fetch("/api/case?x=" + Date.now())).json(); } catch (e) {}
@@ -725,6 +738,7 @@ async function loadGoals() {
   scenarioSelect.value = currentCase?.scenario || "";
   const g = r.goals || {};
   const sp = g.setpoints || {};
+  showHouse(r.house);
   Object.keys(MODE_BASE).forEach(r => { if (sp[r] != null) { const inp = $("g-" + r); if (inp) inp.value = sp[r]; } });
   ["ev_target", "ev_min", "ev_ready", "ev_mode", "ev_opportunistic", "ev_cheap_price",
    "battery_profile", "battery_mode", "battery_safety", "battery_reserve_ev", "battery_reserve_flex",
@@ -748,7 +762,7 @@ async function applyGoals() {
               presence: $("g-presence").value, away_k: +$("g-away_k").value,
               preheat: $("g-preheat").checked, precool: $("g-precool").checked,
               hp_supply: +$("g-hp_supply").value };
-  Object.keys(MODE_BASE).forEach(r => { goals.setpoints[r] = +$("g-" + r).value; });
+  Object.keys(MODE_BASE).forEach(r => { const inp = $("g-" + r); goals.setpoints[r] = inp ? +inp.value : currentCase.goals.setpoints?.[r] ?? MODE_BASE[r]; });
   const battery = { ...currentCase.devices.battery,
     enabled: $("g-battery_enabled").checked, profile: $("g-battery_profile").value,
     mode: $("g-battery_mode").value, safety_pct: +$("g-battery_safety").value,
@@ -1830,7 +1844,7 @@ function render() {
   if (!rooms.length && last.measured) rooms = Object.keys(last.measured);
   if (roomSel >= rooms.length) roomSel = 0;
   const zoneNames = Object.keys(last.setpoints || {});
-  if (!roomCardsBuilt && zoneNames.length) { buildRoomCards(rooms, zoneNames); loadGoals(); }
+  if (roomCardsBuilt !== rooms.join("|") && zoneNames.length) { buildRoomCards(rooms, zoneNames); loadGoals(); }
   const thermal = last.thermal_mode === "independent", R = thin(rows);
   const kw = key => r => r[key] == null ? null : r[key] / 1000;
 

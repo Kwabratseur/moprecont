@@ -42,10 +42,16 @@ def main():
             assert b"HeatMind Lab" in call("/app") and b"__HEATMAMD_PAGES" in call("/app/heatmind-dashboard.js")
             call("/api/house/start", {"lang": "en", "speed": 3600})
             until("the simulated house runs", lambda: (call("/api/house").get("twin") or {}).get("with", {}).get("kwh"), 120)
+            assert b"HUIZEN" in call("/app/houses")
+            other = call("/api/houses")["standard"][-1]["house"]
+            call("/api/houses/use", {"house": other})
+            names = {r["name"] for r in other["rooms"]}
+            until("and moves to another house", lambda: call("/api/house").get("born") == 2 and call("/api/house")["state"] == "running"
+                  and {z["name"] for k in ("zones", "uncontrolled") for z in call("/local/house/mpc.json")[k]} == names, 120)
             call("/api/house/stop", {})
             call("/api/restart?days=0.25&step_s=3600&workers=2", {})
             report = until("a replay on two cores finishes", lambda: call("/api/status")["done"] and call("/api/status")["report"], 120)
-            assert report["ok"] is True, report
+            assert report["ok"] is True and report["house"]["name"] == other["name"], report
             if sys.platform == "linux":
                 job = call("/api/boptest/run", BUILDING)["job"]["job_id"]
                 done = until("a BOPTEST building finishes", lambda: (j := call("/api/boptest/job?id=" + job)["job"])["status"] != "running" and j, 300)

@@ -9,7 +9,7 @@ import pytest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 
-from bench import local_house as lh, replay  # noqa: E402
+from bench import houses, local_house as lh, replay  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -66,15 +66,17 @@ def test_twins_start_equal_and_are_compared_fairly(house):
 
 
 def test_a_meter_keeps_energy():
-    m = lh.Meter(soc=.5, ev=.5)
-    assert m.battery(9000) == lh.BAT_W
-    assert m.soc == pytest.approx(.5 + 1.25 * lh.BAT_ETA / lh.BAT_KWH)
+    m = lh.Meter(houses.example(), soc=.5, ev=.5)
+    assert m.battery(9000) == 5000
+    assert m.soc == pytest.approx(.5 + 1.25 * lh.BAT_ETA / 10)
     m.soc = lh.BAT_MIN
     assert m.battery(-4000) == 0 and m.soc == lh.BAT_MIN
     m.soc = 1.0
     assert m.battery(4000) == 0
     m.ev = 1.0
     assert m.car(7000) == 0
+    bare = lh.Meter({**houses.example(), "battery_kwh": 0.0, "car_kwh": 0.0})
+    assert bare.battery(3000) == bare.car(3000) == 0.0 and (bare.soc, bare.ev) == (.55, .55)
 
 
 def test_switched_off_the_house_follows_the_schedule():

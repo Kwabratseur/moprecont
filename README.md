@@ -205,6 +205,10 @@ Home Assistant steers it.
   on the simulated house. Every control works: the engine plans again and the house follows.
 - **Twin** shows the same house twice, with the same weather, people and prices: with HeatMind and with the normal
   schedule. What is still in the battery and the car counts at the mean price, so a full battery is not a loss.
+- **House** is where you choose what is simulated: one of six standard houses, your own (rooms, insulation, heat pump,
+  panels, battery, car), or a copy of the house your HeatMind runs, with all its rooms, also those without a thermostat
+  or a sensor. Diorama, Control, Twin and new replays follow it. HeatMind does not publish everything; what is
+  estimated is named, so you can check it. A copy holds your room names and stays on your computer.
 - **Research** is the replay page above, with the BOPTEST panel. The BOPTEST server starts with the app. All nine
   buildings can run a short experiment, or an official test: the two weeks with the highest or with an ordinary heat
   demand, at one of BOPTEST's three price scenarios. The page shows which day is being simulated and has a stop button.
@@ -227,12 +231,16 @@ moprecont-app --get-pages      # once: the HeatMind pages, a pinned version with
 moprecont-app
 ```
 
-What to know about the simulated house (`bench/local_house.py`):
+What comes next is in the [roadmap of the research UI](docs/research-ui-roadmap.md).
 
-- It has five rooms, a heat pump, solar panels, a 10 kWh battery and a car, and it lives from 1 January on synthetic
-  weather and rounded Dutch market prices. It is a demonstration and a test bench, not a prediction for your house.
+What to know about the simulated house (`bench/local_house.py`, `bench/houses.py`):
+
+- The example house has five rooms, a heat pump, solar panels, a 10 kWh battery and a car. Every house lives from
+  1 January on synthetic weather and rounded Dutch market prices. It is a demonstration and a test bench, not a prediction for your house.
 - The building differs a few percent from the model HeatMind plans with, as after a nightly fit. The nightly fit
   itself does not run in the simulated house yet, so that model does not change.
+- Sizes you do not fill in are estimated from floor area, building type and insulation. A replay takes a house too:
+  `python -m bench.replay --house my-house.json`; without one it keeps its own four rooms, so older results stay comparable.
 - BOPTEST buildings are compiled for Linux on x86-64. On Windows and macOS everything else works, and a BOPTEST run
   says why it cannot start.
 

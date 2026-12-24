@@ -16,6 +16,9 @@ Everything a page needs is written to DIR: ``mpc.json`` and ``live.json`` (see
     {"cmd": "speed", "x": 900}            simulated seconds per second, 0 = paused
     {"cmd": "reset", "seed": 7, "scenario": "official_winter_peak"}
 
+``--house FILE`` names the house to live in (see ``bench.houses``); every new start reads that file again,
+and without the file it is the example house.
+
 The process stops when standard input closes, so it never outlives the program that started it.
 """
 import argparse
@@ -30,7 +33,7 @@ import time
 
 import numpy as np
 
-from bench import replay as R
+from bench import houses, replay as R
 from bench.thermal_replay import ThermalReplay
 from moprecont import publish, simcase
 
@@ -39,15 +42,8 @@ HISTORY = 192                 # two days before the start, so the pages open wit
 DAYS = 120                    # winter to spring; after that the house starts over
 SOURCE = "moprecont (simulated house)"
 MAX_SPEED = 3600.0
-BAT_KWH, BAT_ETA, BAT_W, BAT_MIN = 10.0, 0.95, 5000.0, 0.10
-EV_KWH, EV_W = 75.0, 7200.0
+BAT_ETA, BAT_MIN = 0.95, 0.10
 REAL_TIME = time.time         # sim_clock replaces time.time while the house runs
-
-NAMES = {"en": ["Living room", "Kitchen", "Bedroom", "Study", "Bathroom"],
-         "nl": ["Woonkamer", "Keuken", "Slaapkamer", "Werkkamer", "Badkamer"]}
-
-
-WISHES = {"Living room": 21.0, "kitchen": 20.5, "bedroom": 18.5, "study": 20.0}
 
 
 def _number(value, lo, hi, step, unit=None):
@@ -166,11 +162,12 @@ def clean(o):
     return o
 
 
-def world(days, seed, scenario=None):
+def world(days, seed, scenario=None, house=None):
     """The replay's synthetic series with weather that moves like weather and, without a scenario,
     real Dutch market prices (bench/data, one week per season) plus tax and supplier costs."""
+    house = house or houses.example()
     profile, _ = R.scenario_settings(scenario)
-    Y = R.synthetic_year(days, STEP_S, seed, price_profile=profile)
+    Y = R.synthetic_year(days, STEP_S, seed, price_profile=profile, house=house)
     rng, n = np.random.default_rng(seed + 7), Y["n"]
     hour = np.arange(n) * STEP_S / 3600.0
     hod, doy = hour % 24, hour / 24.0
@@ -183,9 +180,9 @@ def world(days, seed, scenario=None):
     mean = 10.0 - 7.5 * np.cos((doy - 18) / 365.0 * 2 * np.pi) + np.interp(doy, np.arange(days + 2), drift(days + 2, .8, 3.0))
     cloud = np.interp(hour, np.arange(days * 24 + 25), np.clip(.5 + drift(days * 24 + 25, .97, .32), .08, 1.0))
     Y["t_out"] = mean + (1.2 + 2.6 * cloud) * np.cos((hod - 14.5) / 24.0 * 2 * np.pi)
-    dec = -.4091 * np.cos(2 * np.pi * (doy + 10) / 365.0)
-    height = math.sin(math.radians(52)) * np.sin(dec) + math.cos(math.radians(52)) * np.cos(dec) * np.cos((hod - 12) / 12 * np.pi)
-    Y["solar"] = 4300.0 * np.clip(height, 0, None) ** 1.1 * cloud
+    panels, windows = houses.sun_curves(hour)
+    Y["solar"] = house["pv_kwp"] * 850.0 * panels * cloud           # 15 % is lost in heat, dirt and the inverter
+    Y["window_sun"] = house["window_sun_w"] / .6 * windows * cloud    # an upright window gets at most 0.6 kW per m2
     if profile is None:
         with open(os.path.join(R.BENCH_DATA, "nl_dayahead_weeks.json"), encoding="utf-8") as fh:
             weeks = json.load(fh)
@@ -198,13 +195,10 @@ def world(days, seed, scenario=None):
 
 
 class House(ThermalReplay):
-    """The simulated building. It differs a little from the model HeatMind starts with (as a real one
-    would), but its radiators and heat pump can keep it warm; the replay's are too small on purpose."""
+    """The simulated building. It differs a little from the model HeatMind starts with, as a real one would."""
 
     def __init__(self, eng, step_s):
         super().__init__(eng, step_s)
-        self.plant["UA"] = np.asarray(eng._plant["UA"], float) * .92
-        self.plant["q_max"] = 8000.0
         self.passive = False
 
     def _decisions(self, out):
@@ -215,22 +209,28 @@ class House(ThermalReplay):
 class Meter:
     """What one of the twins used and paid since the start, with its own battery and car."""
 
-    def __init__(self, soc=.55, ev=.55):
+    def __init__(self, house, soc=.55, ev=.55):
+        self.bat_kwh, self.bat_max = house["battery_kwh"], house["battery_kw"] * 1000.0
+        self.ev_kwh, self.ev_max = house["car_kwh"], house["car_kw"] * 1000.0
         self.soc, self.ev, self.cost, self.kwh, self.bat_w, self.ev_w, self.grid_w = soc, ev, 0.0, 0.0, 0.0, 0.0, 0.0
 
     def battery(self, want):
         """Power (W, + is charging) that the battery can really do this quarter."""
+        if not self.bat_kwh:
+            return 0.0
         h = STEP_S / 3600.0
-        up = max(0.0, (1.0 - self.soc) * BAT_KWH / BAT_ETA / h * 1000.0)
-        down = max(0.0, (self.soc - BAT_MIN) * BAT_KWH * BAT_ETA / h * 1000.0)
-        self.bat_w = float(np.clip(want, -min(down, BAT_W), min(up, BAT_W)))
-        self.soc += self.bat_w / 1000.0 * h * (BAT_ETA if self.bat_w > 0 else 1 / BAT_ETA) / BAT_KWH
+        up = max(0.0, (1.0 - self.soc) * self.bat_kwh / BAT_ETA / h * 1000.0)
+        down = max(0.0, (self.soc - BAT_MIN) * self.bat_kwh * BAT_ETA / h * 1000.0)
+        self.bat_w = float(np.clip(want, -min(down, self.bat_max), min(up, self.bat_max)))
+        self.soc += self.bat_w / 1000.0 * h * (BAT_ETA if self.bat_w > 0 else 1 / BAT_ETA) / self.bat_kwh
         return self.bat_w
 
     def car(self, want):
+        if not self.ev_kwh:
+            return 0.0
         h = STEP_S / 3600.0
-        self.ev_w = float(np.clip(want, 0.0, min(EV_W * 1.6, max(0.0, 1.0 - self.ev) * EV_KWH / h * 1000.0)))
-        self.ev += self.ev_w / 1000.0 * h / EV_KWH
+        self.ev_w = float(np.clip(want, 0.0, min(self.ev_max, max(0.0, 1.0 - self.ev) * self.ev_kwh / h * 1000.0)))
+        self.ev += self.ev_w / 1000.0 * h / self.ev_kwh
         return self.ev_w
 
     def pay(self, grid_w, price):
@@ -241,21 +241,21 @@ class Meter:
 
 
 class LocalHouse:
-    def __init__(self, seed=20261213, scenario=None, lang="en", days=DAYS, history=HISTORY, controls=None):
+    def __init__(self, seed=20261213, scenario=None, lang="en", days=DAYS, history=HISTORY, controls=None, house=None):
+        self.house = house = house or houses.example(lang)
         # midnight on 1 January where the user is, so that noon in the simulation is noon on the clock
         self.start = time.mktime((2026, 1, 1, 0, 0, 0, 0, 0, -1))
         self.seed, self.scenario, self.lang = int(seed), scenario, lang
-        self.case = simcase.normalize_case({"scenario": scenario, "goals": {"setpoints": WISHES}})
+        self.case = simcase.normalize_case({"scenario": scenario, "goals": {"setpoints": {
+            r["name"]: r["wish"] for r in house["rooms"] if r["heated"]}}})
         self.goals = simcase.legacy_goals(self.case)
-        self.Y = world(days, self.seed, scenario)
+        self.Y = world(days, self.seed, scenario, house)
         self.trips = np.random.default_rng(self.seed + 1).uniform(9.0, 19.0, days + 1)      # kWh per day out
-        data = copy.deepcopy(R.DATA)
-        rename = dict(zip([r["name"] for r in data["rooms"]], NAMES.get(lang, NAMES["en"])))
-        for room in data["rooms"]:
-            room["name"] = rename[room["name"]]
-            room["neighbours"] = [rename[n] for n in room["neighbours"]]
-        data.update(pv_actual="sensor.pv_power", battery_actual="sensor.battery_power")
-        self.eng = R.ReplayEngine(data, outlook=True)
+        sensors = {**R.DATA, **({"pv_actual": "sensor.pv_power"} if house["pv_kwp"] else {}),
+                   **({"battery_actual": "sensor.battery_power"} if house["battery_kwh"] else {})}
+        if not house["pv_kwp"]:
+            sensors.pop("solcast_now")
+        self.eng = R.ReplayEngine(sensors, outlook=True, house=house)
         self.eng.t0 = self.start
         self.thermal = House(self.eng, STEP_S)
         # The model HeatMind starts with is this house a few percent off, as after a nightly fit. Without
@@ -263,10 +263,12 @@ class LocalHouse:
         self.eng._track["fitted"] = True
         self.eng.last_fit = {"time": time.strftime("%Y-%m-%d %H:%M", time.localtime(self.start)), "epoch": self.start,
                              "reason": "simulated house"}
-        self.controls = copy.deepcopy(controls or CONTROLS)
+        self.controls = {e: v for e, v in copy.deepcopy({**CONTROLS, **(controls or {})}).items() if not (
+            e.startswith(PREF) or "_battery_" in e and not house["battery_kwh"] or "_ev_" in e and not house["car_kwh"])}
         for zone in self.eng.house["zones"]:
-            self.controls.setdefault(PREF + zone["id"], _number(0, 0, 25, .5, "°C"))        # 0 = no preference
-        self.mpc, self.base = Meter(), Meter()
+            self.controls[PREF + zone["id"]] = (controls or {}).get(PREF + zone["id"]) or _number(0, 0, 25, .5, "°C")   # 0 = no preference
+        self.phases = houses.car_wiring(house)[0]
+        self.mpc, self.base = Meter(house), Meter(house)
         self.k, self.out, self.history, self.cycle_s = 0, None, history, 0.0
         self.zero = {kind: dict(self.thermal.cumulative[kind]) for kind in ("base", "mpc")}
         self.realized, self.again, self.log = None, 0, []
@@ -280,6 +282,8 @@ class LocalHouse:
 
     def car_home(self, k=None):
         """On weekdays away from 8 to 18, on Saturday from 11 to 15."""
+        if not self.house["car_kwh"]:
+            return False
         t = self._local(k)
         out = (8, 18) if t.tm_wday < 5 else (11, 15) if t.tm_wday == 5 else None
         return not (out and out[0] <= t.tm_hour < out[1])
@@ -292,13 +296,17 @@ class LocalHouse:
         for entity, (value, attrs) in self.controls.items():
             table[entity] = R.S(entity, str(value), **attrs)
         pv, home = float(Y["solar"][k]), self.car_home()
-        table["sensor.pv_power"] = R.S("sensor.pv_power", f"{pv:.0f}", unit_of_measurement="W")
-        table["sensor.battery_power"] = R.S("sensor.battery_power", f"{m.bat_w:.0f}", unit_of_measurement="W")
-        table["sensor.battery_soc"] = R.S("sensor.battery_soc", f"{m.soc * 100:.1f}", unit_of_measurement="%")
-        table["sensor.ev_soc"] = R.S("sensor.ev_soc", f"{m.ev * 100:.1f}", unit_of_measurement="%")
-        table["sensor.ev_charger_power"] = R.S("sensor.ev_charger_power", f"{m.ev_w if home else 0:.0f}", unit_of_measurement="W")
-        table["binary_sensor.ev_connected"] = R.S("binary_sensor.ev_connected", "on" if home else "off")
+        if self.house["pv_kwp"]:
+            table["sensor.pv_power"] = R.S("sensor.pv_power", f"{pv:.0f}", unit_of_measurement="W")
+        if self.house["battery_kwh"]:
+            table["sensor.battery_power"] = R.S("sensor.battery_power", f"{m.bat_w:.0f}", unit_of_measurement="W")
+            table["sensor.battery_soc"] = R.S("sensor.battery_soc", f"{m.soc * 100:.1f}", unit_of_measurement="%")
+        if self.house["car_kwh"]:
+            table["sensor.ev_soc"] = R.S("sensor.ev_soc", f"{m.ev * 100:.1f}", unit_of_measurement="%")
+            table["sensor.ev_charger_power"] = R.S("sensor.ev_charger_power", f"{m.ev_w if home else 0:.0f}", unit_of_measurement="W")
+            table["binary_sensor.ev_connected"] = R.S("binary_sensor.ev_connected", "on" if home else "off")
         if self.realized:
+            table["sensor.heat_pump_capacity"].state = f"{max(self.realized['mpc']['q'], 0.0) / 1000:.2f}"      # kW it gives now
             grid = self.realized["mpc"]["hp_el_w"] + float(Y["base"][k]) + (m.ev_w if home else 0.0) + m.bat_w - pv
             table["sensor.grid_import_power"].state = f"{grid:.0f}"
         self.eng.set_states(table)
@@ -316,7 +324,7 @@ class LocalHouse:
         return out
 
     def _on(self, entity):
-        return self.controls[entity][0] == "on"
+        return self.controls.get(entity, ["off"])[0] == "on"
 
     def advance(self):
         """Carry the plan out for a quarter and let the house and its twin answer."""
@@ -332,10 +340,10 @@ class LocalHouse:
             if not home:
                 who.ev_w = 0.0
             elif follow and self._on("switch.mpc_heating_ev_control"):
-                who.car(float((ev.get("cmd") or {}).get("amps") or 0.0) * 3 * 230.0)
+                who.car(float((ev.get("cmd") or {}).get("amps") or 0.0) * self.phases * 230.0)
             else:
                 target = float(self.controls["number.mpc_heating_ev_target"][0]) / 100.0
-                who.car(min(EV_W, max(0.0, target - who.ev) * EV_KWH * 3.6e6 / STEP_S))
+                who.car(max(0.0, target - who.ev) * who.ev_kwh * 3.6e6 / STEP_S)
             surplus = pv - load - hp - who.ev_w
             cmd = (out.get("battery") or {}).get("cmd") or {}
             if follow and self._on("switch.mpc_heating_battery_control") and cmd.get("power_w") is not None:
@@ -344,7 +352,7 @@ class LocalHouse:
                 who.battery(surplus)                          # own use: store what is left, give what is short
             who.pay(hp + load + who.ev_w + who.bat_w - pv, price)
         if home and not self.car_home(k + 1):                 # leaves now: the trip is gone from the battery
-            trip = float(self.trips[k * STEP_S // 86400]) / EV_KWH
+            trip = float(self.trips[k * STEP_S // 86400]) / self.house["car_kwh"]
             self.mpc.ev, self.base.ev = (max(.05, w.ev - trip) for w in (self.mpc, self.base))
         self.k, self.again = self.k + 1, 0
         self._log(price, float(Y["t_out"][k]))
@@ -424,7 +432,7 @@ class LocalHouse:
                     "hp_kwh": round(cum["hp_kwh"] - self.zero[kind]["hp_kwh"], 2),
                     "cold_kh": round(cum["kh_under"] - self.zero[kind]["kh_under"], 2)}
         price = float(np.mean(self.Y["price"][self.history:self.k])) if self.k > self.history else 0.0
-        left = (self.mpc.soc - self.base.soc) * BAT_KWH * BAT_ETA + (self.mpc.ev - self.base.ev) * EV_KWH
+        left = (self.mpc.soc - self.base.soc) * self.house["battery_kwh"] * BAT_ETA + (self.mpc.ev - self.base.ev) * self.house["car_kwh"]
         stored = left * price
         return {"since": self.start + self.history * STEP_S, "with": one(self.mpc, "mpc"), "without": one(self.base, "base"),
                 "stored_eur": round(stored, 3), "saved_eur": round(self.base.cost - self.mpc.cost + stored, 3)}
@@ -448,7 +456,8 @@ def write_json(path, obj):
     os.replace(tmp, path)
 
 
-def serve(out_dir, speed=900.0, lang="en", seed=20261213, scenario=None, stdin=sys.stdin, days=DAYS, history=HISTORY):
+def serve(out_dir, speed=900.0, lang="en", seed=20261213, scenario=None, stdin=sys.stdin, days=DAYS, history=HISTORY,
+          house_file=None):
     """Run the house until ``stdin`` closes."""
     os.makedirs(out_dir, exist_ok=True)
     inbox = queue.Queue()
@@ -472,7 +481,9 @@ def serve(out_dir, speed=900.0, lang="en", seed=20261213, scenario=None, stdin=s
         write_json(os.path.join(out_dir, "status.json"), clean({
             "state": state, "rev": rev, "t": house.now() + house.again, "at": REAL_TIME(), "speed": speed, "step_s": STEP_S,
             "cycle_s": round(house.cycle_s, 2), "seed": house.seed, "scenario": house.scenario, "lang": lang,
-            "born": born, "twin": house.twin(), "error": error}))
+            "born": born, "twin": house.twin(), "error": error,
+            "house": {"id": house.house["id"], "name": house.house["name"], "source": house.house["source"],
+                      "battery": bool(house.house["battery_kwh"]), "car": bool(house.house["car_kwh"])}}))
 
     def publish_now():
         for name, obj in house.files().items():
@@ -484,7 +495,8 @@ def serve(out_dir, speed=900.0, lang="en", seed=20261213, scenario=None, stdin=s
         def build(controls=None):
             nonlocal house, born
             born += 1
-            house = LocalHouse(seed, scenario, lang, days, history, controls)
+            chosen = houses.load(house_file) if house_file else None
+            house = LocalHouse(seed, scenario, lang, days, history, controls, chosen)
             status("starting")
             house.warm_up(clk)
             clk["t"] = house.now()
@@ -541,13 +553,14 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="moprecont-house", description=__doc__.splitlines()[0])
     ap.add_argument("--out", required=True, help="directory for the page data")
     ap.add_argument("--speed", type=float, default=900.0, help="simulated seconds per second, 0 = paused")
-    ap.add_argument("--lang", choices=sorted(NAMES), default="en", help="names of the rooms")
+    ap.add_argument("--lang", choices=sorted(houses.LANGS), default="en", help="names of the rooms in the example house")
+    ap.add_argument("--house", default=None, help="JSON file with the house; read again at every new start")
     ap.add_argument("--seed", type=int, default=20261213)
     ap.add_argument("--scenario", default=None)
     args = ap.parse_args(argv)
     if not 0 <= args.speed <= MAX_SPEED:
         ap.error(f"--speed must be between 0 and {MAX_SPEED:.0f}")
-    serve(args.out, args.speed, args.lang, args.seed, args.scenario)
+    serve(args.out, args.speed, args.lang, args.seed, args.scenario, house_file=args.house)
     return 0
 
 

@@ -121,10 +121,12 @@
 
   // ---------- pages: each in its own frame, with the clock of the house instead of the computer's
   const CLOCK = "<script>(()=>{const R=Date,n=()=>{try{return parent.HM_NOW()}catch(e){return R.now()}};function D(...a){return new.target?Reflect.construct(R,a.length?a:[n()],new.target):new D().toString()}D.prototype=R.prototype;D.now=n;D.parse=R.parse;D.UTC=R.UTC;window.Date=D})()<\/script>";
+  // the pages ask for /local/house/..., which is the simulated house here: for a real one that goes to /ha/house/...
+  const REAL = "<script>(()=>{const f=window.fetch;window.fetch=(u,o)=>f.call(window,typeof u==='string'?u.replace(/^\\/local\\/house\\//,'/ha/house/'):u,o)})()<\/script>";
   const PAGES = window.__HEATMAMD_PAGES || null;
   const TABS = [
     { id: "diorama", name: "Diorama", page: "diorama" }, { id: "mpc", name: T("Control", "Regeling"), page: "mpc" },
-    { id: "twin", name: T("Twin", "Tweeling"), sim: true }, { id: "lab", name: T("Research", "Onderzoek"), url: "/bench/replay_live.html" }];
+    { id: "twin", name: T("Twin", "Tweeling"), sim: true }, { id: "house", name: T("House", "Huis"), url: "/app/houses?lang=" + lang }, { id: "lab", name: T("Research", "Onderzoek"), url: "/bench/replay_live.html" }];
   let tab = TABS.find(t => t.id === (location.hash.slice(1) || store.get("lab_tab"))) || TABS[0];
   if (!store.get("moprecont-theme")) store.set("moprecont-theme", "dark");      // the research page follows the app
   const frames = {};
@@ -132,7 +134,7 @@
     if (frames[t.id]) return frames[t.id];
     const f = document.createElement("iframe"); f.title = t.name; f.allow = "clipboard-write"; f.className = "uit";
     if (t.url) f.src = t.url;
-    else f.srcdoc = `<base href="${source === "ha" ? "/ha" : "/local"}/house/">` + PAGES[t.page].replace(/<head>/i, m => m + CLOCK);
+    else f.srcdoc = `<base href="${source === "ha" ? "/ha" : "/local"}/house/">` + PAGES[t.page].replace(/<head>/i, m => m + CLOCK + (source === "ha" ? REAL : ""));
     $("vak").prepend(f); return frames[t.id] = f;
   }
   const drop = () => { for (const t of TABS) if (t.page && frames[t.id]) { frames[t.id].remove(); delete frames[t.id]; } };
@@ -153,6 +155,7 @@
   }
   $("tabs").onkeydown = e => { const d = { ArrowRight: 1, ArrowLeft: -1 }[e.key]; if (!d) return; const l = TABS.filter(t => !(t.sim && source === "ha")), t = l[(l.indexOf(tab) + d + l.length) % l.length]; open(t); $("t-" + t.id).focus(); };
   function open(t) {
+    if (t.id === "house" && frames.house) try { frames.house.contentWindow.HUIZEN.refresh(); } catch (e) { /* still loading */ }
     tab = t; store.set("lab_tab", t.id);
     for (const b of $("tabs").children) { const on = b.id === "t-" + t.id; b.setAttribute("aria-selected", on); b.tabIndex = on ? 0 : -1; }
     show();
@@ -303,20 +306,22 @@
   $("bron").oncontextmenu = e => { e.preventDefault(); dialog(); };
   $("ha-form").onsubmit = async e => {
     e.preventDefault(); $("ha-ok").disabled = true; $("ha-fout").hidden = true;
-    try { HA = await post("/api/ha/connect", { url: $("ha-url").value, token: $("ha-token").value }); $("ha-token").value = ""; D.close(); pick("ha"); }
+    try { HA = await post("/api/ha/connect", { url: $("ha-url").value, token: $("ha-token").value }); $("ha-token").value = ""; D.close(); if (tab.id === "house") { label(); open(tab); } else pick("ha"); }
     catch (err) { $("ha-fout").textContent = err.message; $("ha-fout").hidden = false; }
     $("ha-ok").disabled = false;
   };
   $("ha-weg").onclick = async () => { HA = await post("/api/ha/disconnect"); D.close(); pick("sim"); };
   async function pick(to) {
-    source = to; drop(); fault("");
+    source = to; store.set("lab_source", to); drop(); fault(""); label();
     if (to === "ha") { try { el.hass = hass(await json("/ha/house/states.json")); } catch (e) { fault(e.message); } } else if (ready()) { try { el.hass = hass(await json("/local/house/states.json")); } catch (e) { /* the next look */ } }
     label(); tabs(); bar();
   }
   const label = () => { $("bron").textContent = source === "ha" ? T("Back to the simulated house", "Terug naar het gesimuleerde huis") : HA.connected ? T("Watch my own house", "Mijn eigen huis bekijken") : T("Connect Home Assistant", "Home Assistant verbinden"); };
 
-  window.LAB = { get status() { return S; }, get source() { return source; }, open: id => open(TABS.find(t => t.id === id)), frames };
-  json("/api/ha").then(h => { HA = h; label(); }, () => {}); label(); tabs(); bar(); look();
+  window.LAB = { get status() { return S; }, get source() { return source; }, open: id => open(TABS.find(t => t.id === id)), connect: () => dialog(),
+    simulate: () => { if (source !== "sim") pick("sim"); open(TABS[0]); }, frames };
+  label(); tabs(); bar();
+  json("/api/ha").then(h => { HA = h; if (h.connected && store.get("lab_source") === "ha") return pick("ha"); label(); }).catch(() => {}).then(look);   // where you were last time
 })();
 </script>
 </body>

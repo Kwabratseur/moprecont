@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HeatMind Lab – house</title>
+<!-- Which house is simulated: a standard one, your own, or a copy of the one HeatMind runs. See bench/houses.py. -->
+<style>
+  :root{color-scheme:dark;--bg:#1c2630;--panel:#232f3b;--line:#33404d;--txt:#eef2f6;--dim:#9fb0c0;--accent:#ff8c42;--on-accent:#1c2630;--ok:#8ccb9b;--bad:#ff8f82}
+  *{box-sizing:border-box} [hidden]{display:none!important}
+  html,body{height:100%;margin:0}
+  body{background:var(--bg);color:var(--txt);font:14px/1.45 Figtree,Roboto,"Segoe UI",system-ui,sans-serif;display:grid;grid-template-columns:290px minmax(0,1fr);overflow:hidden}
+  h1,h2,h3{margin:0;font-weight:600} h2{font-size:15px} h3{font-size:13px;color:var(--dim);margin:20px 0 6px;font-weight:500}
+  button,input,select{font:inherit;color:inherit} :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  .btn{background:transparent;border:1px solid var(--line);border-radius:18px;padding:0 14px;min-height:36px;cursor:pointer;white-space:nowrap}
+  .btn:hover:not(:disabled){border-color:var(--accent)} .btn:disabled{opacity:.45;cursor:default}
+  .btn.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent);font-weight:600}
+  .link{background:none;border:0;padding:0;color:var(--accent);cursor:pointer;text-align:left} .link:hover{text-decoration:underline}
+  #lijst{border-right:1px solid var(--line);overflow-y:auto;padding:16px 12px 24px}
+  #lijst h3:first-child{margin-top:0} #lijst h3{padding:0 8px}
+  .huis{display:block;width:100%;text-align:left;background:none;border:0;border-radius:10px;padding:8px;cursor:pointer}
+  .huis:hover{background:var(--panel)} .huis[aria-current=true]{background:var(--panel);box-shadow:inset 3px 0 var(--accent)}
+  .huis span{display:block;color:var(--dim);font-size:13px} .huis em{font-style:normal;color:var(--ok);font-size:13px;margin-left:6px}
+  #lijst p{color:var(--dim);margin:4px 8px 10px;font-size:13px} #ha{margin:0 8px}
+  #werk{overflow-y:auto;padding:16px 24px 32px}
+  #boven{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+  #naam{font-size:20px;font-weight:600;background:transparent;border:0;border-bottom:1px solid var(--line);min-width:180px;flex:1 1 220px;padding:4px 0} #naam:hover{border-color:var(--dim)}
+  #feiten{display:flex;flex-wrap:wrap;gap:6px 28px;margin:14px 0 4px} #feiten div{min-width:0} #feiten b{display:block;font-size:19px;font-weight:600;font-variant-numeric:tabular-nums} #feiten span{color:var(--dim);font-size:13px}
+  #feiten .bad b{color:var(--bad)}
+  .bericht{color:var(--dim);max-width:80ch;margin:8px 0 0} .bericht.bad{color:var(--bad)} .bericht.ok{color:var(--ok)}
+  /* the section through the house: floors on top of each other, rooms as wide as they are large */
+  #doorsnede{margin-top:16px;display:grid;gap:3px;max-width:1100px}
+  .laag{display:grid;grid-template-columns:86px minmax(0,1fr);gap:10px;align-items:stretch} .laag>span{color:var(--dim);font-size:13px;align-self:center;text-align:right}
+  .kamers{display:flex;flex-wrap:wrap;gap:3px;min-width:0}
+  .kamer{flex:1 1 0;min-width:104px;min-height:74px;background:#2a3744;border:1px solid transparent;border-radius:6px;padding:8px 10px;text-align:left;cursor:pointer;overflow:hidden;display:flex;flex-direction:column;justify-content:space-between}
+  .kamer.warm{background:#4a3a33} .kamer.blind{background:transparent;border:1px dashed #56677a} .kamer:hover{border-color:var(--dim);border-style:solid}
+  .kamer[aria-pressed=true]{border:1px solid var(--accent);box-shadow:0 0 0 1px var(--accent)} .kamer.buur{border:1px solid var(--dim)}
+  .kamer b{font-weight:600;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;line-height:1.25;overflow-wrap:anywhere} .kamer span{color:var(--dim);font-size:13px}
+  .kamer.erbij{flex:0 0 40px;min-width:40px;background:none;border:1px dashed var(--line);align-items:center;justify-content:center;font-size:20px;color:var(--dim)}
+  #uitleg{color:var(--dim);font-size:13px;margin:8px 0 0 96px}
+  #vormen{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,400px),1fr));gap:26px 36px;margin-top:26px;max-width:1180px}
+  .velden{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 16px;margin-top:12px}
+  label{display:block;color:var(--dim);font-size:13px} label.breed,.breed{grid-column:1/-1}
+  label input,label select{display:block;width:100%;margin-top:4px;background:var(--panel);border:1px solid var(--line);border-radius:8px;min-height:38px;padding:0 10px;color:var(--txt);font-size:14px}
+  .eenheid{position:relative;display:block} .eenheid i{position:absolute;right:30px;bottom:9px;font-style:normal;color:var(--dim);pointer-events:none}
+  .vink{display:flex;align-items:center;gap:9px;color:var(--txt);font-size:14px;min-height:32px} .vink input{width:18px;height:18px;min-height:0;margin:0;accent-color:var(--accent)} .vink input:disabled+span{color:var(--dim)}
+  .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px} .chips button{background:none;border:1px solid var(--line);border-radius:15px;min-height:30px;padding:0 11px;cursor:pointer;font-size:13px;color:var(--dim)} .chips button[aria-pressed=true]{border-color:var(--accent);color:var(--txt)}
+  .rij{display:flex;gap:10px 16px;flex-wrap:wrap;margin-top:14px;align-items:center}
+  @media(max-width:820px){body{grid-template-columns:1fr;grid-template-rows:auto 1fr;overflow:auto} #lijst{border-right:0;border-bottom:1px solid var(--line);max-height:38vh} #werk{padding:14px} .laag{grid-template-columns:1fr} .laag>span{text-align:left} #uitleg{margin-left:0}}
+</style>
+</head>
+<body>
+<nav id="lijst"></nav>
+<main id="werk">
+  <div id="boven"><input id="naam" maxlength="60" autocomplete="off" spellcheck="false">
+    <button class="btn" id="terug"></button><button class="btn" id="weg"></button><button class="btn" id="bewaar"></button><button class="btn primary" id="gebruik"></button></div>
+  <p id="bericht" class="bericht" role="status" hidden></p>
+  <div id="feiten"></div>
+  <p id="let" class="bericht bad" hidden></p>
+  <div id="doorsnede"></div><p id="uitleg"></p>
+  <div id="vormen"><section id="kamer"></section><section id="pand"></section><section id="techniek"></section></div>
+</main>
+<script>
+"use strict";
+(() => {
+  const $ = id => document.getElementById(id), copy = o => JSON.parse(JSON.stringify(o));
+  let stored = null; try { stored = localStorage.getItem("heatmind_lang"); } catch (e) { /* private mode */ }
+  const lang = (new URLSearchParams(location.search).get("lang") || stored || navigator.language || "en").toLowerCase().startsWith("nl") ? "nl" : "en";
+  const T = (en, nl) => lang === "nl" ? nl : en; document.documentElement.lang = lang;
+  const num = (v, d = 0) => new Intl.NumberFormat(lang, { maximumFractionDigits: d }).format(v);
+  const app = (() => { try { return parent !== window && parent.LAB || null; } catch (e) { return null; } })();
+  const post = async (action, body) => {
+    const r = await fetch("/api/houses/" + action, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || "HTTP " + r.status); return j;
+  };
+  const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.filter(k => k != null)); return e; };
+
+  let O = { standard: [], saved: [] }, H = null, F = null, sel = 0, past = [], notes = [], base = "", used = "";
+  const TYPES = [["apartment", T("Apartment", "Appartement")], ["terraced", T("Terraced house", "Tussenwoning")], ["corner", T("End of terrace", "Hoekwoning")], ["semi", T("Semi-detached", "Twee-onder-een-kap")], ["detached", T("Detached", "Vrijstaand")]];
+  const INSUL = [[1, T("Poor", "Slecht")], [2, T("Moderate", "Matig")], [3, T("Good", "Goed")], [4, T("Very good", "Zeer goed")]];
+  const HEATING = [["radiator", T("Radiators", "Radiatoren")], ["floor", T("Floor heating", "Vloerverwarming")], ["convector", T("Convectors", "Convectoren")]];
+  const level = f => f < 0 ? T("Basement", "Kelder") + (f < -1 ? " " + -f : "") : f === 0 ? T("Ground floor", "Begane grond") : lang === "nl" ? f + "e verdieping" : ["First", "Second", "Third", "Fourth", "Fifth", "Sixth", "Seventh", "Eighth", "Ninth"][f - 1] + " floor";
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+  // ---------- what is shown
+  function say(text, kind = "", link = null) { const p = $("bericht"); p.hidden = !text; p.className = "bericht " + kind; p.replaceChildren(text || ""); if (link) { const b = el("button", { className: "link", type: "button", textContent: link[0], onclick: link[1] }); p.append(" ", b); } }
+  function list() {
+    const item = c => { const h = c.house, f = c.facts, live = used === JSON.stringify(h);
+      const b = el("button", { className: "huis", type: "button", onclick: () => take(c) }, h.name, live ? el("em", { textContent: T("in use", "in gebruik") }) : null, el("span", { textContent: `${f.rooms} ${T("rooms", "ruimtes")} · ${num(f.area)} m² · ${num(f.loss_w_k)} W/K` }));
+      b.setAttribute("aria-current", H && h.id === H.id && h.source === H.source); return b; };
+    const own = O.saved.length ? O.saved.map(item) : [el("p", { textContent: T("Nothing saved yet. Change a house and choose Save.", "Nog niets bewaard. Pas een huis aan en kies Bewaren.") })];
+    const known = [...O.standard, ...O.saved].some(c => same(c.house, O.current.house));
+    $("lijst").replaceChildren(...(known ? [] : [el("h3", { textContent: T("In use now", "Nu in gebruik") }), item(O.current)]),
+      el("h3", { textContent: T("My houses", "Mijn huizen") }), ...own,
+      el("h3", { textContent: T("My real house", "Mijn echte huis") }),
+      el("p", { textContent: O.connected ? T("Copies the rooms and the building model from your HeatMind. Nothing changes there, and the copy stays on this computer.", "Neemt de ruimtes en het geleerde model van je HeatMind over. Daar verandert niets, en de kopie blijft op deze computer.") : T("Connect Home Assistant first, then your own house can be copied.", "Verbind eerst Home Assistant, dan kun je je eigen huis overnemen.") }),
+      O.connected || app ? el("button", { className: "btn", id: "ha", type: "button", textContent: O.connected ? T("Copy from HeatMind", "Overnemen uit HeatMind") : T("Connect Home Assistant", "Home Assistant verbinden"), onclick: O.connected ? copyHome : () => app.connect() }) : "",
+      el("h3", { textContent: T("Standard houses", "Standaardhuizen") }), ...O.standard.map(item));
+  }
+  function facts() {
+    const f = F, cell = (v, t, bad) => el("div", { className: bad ? "bad" : "" }, el("b", { textContent: v }), el("span", { textContent: t }));
+    $("feiten").replaceChildren(
+      cell(`${f.rooms}`, T(`rooms, ${f.heated} with a thermostat`, `ruimtes, ${f.heated} met thermostaat`)), cell(`${num(f.area)} m²`, T("floor area", "vloeroppervlak")),
+      cell(`${num(f.loss_w_k)} W/K`, T("heat loss", "warmteverlies")), cell(`${num(f.need_kw, 1)} kW`, T("heat needed at −10 °C", "warmte nodig bij −10 °C"), f.need_kw > H.heat_pump_kw),
+      f.water_c == null ? "" : cell(`${num(f.water_c)} °C`, T("water needed then", "water dat dan nodig is"), f.water_c > 55));
+    const m = [];
+    if (f.need_kw > H.heat_pump_kw) m.push(T(`The heat pump keeps this house warm down to ${num(f.coldest_c)} °C outside.`, `De warmtepomp houdt dit huis warm tot ${num(f.coldest_c)} °C buiten.`));
+    if (f.water_c > 55) m.push(T("The radiators are small for this heat loss.", "De radiatoren zijn klein voor dit warmteverlies."));
+    $("let").hidden = !m.length; $("let").textContent = m.join(" ");
+  }
+  function section() {
+    const floors = [...new Set(H.rooms.map(r => r.floor))].sort((a, b) => b - a), near = H.rooms[sel] ? H.rooms[sel].neighbours : [];
+    const add = floor => el("button", { className: "kamer erbij", type: "button", textContent: "+", title: T("Add a room", "Kamer toevoegen"), ariaLabel: T("Add a room, ", "Kamer toevoegen, ") + level(floor), onclick: () => newRoom(floor) });
+    const row = f => el("div", { className: "laag" }, el("span", { textContent: level(f) }), el("div", { className: "kamers" }, ...H.rooms.map((r, i) => {
+      if (r.floor !== f) return null;
+      const b = el("button", { className: `kamer${r.heated ? " warm" : ""}${r.measured ? "" : " blind"}${near.includes(r.name) ? " buur" : ""}`, type: "button", onclick: () => { sel = i; draw(); } },
+        el("b", { textContent: r.name }), el("span", { textContent: (r.heated ? num(r.wish, 1) + " °C" : r.measured ? T("not heated", "niet geregeld") : T("no sensor", "geen sensor")) }));
+      b.style.flexGrow = Math.max(8, r.area); b.setAttribute("aria-pressed", i === sel); return b; }).filter(Boolean), add(f)));
+    const top = Math.max(...floors);
+    $("doorsnede").replaceChildren(...(top < 9 ? [el("div", { className: "laag" }, el("span"), el("button", { className: "link", type: "button", textContent: T("+ floor above", "+ verdieping erboven"), onclick: () => newRoom(top + 1) }))] : []), ...floors.map(row));
+    $("uitleg").textContent = T("As wide as the room is large. Warm: with a thermostat. Dashed: no sensor. Click a room to change it; its neighbours get a light edge.", "Zo breed als de kamer groot is. Warm gekleurd: met thermostaat. Gestippeld: geen sensor. Klik op een kamer om hem aan te passen; de buren krijgen een lichte rand.");
+  }
+
+  // ---------- the forms
+  const field = (key, title, unit, value, lo, hi, step, set, wide) => {
+    const i = el("input", { type: "number", min: lo, max: hi, step, value: value ?? "" }); i.dataset.key = key;
+    i.onchange = () => { const v = i.valueAsNumber; if (!Number.isFinite(v) || v < lo || v > hi) { say(T(`${title}: a number from ${lo} to ${hi}.`, `${title}: een getal van ${lo} tot ${hi}.`), "bad"); i.value = value ?? ""; return; } change(() => set(v)); };
+    return el("label", { className: wide ? "breed" : "" }, title, el("span", { className: "eenheid" }, i, el("i", { textContent: unit })));
+  };
+  const choice = (key, title, options, value, set) => { const s = el("select"); s.dataset.key = key; s.append(...options.map(([v, n]) => new Option(n, v))); s.value = String(value); s.onchange = () => set(s.value); return el("label", {}, title, s); };
+  const tick = (key, title, on, set, off) => { const i = el("input", { type: "checkbox", checked: on, disabled: !!off }); i.dataset.key = key; i.onchange = () => change(() => set(i.checked)); return el("label", { className: "vink" }, i, el("span", { textContent: title })); };
+
+  function room() {
+    const r = H.rooms[sel], box = $("kamer"); if (!r) return box.replaceChildren();
+    const name = el("input", { value: r.name, maxLength: 40, autocomplete: "off", spellcheck: false }); name.dataset.key = "r-name";
+    name.onchange = () => { const v = name.value.trim().replace(/\s+/g, " "); if (!v || v === r.name) { name.value = r.name; return; }
+      if (H.rooms.some(o => o !== r && o.name.toLowerCase() === v.toLowerCase())) { say(T(`There is already a room called ${v}.`, `Er is al een kamer die ${v} heet.`), "bad"); name.value = r.name; return; }
+      change(() => { for (const o of H.rooms) o.neighbours = o.neighbours.map(n => n === r.name ? v : n); r.name = v; }); };
+    const lo = Math.min(...H.rooms.map(o => o.floor)), hi = Math.max(...H.rooms.map(o => o.floor)), floors = [];
+    for (let f = Math.max(-2, lo - 1); f <= Math.min(9, hi + 1); f++) floors.push([f, level(f)]);
+    const toggle = other => change(() => { const on = r.neighbours.includes(other.name); r.neighbours = on ? r.neighbours.filter(n => n !== other.name) : [...r.neighbours, other.name]; other.neighbours = on ? other.neighbours.filter(n => n !== r.name) : [...other.neighbours, r.name]; });
+    const chips = el("div", { className: "chips" }, ...H.rooms.filter(o => o !== r && Math.abs(o.floor - r.floor) <= 1).map(o => { const b = el("button", { type: "button", textContent: o.name, onclick: () => toggle(o) }); b.dataset.key = "n-" + o.name; b.setAttribute("aria-pressed", r.neighbours.includes(o.name)); return b; }));
+    box.replaceChildren(el("h2", { textContent: T("Room", "Kamer") }), el("div", { className: "velden" },
+      el("label", { className: "breed" }, T("Name", "Naam"), name),
+      choice("r-floor", T("Floor", "Verdieping"), floors, r.floor, v => change(() => { r.floor = Number(v); r.neighbours = r.neighbours.filter(n => { const o = H.rooms.find(x => x.name === n), ok = Math.abs(o.floor - r.floor) <= 1; if (!ok) o.neighbours = o.neighbours.filter(m => m !== r.name); return ok; }); })),
+      field("r-area", T("Floor area", "Oppervlak"), "m²", r.area, 1, 500, 1, v => { const k = v / r.area; for (const key of ["loss_w_k", "sun", "strength_w_k"]) r[key] = Math.round(r[key] * k * 10) / 10; r.area = v; }),
+      tick("r-heated", T("Has a thermostat", "Heeft een thermostaat"), r.heated, on => { r.heated = on; if (on) { r.measured = true; delete r.strength_w_k; } else r.strength_w_k = 0; }, r.heated && H.rooms.filter(o => o.heated).length === 1),
+      tick("r-measured", T("Has a temperature sensor", "Heeft een temperatuursensor"), r.measured, on => { r.measured = on; }, r.heated),
+      ...(r.heated ? [field("r-wish", T("Wanted temperature", "Gewenste temperatuur"), "°C", r.wish, 5, 28, .5, v => { r.wish = v; }), choice("r-heating", T("Heated by", "Verwarmd door"), HEATING, r.heating, v => change(() => { r.heating = v; delete r.strength_w_k; }))] : []),
+      field("r-loss", T("Heat loss to outside", "Warmteverlies naar buiten"), "W/K", r.loss_w_k, 0, 500, .1, v => { r.loss_w_k = v; }),
+      field("r-strength", r.heated ? T("Heat it can give, per degree", "Afgifte per graad") : T("Radiator without thermostat", "Radiator zonder thermostaat"), "W/K", r.strength_w_k, 0, 2000, 1, v => { r.strength_w_k = v; }),
+      el("div", { className: "breed" }, el("label", { textContent: T("Shares a wall or floor with", "Grenst aan") }), chips),
+      tick("r-shower", T("Shower or bath", "Douche of bad"), r.shower, on => { for (const o of H.rooms) o.shower = false; r.shower = on; })),
+      el("div", { className: "rij" }, el("button", { className: "btn", type: "button", textContent: T("Remove room", "Kamer verwijderen"), disabled: H.rooms.length === 1 || r.heated && H.rooms.filter(o => o.heated).length === 1, onclick: () => change(() => { H.rooms.splice(sel, 1); for (const o of H.rooms) o.neighbours = o.neighbours.filter(n => n !== r.name); sel = Math.max(0, sel - 1); }) })));
+  }
+  function building() {
+    $("pand").replaceChildren(el("h2", { textContent: T("Building", "Woning") }), el("div", { className: "velden" },
+      choice("h-type", T("Type", "Soort"), TYPES, H.type, v => change(null, { type: v })),
+      field("h-year", T("Built in", "Bouwjaar"), "", H.year, 1600, 2100, 1, v => { H.year = Math.round(v); }),
+      choice("h-ins", T("Insulation", "Isolatie"), INSUL, H.insulation, v => change(null, { insulation: Number(v) })),
+      field("h-ground", T("Loss through the ground floor", "Verlies door de begane-grondvloer"), "W/K", H.ground_w_k, 0, 500, .1, v => { H.ground_w_k = v; }),
+      field("h-vent", T("Ventilation", "Ventilatie"), "m³/h", H.vent_m3h, 0, 2000, 5, v => { H.vent_m3h = v; }),
+      field("h-sun", T("Sun through the windows, at most", "Zon door de ramen, hoogstens"), "W", H.window_sun_w, 0, 10000, 50, v => { H.window_sun_w = v; })),
+      el("p", { className: "bericht", textContent: T("Other insulation changes the loss of every room in proportion. The radiators stay as they are.", "Andere isolatie verandert het verlies van elke kamer in verhouding. De radiatoren blijven zoals ze zijn.") }),
+      el("div", { className: "rij" }, el("button", { className: "link", type: "button", textContent: T("Fit the radiators to this heat loss", "Radiatoren passend maken bij dit verlies"), onclick: () => change(null, { again: ["strength_w_k"] }) }),
+        el("button", { className: "link", type: "button", textContent: T("Estimate the losses from area and insulation", "Verliezen schatten uit oppervlak en isolatie"), onclick: () => change(null, { again: ["loss_w_k", "ground_w_k"] }) })));
+  }
+  function equipment() {
+    $("techniek").replaceChildren(el("h2", { textContent: T("Heat pump and electricity", "Warmtepomp en stroom") }), el("div", { className: "velden" },
+      field("t-hp", T("Heat pump gives at most", "Warmtepomp geeft hoogstens"), "kW", H.heat_pump_kw, 1, 60, .5, v => { H.heat_pump_kw = v; }),
+      field("t-pv", T("Solar panels", "Zonnepanelen"), "kWp", H.pv_kwp, 0, 60, .1, v => { H.pv_kwp = v; }),
+      field("t-bat", T("House battery", "Thuisaccu"), "kWh", H.battery_kwh, 0, 200, .5, v => { if (v && !H.battery_kwh) H.battery_kw = Math.round(v * 5) / 10; H.battery_kwh = v; }),
+      field("t-batw", T("Battery power", "Vermogen van de accu"), "kW", H.battery_kw, 0, 60, .5, v => { H.battery_kw = v; }),
+      field("t-car", T("Battery of the car", "Accu van de auto"), "kWh", H.car_kwh, 0, 200, 1, v => { H.car_kwh = v; }),
+      field("t-carw", T("Charger", "Laadpaal"), "kW", H.car_kw, 0, 22, .1, v => { H.car_kw = v; }),
+      choice("t-ph", T("Grid connection", "Aansluiting"), [[1, T("1 phase", "1 fase")], [3, T("3 phases", "3 fasen")]], H.phases, v => change(() => { H.phases = Number(v); })),
+      field("t-fuse", T("Main fuse, per phase", "Hoofdzekering, per fase"), "A", H.fuse_a, 10, 160, 1, v => { H.fuse_a = v; }),
+      field("t-use", T("Other use per year", "Overig verbruik per jaar"), "kWh", H.use_kwh, 0, 50000, 100, v => { H.use_kwh = v; }, true)),
+      el("p", { className: "bericht", textContent: T("0 means there is none.", "0 betekent: niet aanwezig.") }));
+  }
+  function draw() {
+    const key = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.key : null;
+    sel = Math.min(sel, H.rooms.length - 1); if (document.activeElement !== $("naam")) $("naam").value = H.name;
+    list(); facts(); section(); room(); building(); equipment();
+    $("terug").disabled = !past.length; $("weg").hidden = !O.saved.some(c => c.house.id === H.id);
+    $("gebruik").disabled = JSON.stringify(H) === used; $("bewaar").disabled = O.saved.some(c => same(c.house, H));
+    if (key) { const again = document.querySelector(`[data-key="${CSS.escape(key)}"]`); if (again) again.focus(); }
+  }
+
+  // ---------- changes
+  async function change(edit, more = {}) {
+    const before = { H: copy(H), F, sel }; if (edit) edit();
+    try { const r = await post("check", { house: H, ...more }); past.push(before); if (past.length > 60) past.shift(); H = r.house; F = r.facts; say(""); }
+    catch (e) { ({ H, F, sel } = before); say(e.message, "bad"); }
+    draw();
+  }
+  function newRoom(floor) {
+    let n = 1; const name = () => T("Room ", "Kamer ") + n; while (H.rooms.some(r => r.name === name())) n++;
+    const near = H.rooms.filter(r => r.floor === floor).slice(-1).map(r => r.name);
+    change(() => { H.rooms.push({ name: name(), floor, area: 12, heated: true, measured: true, heating: H.rooms.find(r => r.heated).heating, wish: 20, neighbours: near.length ? near : H.rooms.filter(r => Math.abs(r.floor - floor) === 1).slice(-1).map(r => r.name) }); sel = H.rooms.length - 1; });
+  }
+  function take(c, note = []) { H = copy(c.house); F = c.facts; sel = 0; past = []; notes = note; say(""); draw(); $("werk").scrollTop = 0; }
+  async function copyHome() {
+    say(T("Reading your house…", "Je huis wordt gelezen…"));
+    try {
+      const r = await post("from-ha", { name: T("My own house", "Mijn eigen huis") }); take(r);
+      const what = { pv_kwp: T("size of the solar panels", "grootte van de zonnepanelen"), battery_kw: T("battery power", "vermogen van de accu"), use_kwh: T("yearly use", "jaarverbruik"), car_kwh: T("battery of the car", "accu van de auto"), area: T("floor areas", "oppervlakken"), window_sun_w: T("sun through the windows", "zon door de ramen"), model: T("building model", "model van het huis") };
+      say(T("Copied from your HeatMind. HeatMind does not publish these, so they are estimates; please check them: ", "Overgenomen uit je HeatMind. Dit publiceert HeatMind niet en is dus geschat, kijk het even na: ") + r.notes.map(n => what[n] || n).join(", ") + ".");
+    } catch (e) { say(e.message, "bad"); }
+  }
+  async function load(first) {
+    O = await (await fetch("/api/houses?lang=" + lang, { cache: "no-store" })).json(); used = JSON.stringify(O.current.house);
+    if (first) take(O.current); else draw();
+  }
+  $("naam").setAttribute("aria-label", T("Name of the house", "Naam van het huis"));
+  $("naam").onchange = () => { const v = $("naam").value.trim(); if (v) change(() => { H.name = v; }); else $("naam").value = H.name; };
+  $("terug").textContent = T("Undo", "Ongedaan maken"); $("terug").onclick = () => { const p = past.pop(); if (p) { ({ H, F, sel } = p); say(""); draw(); } };
+  $("bewaar").textContent = T("Save", "Bewaren"); $("bewaar").onclick = async () => { try { const r = await post("save", { house: H }); H = r.house; F = r.facts; await load(); say(T("Saved in My houses.", "Bewaard bij Mijn huizen."), "ok"); } catch (e) { say(e.message, "bad"); } };
+  $("weg").textContent = T("Delete", "Verwijderen"); $("weg").onclick = async () => {
+    const gone = copy(O.saved.find(c => c.house.id === H.id).house);
+    try { await post("delete", { id: H.id }); await load(); say(T(`${gone.name} is deleted.`, `${gone.name} is verwijderd.`), "", [T("Undo", "Ongedaan maken"), async () => { await post("save", { house: gone }); await load(); say(""); }]); } catch (e) { say(e.message, "bad"); } };
+  $("gebruik").textContent = T("Simulate this house", "Simuleer dit huis"); $("gebruik").onclick = async () => {
+    $("gebruik").disabled = true;
+    try { await post("use", { house: H }); await load(); say(T("The simulation starts over in this house. New replays use it too.", "De simulatie begint opnieuw in dit huis. Nieuwe replays gebruiken het ook."), "ok", app ? [T("Show it in the Diorama", "Bekijk het in de Diorama"), () => app.simulate()] : null); }
+    catch (e) { say(e.message, "bad"); $("gebruik").disabled = false; } };
+  window.HUIZEN = { refresh: () => load(false), get house() { return H; } };
+  load(true).catch(e => say(e.message, "bad"));
+})();
+</script>
+</body>
+</html>

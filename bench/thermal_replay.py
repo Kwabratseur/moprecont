@@ -43,8 +43,12 @@ class ThermalReplay:
         for key in ("Cz", "Cm", "k_env", "Hm"):
             self.p[key] = np.asarray(self.p[key], float) * TRUE_PLANT[key]
         self.plant["eta"] = float(self.plant["eta"]) * TRUE_PLANT["eta"]
-        self.plant["UA"] = np.asarray(self.plant["UA"], float) * TRUE_PLANT["UA"]
-        self.plant["q_max"] = TRUE_PLANT["q_max_w"]
+        self.home = getattr(eng, "home", None)      # a chosen house can keep warm; the default one is too small on purpose
+        self.plant["UA"] = np.asarray(self.plant["UA"], float) * (TRUE_PLANT["UA"] if self.home is None else .92)
+        self.plant["q_max"] = TRUE_PLANT["q_max_w"] if self.home is None else self.home["heat_pump_kw"] * 1000.0
+        if self.home is not None:                   # the engine counts the sun in watts of its panels, a building in its windows
+            sun = np.asarray([room.get("solar") or 0.0 for room in eng.house["rooms"]], float)
+            self.p["g"] = sun / sun.sum() if sun.sum() > 0 else np.full(len(sun), 1.0 / len(sun))
         self.sys = mc.build_system(self.p)
         self.room_names = [room["name"] for room in eng.house["rooms"]]
         self.zone_names = [zone["name"] for zone in eng.house["zones"]]
@@ -119,9 +123,9 @@ class ThermalReplay:
         inp = {
             "T_o": np.full(n, float(Y["t_out"][i])),
             "T_att": np.full(n, float(Y["t_out"][i]) + 5.0),
-            "S": np.full(n, TRUE_PLANT["solar_gain"] * float(Y["solar"][i])),
+            "S": np.full(n, float(Y["window_sun"][i]) if "window_sun" in Y else TRUE_PLANT["solar_gain"] * float(Y["solar"][i])),
             "I": np.full(n, min(float(Y["base"][i]), TRUE_PLANT["internal_max_w"])),
-            "Qv": np.full(n, 120.0),
+            "Qv": np.full(n, 120.0 if self.home is None else self.home["vent_m3h"]),
         }
         result = {}
         for kind, sp, sup in (("base", base_sp, base_sup), ("mpc", mpc_sp, mpc_sup)):
