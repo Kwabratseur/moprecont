@@ -6,6 +6,7 @@ Run: python3 -m pytest tests/test_boptest_kpi.py
 import json
 import os
 import pickle
+import shutil
 import sys
 import zipfile
 from concurrent.futures import ProcessPoolExecutor
@@ -297,3 +298,31 @@ def test_a_simulator_that_keeps_breaking_down_says_so():
     with pytest.raises(RuntimeError, match="broke down at doStep.*60.0.*status 3") as err:
         _drive(sim)
     assert isinstance(pickle.loads(pickle.dumps(err.value)), RuntimeError)      # reaches the process that waits for it
+
+
+def test_the_energyplus_program_is_fetched_once_and_checked(tmp_path, monkeypatch):
+    import hashlib
+    import tarfile
+    from bench import boptest_env as be
+
+    program = tmp_path / be.SPAWN_NAME / "bin" / "spawn"
+    program.parent.mkdir(parents=True)
+    program.write_text("#!/bin/sh\n")
+    archive = tmp_path / "spawn.tar.gz"
+    with tarfile.open(archive, "w:gz") as f:
+        f.add(tmp_path / be.SPAWN_NAME, be.SPAWN_NAME)
+    fetched = []
+    monkeypatch.setattr(be.urllib.request, "urlretrieve",
+                        lambda url, target: fetched.append(url) or shutil.copy(archive, target))
+    monkeypatch.setattr(be.shutil, "which", lambda name: None)
+    monkeypatch.setenv("PATH", "/usr/bin")
+    cache = tmp_path / "cache"
+    be.ensure_spawn("bestest_air", cache)                        # no EnergyPlus in this one
+    assert not fetched
+    with pytest.raises(RuntimeError, match="not the file"):
+        be.ensure_spawn("multizone_office_complex_air", cache)
+    assert not (cache / be.SPAWN_NAME).exists()
+    monkeypatch.setattr(be, "SPAWN_SHA256", hashlib.sha256(archive.read_bytes()).hexdigest())
+    for _ in range(2):
+        be.ensure_spawn("multizone_office_complex_air", cache)
+    assert fetched == [be.SPAWN_URL] * 2 and os.environ["PATH"].endswith(str(cache / be.SPAWN_NAME / "bin"))

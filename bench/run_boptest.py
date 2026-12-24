@@ -34,8 +34,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from bench import boptest_mpc as bm  # noqa: E402
-from bench.boptest_data import PRICES, Resources  # noqa: E402
-from bench.boptest_env import WARMUP_S, BoptestEnv, ensure_fmu  # noqa: E402
+from bench.boptest_data import OFFICIAL_EVAL_DAYS, OFFICIAL_IDENT_DAYS, PRICES, Resources  # noqa: E402
+from bench.boptest_env import WARMUP_S, BoptestEnv, ensure_fmu, ensure_spawn  # noqa: E402
 import moprecont.core.mpc_core as mc  # noqa: E402
 
 DAY = 86400.0
@@ -257,7 +257,6 @@ def _simulate(job, testcase, step, prices, start, days, warmup_s):
     return run_baseline(env, start, days, warmup_s)
 
 
-OFFICIAL_IDENT_DAYS, OFFICIAL_EVAL_DAYS = 7.0, 14.0
 
 
 def official_window(days, period):
@@ -307,6 +306,7 @@ def main():
                   f"ident={sc.get('ident_days')} eval={sc.get('eval_days')} price={sc.get('price')}")
         return
     folder = ensure_fmu(args.testcase)      # once, before three processes ask for it
+    ensure_spawn(args.testcase)
     if args.period:
         days = Resources(folder).days
         if args.period not in days:
@@ -354,7 +354,8 @@ def main():
               f"prior_val={gate_info['prior']} H={mc.model_h(p_fit):.0f} W/K tau={tau_mass_h_fit:.0f} h")
     print(f"moprecont MPC, {args.eval_days:.0f} days (receding horizon, step {args.step:.0f}s) ...", flush=True)
     kpi_mpc, log_mpc, plan_s = bm.run_mpc(env, p_fit, plant, plant_info.get("eta", 1.0), start_eval,
-                                          args.eval_days, args.step, usual, warmup_s=warmup)
+                                          args.eval_days, args.step, usual, warmup_s=warmup,
+                                          progress=lambda done: print(f"  MPC day {done + 1} of {math.ceil(args.eval_days)}", flush=True))
 
     out = {"testcase": args.testcase, "scenario": {"name": args.scenario, "tags": scenario.get("tags", [])},
            "start_day": args.start_day,

@@ -22,6 +22,10 @@ K0 = 273.15
 _HEAT_KEYS = ("GasPower", "DistrictHeatingPower", "BiomassPower", "SolarThermalPower")
 # electricity price scenarios of BOPTEST -> the ending of the price column
 PRICES = {"constant": "Constant", "dynamic": "Dynamic", "highly_dynamic": "HighlyDynamic"}
+# BOPTEST's own tests with heating: two weeks around the day of the highest and of the ordinary heat demand
+OFFICIAL_IDENT_DAYS, OFFICIAL_EVAL_DAYS = 7.0, 14.0
+OFFICIAL_RUNS = {f"boptest_{period}_{prices}": (period, prices)
+                 for period in ("peak_heat_day", "typical_heat_day") for prices in PRICES}
 
 
 class Resources:

@@ -205,7 +205,9 @@ Home Assistant steers it.
   on the simulated house. Every control works: the engine plans again and the house follows.
 - **Twin** shows the same house twice, with the same weather, people and prices: with HeatMind and with the normal
   schedule. What is still in the battery and the car counts at the mean price, so a full battery is not a loss.
-- **Research** is the replay page above, with the BOPTEST panel. The BOPTEST server starts with the app.
+- **Research** is the replay page above, with the BOPTEST panel. The BOPTEST server starts with the app. All nine
+  buildings can run a short experiment, or an official test: the two weeks with the highest or with an ordinary heat
+  demand, at one of BOPTEST's three price scenarios. The page shows which day is being simulated and has a stop button.
 - **Connect Home Assistant** shows the plan of your own house instead. This is read-only: the app contains no code
   that sends anything to Home Assistant. The address and the (optional) token stay in one file on your computer.
 
@@ -237,7 +239,7 @@ What to know about the simulated house (`bench/local_house.py`):
 ### Local MCP research server
 
 The replay extra also installs an authenticated MCP 2025-11-25 Streamable HTTP server. It exposes
-`scenarios_list`, `replay_run`, `boptest_run`, `boptest_sweep`, `runs_list`, `run_get` and
+`scenarios_list`, `replay_run`, `boptest_run`, `boptest_sweep`, `boptest_progress`, `boptest_stop`, `runs_list`, `run_get` and
 `runs_compare`, and returns contract-v1.1 artifacts. Both BOPTEST tools additionally require the
 bench extra and FMU runtime dependencies. The server does not connect to Home Assistant or expose live household data.
 
@@ -554,7 +556,8 @@ How it is measured:
   The typical heating period BOPTEST names for `multizone_office_complex_air` falls in August; it is run all the same.
 
 These are all nine BOPTEST buildings with rooms to heat. `multizone_office_complex_air` runs EnergyPlus inside
-the simulation and needs the `spawn` program that BOPTEST uses, on the `PATH`; the workflow shows where to get it.
+the simulation. The `spawn` program that BOPTEST uses for it is downloaded once (48 MB, with a checksum), unless
+there is one on the `PATH`.
 The classic `testcase1/2/3` have no weather outputs and no setpoints to overwrite, only actuators.
 The simulator of `multizone_residential_hydronic` sometimes finds no solution when its pump starts; the harness
 then repeats the run from its start with a stricter solver, and says so.

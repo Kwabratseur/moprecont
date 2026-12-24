@@ -388,6 +388,8 @@ class H(BaseHTTPRequestHandler):
             run_id = query.get("id", [""])[0]
             return self._boptest(lambda: BOPTEST.run(
                 run_id, _query_int(query, "tail", 200)))
+        if path == "/api/boptest/progress":
+            return self._boptest(lambda: BOPTEST.progress())
         if path == "/api/boptest/job":
             query = parse_qs(parsed.query, keep_blank_values=True)
             return self._boptest(lambda: BOPTEST.job(query.get("id", [""])[0]))
@@ -455,6 +457,9 @@ class H(BaseHTTPRequestHandler):
             except (ValueError, UnicodeDecodeError) as exc:       # HouseError and HAError are ValueErrors
                 return self._json({"ok": False, "error": str(exc)}, 400)
             return self._json({"ok": True, **result}, 202)
+        if path == "/api/boptest/stop":
+            log_ctl("boptest_stop")
+            return self._boptest(lambda: BOPTEST.stop())
         if path in {"/api/boptest/run", "/api/boptest/sweep"}:
             try:
                 length = int(self.headers.get("Content-Length") or 0)

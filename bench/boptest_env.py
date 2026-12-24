@@ -16,15 +16,18 @@ Requires the optional extra: pip install "moprecont[bench]" (fmpy). The JModelic
 link against libgfortran.so.4: point MOPRECONT_BOPTEST_LIBDIR (or lib_dir=) at a directory
 containing it; it is preloaded with RTLD_GLOBAL before the FMU library is loaded.
 
-multizone_office_complex_air runs EnergyPlus inside the simulation and needs BOPTEST's ``spawn`` program on
-PATH (SPAWN_URL). Not in TESTCASES: the classic testcase1/2/3 have neither weather outputs nor setpoints to
+multizone_office_complex_air runs EnergyPlus inside the simulation and needs BOPTEST's ``spawn`` program:
+ensure_spawn() downloads it once when it is not on PATH. Not in TESTCASES: the classic testcase1/2/3 have neither weather outputs nor setpoints to
 overwrite, only actuators.
 """
 import contextlib
 import ctypes
+import hashlib
 import os
 import platform
+import shutil
 import sys
+import tarfile
 import tempfile
 import urllib.request
 import zipfile
@@ -43,7 +46,9 @@ TOLERANCE = 1e-4
 AIR_J_M3K = 1.2 * 1006.0                        # heat capacity of air
 WARMUP_S = 7 * 86400.0                          # own control before an official test period starts
 # the program BOPTEST installs for EnergyPlus (service/worker/Dockerfile); its bin folder goes on PATH
-SPAWN_URL = "https://spawn.s3.amazonaws.com/builds/Spawn-light-0.4.3-7048a72798-Linux.tar.gz"
+SPAWN_NAME = "Spawn-light-0.4.3-7048a72798-Linux"
+SPAWN_URL = f"https://spawn.s3.amazonaws.com/builds/{SPAWN_NAME}.tar.gz"
+SPAWN_SHA256 = "d1ed7728ac9b0c832a82a9f95be72c3a1801b76adde609f0714cd464cac7ba5f"
 
 _SIDES = ("Cor", "Sou", "Eas", "Nor", "Wes")
 
@@ -227,6 +232,31 @@ def _preload_libs(lib_dir):
                 left.remove(f)
             except OSError:
                 pass
+
+
+def ensure_spawn(testcase, cache_dir=None):
+    """Put ``spawn`` on PATH for a building with EnergyPlus inside; downloads it (48 MB) once, checksum and all."""
+    if not TESTCASES[testcase].get("spawn") or shutil.which("spawn"):
+        return
+    cache_dir = cache_dir or os.environ.get("MOPRECONT_BOPTEST_CACHE", DEFAULT_CACHE)
+    folder = os.path.join(cache_dir, SPAWN_NAME)
+    if not os.path.isdir(folder):
+        os.makedirs(cache_dir, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="spawn.", dir=cache_dir) as tmp:
+            part = os.path.join(tmp, "download")
+            print("downloading EnergyPlus for this building (once) ...", flush=True)
+            urllib.request.urlretrieve(SPAWN_URL, part)
+            with open(part, "rb") as f:
+                if hashlib.file_digest(f, "sha256").hexdigest() != SPAWN_SHA256:
+                    raise RuntimeError(f"{SPAWN_URL} is not the file this version was tested with")
+            with tarfile.open(part) as archive:
+                archive.extractall(tmp, filter="data")
+            try:
+                os.rename(os.path.join(tmp, SPAWN_NAME), folder)
+            except OSError:
+                if not os.path.isdir(folder):               # else another process was first
+                    raise
+    os.environ["PATH"] = os.environ.get("PATH", "") + os.pathsep + os.path.join(folder, "bin")
 
 
 class Simulator:

@@ -50,6 +50,14 @@ def main():
                 job = call("/api/boptest/run", BUILDING)["job"]["job_id"]
                 done = until("a BOPTEST building finishes", lambda: (j := call("/api/boptest/job?id=" + job)["job"])["status"] != "running" and j, 300)
                 assert done["status"] == "complete", done
+                official = {"testcase": "bestest_hydronic", "scenario": "boptest_typical_heat_day_dynamic"}
+                job = call("/api/boptest/run", official)["job"]["job_id"]
+                until("an official test is busy", lambda: call("/api/boptest/progress").get("running"), 30)
+                call("/api/boptest/stop", {})
+                stopped = until("and stops on request", lambda: (j := call("/api/boptest/job?id=" + job)["job"])["status"] != "running" and j, 30)
+                assert "was stopped" in stopped["error"], stopped
+                call("/api/boptest/run", official)
+                until("another one is busy when the app closes", lambda: call("/api/boptest/progress").get("running"), 30)
         except BaseException:
             for log in sorted(Path(data).rglob("*.log")):
                 print(f"--- {log.name}\n{log.read_text(errors='replace')[-3000:]}", flush=True)
@@ -57,6 +65,10 @@ def main():
         finally:
             app.stdin.close()
             code = app.wait(timeout=30)
+        if sys.platform == "linux":
+            time.sleep(1)
+            left = [p.parent.name for p in Path("/proc").glob("[0-9]*/cmdline") if data.encode() in p.read_bytes()]
+            assert not left, f"still running after the app closed: {left}"
     assert code == 0, f"exit code {code}"
     print(f"App smoke passed: {executable}")
     return 0

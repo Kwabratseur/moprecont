@@ -188,6 +188,19 @@ def test_sweep_validates_variants_and_shares_the_single_job_slot(fake_client):
     assert jobs.active is None
 
 
+def test_an_official_test_gets_the_time_it_needs(fake_client):
+    jobs = BoptestJobs("http://127.0.0.1:8766/mcp", "unused")
+    case = {"testcase": VALID["testcase"], "scenario": "boptest_typical_heat_day_constant"}
+    assert wait_for_job(jobs, jobs.start(case)["job"]["job_id"])["status"] == "complete"
+    variants = [{"scenario": f"boptest_typical_heat_day_{prices}"} for prices in ("constant", "dynamic")]
+    started = jobs.start_sweep({"testcase": VALID["testcase"], "variants": variants})["job"]
+    assert wait_for_job(jobs, started["job_id"])["status"] == "complete"
+    (_, one, limit), (_, two, limits) = [call for call in fake_client.calls if call[0].startswith("boptest_")]
+    assert (limit, limits) == (7250, 14450)
+    assert "start_day" not in one and one["gate"] is False
+    assert [item["scenario"] for item in two["variants"]] == [item["scenario"] for item in variants]
+
+
 def test_only_one_ui_job_and_validated_arguments(fake_client):
     jobs = BoptestJobs("http://127.0.0.1:8766/mcp", "unused")
     fake_client.block = threading.Event()
