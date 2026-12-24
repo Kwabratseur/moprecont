@@ -3,15 +3,19 @@
 The app only ever reads. It takes the two files HeatMind publishes (``/local/house/mpc.json`` and
 ``live.json``) and, with an access token, the states the controls show. There is no code here that
 sends anything to Home Assistant, so the app cannot change a real house. Address and token stay in
-one file on this computer that only its user can read.
+one file on this computer that only its user can read. With a token it can also read the history of the
+sensors HeatMind uses, to look further back than the two days HeatMind keeps itself.
 """
 import json
 import os
 import urllib.error
 import urllib.request
-from urllib.parse import urlsplit
+from datetime import datetime, timezone
+from urllib.parse import quote, urlsplit
 
 FILES = ("mpc.json", "live.json", "states.json")
+MODEL = "model.json"                       # for a starting point only: no page reads it
+DAY = 86400
 LIMIT = 32 << 20
 
 
@@ -113,7 +117,7 @@ class HomeAssistant:
         return self.status()
 
     def file(self, name):
-        """mpc.json, live.json or states.json of the connected house."""
+        """mpc.json, live.json, states.json or model.json of the connected house."""
         cfg = self.cfg
         if cfg is None:
             raise HAError("not connected to Home Assistant")
@@ -123,3 +127,60 @@ class HomeAssistant:
             return {}
         return {s["entity_id"]: s for s in self._get(cfg, "/api/states", auth=True)
                 if isinstance(s, dict) and isinstance(s.get("entity_id"), str)}
+
+    def model(self):
+        """The complete learned model, or None: a HeatMind before 1.49 does not publish it."""
+        try:
+            found = self.file(MODEL)
+        except HAError:
+            return None
+        return found if isinstance(found, dict) and found.get("schema") == 1 else None
+
+    def history(self, entities, end, days):
+        """{entity: [(t, value or attributes)]} of the last ``days`` before ``end``, asked day by day until Home Assistant
+        has nothing older. A thermostat comes with its attributes, everything else as a number with its unit."""
+        cfg = self.cfg
+        if cfg is None or not cfg["token"]:
+            return {}
+        stamp = lambda t: quote(datetime.fromtimestamp(t, timezone.utc).isoformat(timespec="seconds"), safe="")
+        asked = {True: sorted({e for e in entities if e.startswith("climate.")}), False: sorted({e for e in entities if not e.startswith("climate.")})}
+        out = {}
+        for d in range(int(days)):
+            begin, stop, got = end - (d + 1) * DAY, end - d * DAY, 0
+            for climate, names in asked.items():
+                if not names:
+                    continue
+                path = f"/api/history/period/{stamp(begin)}?end_time={stamp(stop)}&filter_entity_id={quote(','.join(names), safe='')}"
+                answer = self._get(cfg, path + ("" if climate else "&minimal_response"), auth=True)
+                for rows in answer if isinstance(answer, list) else []:
+                    got += _collect(rows, climate, begin, out)
+            if not got:
+                break
+        return {e: sorted(rows, key=lambda row: row[0]) for e, rows in out.items()}
+
+
+def _collect(rows, climate, begin, out):
+    """Add the answer about one entity; returns how many changes happened after ``begin``."""
+    if not isinstance(rows, list) or not rows or not isinstance(rows[0], dict) or not isinstance(rows[0].get("entity_id"), str):
+        return 0
+    entity, scale, new = rows[0]["entity_id"], 1.0, 0
+    unit = (rows[0].get("attributes") or {}).get("unit_of_measurement")
+    if unit in ("kW", "MW"):
+        scale = {"kW": 1e3, "MW": 1e6}[unit]
+    for row in rows:
+        try:
+            t = datetime.fromisoformat(str(row.get("last_updated") or row.get("last_changed")).replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            continue
+        if climate:
+            value = row.get("attributes") or {}
+        elif row.get("state") in ("on", "off"):
+            value = float(row["state"] == "on")
+        else:
+            try:
+                value = float(row.get("state")) * scale
+            except (TypeError, ValueError):
+                value = None
+        out.setdefault(entity, []).append((max(t, begin), value))
+        new += t > begin
+    return new

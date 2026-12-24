@@ -9,8 +9,9 @@ INTERNAL_REPLAY = "--internal-replay"
 INTERNAL_BOPTEST = "--internal-boptest"
 INTERNAL_HOUSE = "--internal-house"
 INTERNAL_MCP = "--internal-mcp"
+INTERNAL_WHAT_IF = "--internal-what-if"
 MODULES = {INTERNAL_REPLAY: "bench.replay", INTERNAL_BOPTEST: "bench.run_boptest",
-           INTERNAL_HOUSE: "bench.local_house", INTERNAL_MCP: "bench.mcp_server"}
+           INTERNAL_HOUSE: "bench.local_house", INTERNAL_MCP: "bench.mcp_server", INTERNAL_WHAT_IF: "bench.what_if"}
 
 
 # where Linux distributions and macOS keep their certificates in one file; Fedora, Debian, openSUSE, Alpine and macOS
@@ -56,6 +57,10 @@ def boptest_command(args):
 
 def house_command(args):
     return _module_command(INTERNAL_HOUSE, args)
+
+
+def what_if_command(args):
+    return _module_command(INTERNAL_WHAT_IF, args)
 
 
 def mcp_command(args):

@@ -191,6 +191,7 @@ def world(days, seed, scenario=None, house=None):
         # week is the more ordinary cold-season one
         market = np.where(doy < 70, np.asarray(weeks["autumn"])[at], np.asarray(weeks["spring"])[at])
         Y["price"] = (market + .11) * 1.21
+    Y["sell"] = Y["price"] / 1.21 - .11                 # delivering back pays the bare market price, without the taxes
     return Y
 
 
@@ -213,6 +214,12 @@ class Meter:
         self.bat_kwh, self.bat_max = house["battery_kwh"], house["battery_kw"] * 1000.0
         self.ev_kwh, self.ev_max = house["car_kwh"], house["car_kw"] * 1000.0
         self.soc, self.ev, self.cost, self.kwh, self.bat_w, self.ev_w, self.grid_w = soc, ev, 0.0, 0.0, 0.0, 0.0, 0.0
+        self.sold = 0.0
+        self.begin = (soc, ev)
+
+    def kept(self, price):
+        """What is in the battery and the car now, more than at the start, in euros: energy to use later."""
+        return ((self.soc - self.begin[0]) * self.bat_kwh * BAT_ETA + (self.ev - self.begin[1]) * self.ev_kwh) * price
 
     def battery(self, want):
         """Power (W, + is charging) that the battery can really do this quarter."""
@@ -233,31 +240,34 @@ class Meter:
         self.ev += self.ev_w / 1000.0 * h / self.ev_kwh
         return self.ev_w
 
-    def pay(self, grid_w, price):
+    def pay(self, grid_w, price, sell):
+        """Buying and delivering back have their own price, the same two HeatMind plans with."""
         self.grid_w = grid_w
         kwh = grid_w * STEP_S / 3.6e6
         self.kwh += kwh
-        self.cost += kwh * price
+        self.sold += max(-kwh, 0.0)
+        self.cost += kwh * (price if kwh > 0 else sell)
 
 
 class LocalHouse:
-    def __init__(self, seed=20261213, scenario=None, lang="en", days=DAYS, history=HISTORY, controls=None, house=None):
+    def __init__(self, seed=20261213, scenario=None, lang="en", days=DAYS, history=HISTORY, controls=None, house=None,
+                 start=None, Y=None, building=House):
         self.house = house = house or houses.example(lang)
         # midnight on 1 January where the user is, so that noon in the simulation is noon on the clock
-        self.start = time.mktime((2026, 1, 1, 0, 0, 0, 0, 0, -1))
+        self.start = time.mktime((2026, 1, 1, 0, 0, 0, 0, 0, -1)) if start is None else float(start)
         self.seed, self.scenario, self.lang = int(seed), scenario, lang
         self.case = simcase.normalize_case({"scenario": scenario, "goals": {"setpoints": {
             r["name"]: r["wish"] for r in house["rooms"] if r["heated"]}}})
         self.goals = simcase.legacy_goals(self.case)
-        self.Y = world(days, self.seed, scenario, house)
-        self.trips = np.random.default_rng(self.seed + 1).uniform(9.0, 19.0, days + 1)      # kWh per day out
-        sensors = {**R.DATA, **({"pv_actual": "sensor.pv_power"} if house["pv_kwp"] else {}),
+        self.Y = world(days, self.seed, scenario, house) if Y is None else Y
+        self.trips = np.random.default_rng(self.seed + 1).uniform(9.0, 19.0, self.Y["n"] * STEP_S // 86400 + 2)      # kWh per day out
+        sensors = {**R.DATA, "feed_in_entity": "sensor.feed_in_price", **({"pv_actual": "sensor.pv_power"} if house["pv_kwp"] else {}),
                    **({"battery_actual": "sensor.battery_power"} if house["battery_kwh"] else {})}
         if not house["pv_kwp"]:
             sensors.pop("solcast_now")
         self.eng = R.ReplayEngine(sensors, outlook=True, house=house)
         self.eng.t0 = self.start
-        self.thermal = House(self.eng, STEP_S)
+        self.thermal = building(self.eng, STEP_S)
         # The model HeatMind starts with is this house a few percent off, as after a nightly fit. Without
         # this mark the engine would (rightly) refuse to steer on a model that was never fitted.
         self.eng._track["fitted"] = True
@@ -288,6 +298,10 @@ class LocalHouse:
         out = (8, 18) if t.tm_wday < 5 else (11, 15) if t.tm_wday == 5 else None
         return not (out and out[0] <= t.tm_hour < out[1])
 
+    def driven(self, k, home):
+        """The part of the car's battery that this quarter takes: a whole trip at the moment the car leaves."""
+        return float(self.trips[k * STEP_S // 86400]) / self.house["car_kwh"] if home and not self.car_home(k + 1) else 0.0
+
     def _states(self):
         k, Y, m = self.k, self.Y, self.mpc
         R.states_at(self.eng, self.now(), Y, k, STEP_S, self.goals, self.case)
@@ -296,6 +310,10 @@ class LocalHouse:
         for entity, (value, attrs) in self.controls.items():
             table[entity] = R.S(entity, str(value), **attrs)
         pv, home = float(Y["solar"][k]), self.car_home()
+        forecast = table["sensor.price_with_forecast"].attributes["forecast"]
+        begin = k - int(round(self.now() % 3600 / STEP_S))
+        table["sensor.feed_in_price"] = R.S("sensor.feed_in_price", f"{Y['sell'][k]:.3f}", forecast=[
+            {"time": f["time"], "value": round(float(Y["sell"][min(max(begin + 4 * h, 0), Y["n"] - 1)]), 4)} for h, f in enumerate(forecast)])
         if self.house["pv_kwp"]:
             table["sensor.pv_power"] = R.S("sensor.pv_power", f"{pv:.0f}", unit_of_measurement="W")
         if self.house["battery_kwh"]:
@@ -350,10 +368,10 @@ class LocalHouse:
                 who.battery(float(cmd["power_w"]))
             else:
                 who.battery(surplus)                          # own use: store what is left, give what is short
-            who.pay(hp + load + who.ev_w + who.bat_w - pv, price)
-        if home and not self.car_home(k + 1):                 # leaves now: the trip is gone from the battery
-            trip = float(self.trips[k * STEP_S // 86400]) / self.house["car_kwh"]
-            self.mpc.ev, self.base.ev = (max(.05, w.ev - trip) for w in (self.mpc, self.base))
+            who.pay(hp + load + who.ev_w + who.bat_w - pv, price, float(Y["sell"][k]))
+        if self.house["car_kwh"]:
+            trip = self.driven(k, home)
+            self.mpc.ev, self.base.ev = (max(min(.05, w.ev), w.ev - trip) for w in (self.mpc, self.base))
         self.k, self.again = self.k + 1, 0
         self._log(price, float(Y["t_out"][k]))
 
@@ -378,6 +396,16 @@ class LocalHouse:
         self.eng.append_ring(extra={**(self.eng._cycle_ring or {}), "applied": 1 if active else 0,
                                     "mode": "active" if active else "shadow"})
 
+    def part(self):
+        """The twins go their own way from here: the same rooms, battery and car, and nothing paid yet."""
+        self.mpc.cost = self.mpc.kwh = self.mpc.sold = 0.0
+        self.mpc.begin = (self.mpc.soc, self.mpc.ev)
+        self.base = copy.copy(self.mpc)
+        for what in (self.thermal.x, self.thermal.last):
+            what["base"] = copy.deepcopy(what["mpc"])
+        self.zero = {kind: dict(self.thermal.cumulative[kind]) for kind in ("base", "mpc")}
+        self.log = []
+
     def warm_up(self, clk):
         """The two days before the start: the same house and engine, without searching for plans."""
         self.eng.scout = True
@@ -387,13 +415,7 @@ class LocalHouse:
             self.record()
             self.advance()
         self.eng.scout = False
-        # from here on the twins go their own way: the same rooms, battery and car, and nothing paid yet
-        self.mpc.cost = self.mpc.kwh = 0.0
-        self.base = copy.copy(self.mpc)
-        for what in (self.thermal.x, self.thermal.last):
-            what["base"] = copy.deepcopy(what["mpc"])
-        self.zero = {kind: dict(self.thermal.cumulative[kind]) for kind in ("base", "mpc")}
-        self.log = []
+        self.part()
 
     @property
     def over(self):
@@ -424,16 +446,16 @@ class LocalHouse:
 
         What is still in the battery and the car is worth money too: ``stored_eur`` values the
         difference at the mean price, so a full battery does not look like a loss."""
+        price = float(np.mean(self.Y["price"][self.history:self.k])) if self.k > self.history else 0.0
+
         def one(m, kind):
             r, cum = (self.realized or {}).get(kind) or {}, self.thermal.cumulative[kind]
-            return {"cost": round(m.cost, 3), "kwh": round(m.kwh, 2), "soc_pct": round(m.soc * 100, 1),
+            return {"cost": round(m.cost, 3), "kwh": round(m.kwh, 2), "kept": round(m.kept(price), 3), "sold_kwh": round(m.sold, 2), "soc_pct": round(m.soc * 100, 1),
                     "ev_pct": round(m.ev * 100, 1), "T": r.get("T"), "hp_w": r.get("hp_el_w"), "grid_w": round(m.grid_w),
                     "battery_w": round(m.bat_w), "ev_w": round(m.ev_w),
                     "hp_kwh": round(cum["hp_kwh"] - self.zero[kind]["hp_kwh"], 2),
                     "cold_kh": round(cum["kh_under"] - self.zero[kind]["kh_under"], 2)}
-        price = float(np.mean(self.Y["price"][self.history:self.k])) if self.k > self.history else 0.0
-        left = (self.mpc.soc - self.base.soc) * self.house["battery_kwh"] * BAT_ETA + (self.mpc.ev - self.base.ev) * self.house["car_kwh"]
-        stored = left * price
+        stored = self.mpc.kept(price) - self.base.kept(price)
         return {"since": self.start + self.history * STEP_S, "with": one(self.mpc, "mpc"), "without": one(self.base, "base"),
                 "stored_eur": round(stored, 3), "saved_eur": round(self.base.cost - self.mpc.cost + stored, 3)}
 

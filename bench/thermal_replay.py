@@ -115,6 +115,10 @@ class ThermalReplay:
         base_sup = _edge_resize(series.get("sup_base"), n, out.get("sup_now") or 35.0)
         return pref, np.tile(pref, (n, 1)), mpc_sp, base_sup, mpc_sup
 
+    def unexplained(self, i):
+        """Heat (W per room) that the model has no name for: none in a simulated building."""
+        return np.zeros(mc.NZ)
+
     def step(self, out, Y, i, price):
         if self.x is None:
             raise RuntimeError("thermal states must be initialized before stepping")
@@ -124,12 +128,12 @@ class ThermalReplay:
             "T_o": np.full(n, float(Y["t_out"][i])),
             "T_att": np.full(n, float(Y["t_out"][i]) + 5.0),
             "S": np.full(n, float(Y["window_sun"][i]) if "window_sun" in Y else TRUE_PLANT["solar_gain"] * float(Y["solar"][i])),
-            "I": np.full(n, min(float(Y["base"][i]), TRUE_PLANT["internal_max_w"])),
+            "I": np.full(n, min(float(Y["indoors" if "indoors" in Y else "base"][i]), TRUE_PLANT["internal_max_w"])),
             "Qv": np.full(n, 120.0 if self.home is None else self.home["vent_m3h"]),
         }
         result = {}
         for kind, sp, sup in (("base", base_sp, base_sup), ("mpc", mpc_sp, mpc_sup)):
-            res = mc.simulate(self.sys, self.p, self.plant, self.x[kind], np.zeros(mc.NZ), inp, sp, sup)
+            res = mc.simulate(self.sys, self.p, self.plant, self.x[kind], self.unexplained(i), inp, sp, sup)
             if not all(np.isfinite(np.asarray(res[key], float)).all() for key in ("T", "P", "Tw")):
                 raise RuntimeError(f"non-finite thermal {kind} trajectory")
             self.x[kind] = res["T"][-1].copy()

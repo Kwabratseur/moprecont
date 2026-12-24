@@ -209,6 +209,14 @@ Home Assistant steers it.
   panels, battery, car), or a copy of the house your HeatMind runs, with all its rooms, also those without a thermostat
   or a sensor. Diorama, Control, Twin and new replays follow it. HeatMind does not publish everything; what is
   estimated is named, so you can check it. A copy holds your room names and stays on your computer.
+- **What if** copies your real house as it is now, or the house in the app, and lives with it for some days at full speed:
+  once as it is, and once for every variant you ask for. A variant is another battery, heat pump, number of panels,
+  insulation, profile, contract or wish; several values of two things give a table with every combination. The coming
+  days follow the forecast HeatMind works with; the past days are lived again with what was measured, up to a day and
+  a half back, or a week with an access token. First the copy is checked on your own past: the page says how many
+  degrees it is off and how much the heat pump uses compared with the meter. HeatMind 1.49
+  shares its complete model for this; with an older one the copy is a little rougher. All processor cores but one
+  work at the same time, and a simulated day takes about 40 seconds on a core. Every result is a test in the library.
 - **Research** is the replay page above, with the BOPTEST panel. The BOPTEST server starts with the app. All nine
   buildings can run a short experiment, or an official test: the two weeks with the highest or with an ordinary heat
   demand, at one of BOPTEST's three price scenarios. The page shows which day is being simulated and has a stop button.

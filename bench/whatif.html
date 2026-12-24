@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HeatMind Lab – what if</title>
+<!-- What if: a copy of your house with another battery, contract or profile, several at once. See bench/what_if.py. -->
+<style>
+  :root{color-scheme:dark;--bg:#1c2630;--panel:#232f3b;--line:#33404d;--txt:#eef2f6;--dim:#9fb0c0;--accent:#ff8c42;--on-accent:#1c2630;--ok:#8ccb9b;--bad:#ff8f82;--warn:#f0c36a}
+  *{box-sizing:border-box} [hidden]{display:none!important}
+  html,body{height:100%;margin:0}
+  body{background:var(--bg);color:var(--txt);font:14px/1.45 Figtree,Roboto,"Segoe UI",system-ui,sans-serif;display:grid;grid-template-columns:minmax(360px,410px) minmax(0,1fr);overflow:hidden}
+  h1,h2,h3{margin:0;font-weight:600} h2{font-size:15px} button,input,select{font:inherit;color:inherit} :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  .btn{background:transparent;border:1px solid var(--line);border-radius:18px;padding:0 14px;min-height:36px;cursor:pointer;white-space:nowrap}
+  .btn:hover:not(:disabled){border-color:var(--accent)} .btn:disabled{opacity:.45;cursor:default} .btn.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent);font-weight:600}
+  .link{background:none;border:0;padding:0;color:var(--accent);cursor:pointer;text-align:left} .link:hover{text-decoration:underline}
+  #vraag{border-right:1px solid var(--line);overflow-y:auto;padding:16px 18px 24px;display:flex;flex-direction:column;gap:20px}
+  #vraag p{color:var(--dim);margin:6px 0 0} .good{color:var(--ok)!important} .poor{color:var(--bad)!important} .warn{color:var(--warn)!important} .dim{color:var(--dim)}
+  .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px} .chips button{background:none;border:1px solid var(--line);border-radius:16px;min-height:32px;padding:0 12px;cursor:pointer;color:var(--dim)} .chips button:hover{border-color:var(--dim)} .chips button[aria-pressed=true]{border-color:var(--accent);color:var(--txt);background:rgba(255,140,66,.12)}
+  input:not([type=checkbox]),select{background:var(--panel);border:1px solid var(--line);border-radius:8px;min-height:36px;padding:0 10px}
+  .veld{display:grid;grid-template-columns:112px minmax(0,1fr);gap:2px 12px;align-items:center;padding:9px 0;border-bottom:1px solid var(--line)} .veld:first-of-type{border-top:1px solid var(--line)} .veld>span:first-child{color:var(--txt)} .veld>small{grid-column:2;color:var(--dim);font-size:13px} .veld .chips{margin:0} .veld input{width:100%}
+  .prijzen{grid-column:2;display:flex;gap:8px;flex-wrap:wrap;margin-top:6px} .prijzen label{color:var(--dim);font-size:13px;flex:1 1 84px} .prijzen input{display:block;margin-top:3px}
+  .naast{display:flex;gap:10px 14px;align-items:center;flex-wrap:wrap;margin-top:10px} .naast input[type=number]{width:74px}
+  #antwoord{overflow-y:auto;padding:16px 24px 32px;min-width:0} #antwoord>p{color:var(--dim);max-width:72ch}
+  #groepen{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:18px} #groepen button{background:none;border:1px solid var(--line);border-radius:10px;padding:6px 12px;cursor:pointer;text-align:left;max-width:240px} #groepen button b{display:block;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap} #groepen button span{color:var(--dim);font-size:13px} #groepen button[aria-pressed=true]{border-color:var(--accent);background:var(--panel)}
+  #kop{display:flex;gap:10px 14px;align-items:baseline;flex-wrap:wrap} #kop h1{font-size:20px} #kop .btn{align-self:center}
+  .uitkomst{font-size:17px;margin:14px 0 0;max-width:70ch;color:var(--txt)!important}
+  table{border-collapse:collapse;margin-top:18px;font-variant-numeric:tabular-nums;width:100%;max-width:1080px} td,th{padding:9px 14px 9px 0;text-align:right;font-weight:400;border-bottom:1px solid var(--line);vertical-align:middle;white-space:nowrap} th{color:var(--dim);font-size:13px} td:first-child,th:first-child{text-align:left;white-space:normal;min-width:150px} tr.zelf td{color:var(--dim)} tr.zelf td:first-child{color:var(--txt)} td b{font-weight:600} .breed{overflow-x:auto}
+  .staaf{display:block;position:relative;height:10px;width:130px;margin-left:auto} .staaf i{position:absolute;top:0;bottom:0;border-radius:2px} .staaf::before{content:"";position:absolute;left:50%;top:-4px;bottom:-4px;width:1px;background:#56677a}
+  progress{appearance:none;width:130px;height:6px;border:0;border-radius:3px;overflow:hidden;background:var(--line)} progress::-webkit-progress-bar{background:var(--line)} progress::-webkit-progress-value{background:var(--accent)} progress::-moz-progress-bar{background:var(--accent)}
+  .raster{margin-top:20px;display:grid;gap:3px;width:max-content;max-width:100%;overflow-x:auto} .raster>*{padding:10px 16px;min-width:96px;font-variant-numeric:tabular-nums} .raster .k{color:var(--dim);font-size:13px;padding:6px 12px 6px 0;align-self:center} .raster .c{padding:4px 16px;text-align:center} .raster button{border:0;border-radius:6px;cursor:pointer;text-align:center} .raster button b{display:block;font-weight:600} .raster button span{font-size:13px;opacity:.85} .raster button:hover{outline:1px solid var(--txt)}
+  #melding{margin:0} .klein{font-size:13px} details{margin-top:20px;color:var(--dim)} summary{cursor:pointer}
+  @media(max-width:860px){body{grid-template-columns:1fr;overflow:auto} #vraag{border-right:0;border-bottom:1px solid var(--line)}}
+</style>
+</head>
+<body>
+<form id="vraag" autocomplete="off"></form>
+<main id="antwoord" tabindex="-1"></main>
+<script>
+"use strict";
+(() => {
+  const $ = id => document.getElementById(id), Q = new URLSearchParams(location.search);
+  const store = { get: k => { try { return localStorage.getItem(k); } catch (e) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* private mode */ } } };
+  const lang = (Q.get("lang") || store.get("heatmind_lang") || navigator.language || "en").toLowerCase().startsWith("nl") ? "nl" : "en";
+  const T = (en, nl) => lang === "nl" ? nl : en; document.documentElement.lang = lang;
+  const app = (() => { try { return parent !== window && parent.LAB || null; } catch (e) { return null; } })();
+  const el = (tag, props = {}, ...kids) => { const { style, aria, ...rest } = props, e = Object.assign(document.createElement(tag), rest); if (style) e.style.cssText = style; for (const [k, v] of Object.entries(aria || {})) e.setAttribute("aria-" + k, v); e.append(...kids.flat().filter(k => k != null && k !== false)); return e; };
+  const btn = (text, onclick, cls = "btn", more = {}) => el("button", { type: "button", className: cls, textContent: text, onclick, ...more });
+  const json = async (path, body) => { const r = await fetch(path, body === undefined ? { cache: "no-store" } : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }); const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || "HTTP " + r.status); return j; };
+  const num = (v, d = 0) => v == null ? "–" : new Intl.NumberFormat(lang, { minimumFractionDigits: d, maximumFractionDigits: d }).format(Math.abs(v) < .5 * 10 ** -d ? 0 : v);
+  const plain = v => new Intl.NumberFormat(lang, { maximumFractionDigits: 2, useGrouping: false }).format(v);
+  const eur = v => v == null ? "–" : new Intl.NumberFormat(lang, { style: "currency", currency: "EUR" }).format(Math.abs(v) < .005 ? 0 : v);
+  const plus = v => new Intl.NumberFormat(lang, { style: "currency", currency: "EUR", signDisplay: "exceptZero" }).format(Math.abs(v) < .005 ? 0 : v);
+  const span = d => d < 1 ? num(d * 24) + T(" hours", " uur") : num(d, d % 1 ? 1 : 0) + (d === 1 ? T(" day", " dag") : T(" days", " dagen"));
+  const minutes = s => s < 90 ? T("about a minute", "ongeveer een minuut") : s < 5400 ? T(`about ${num(s / 60)} minutes`, `ongeveer ${num(s / 60)} minuten`) : T(`about ${num(s / 3600, 1)} hours`, `ongeveer ${num(s / 3600, 1)} uur`);
+
+  // ---------- what can change: several values of one thing become several variants
+  const PROFILE = { Balans: T("Balance", "Balans"), Comfort: "Comfort", Zuinig: T("Economical", "Zuinig"), Goedkoop: T("Cheap", "Goedkoop"), "Gezonde lucht": T("Healthy air", "Gezonde lucht"), Zon: T("Sun", "Zon") };
+  const BATTERY = { bill: T("Lowest bill", "Laagste rekening"), own_use: T("Own use", "Eigen gebruik"), arbitrage: T("Trading", "Handelen") };
+  const INSUL = { 1: T("Poor", "Slecht"), 2: T("Moderate", "Matig"), 3: T("Good", "Goed"), 4: T("Very good", "Zeer goed") };
+  const DEAL = { same: T("As it is", "Zoals nu"), net: T("Net metering", "Salderen"), dynamic: T("Dynamic", "Dynamisch"), fixed: T("Fixed", "Vast"), day_night: T("Day and night", "Dag en nacht") };
+  const control = name => o => { const v = (o.controls || {})["select.mpc_heating_" + name]; return v === "Eigen" ? null : v; };
+  const FIELDS = [
+    { key: "battery_kwh", name: T("Battery", "Accu"), unit: "kWh", lo: 0, hi: 200, hint: "0 10 20", now: o => o.house.battery_kwh, put: (c, v) => { c.house.battery_kwh = v; } },
+    { key: "pv_kwp", name: T("Solar panels", "Zonnepanelen"), unit: "kWp", lo: 0, hi: 60, hint: "4 8", now: o => o.house.pv_kwp, put: (c, v) => { c.house.pv_kwp = v; } },
+    { key: "heat_pump_kw", name: T("Heat pump", "Warmtepomp"), unit: "kW", lo: 1, hi: 60, hint: "5 8", now: o => o.house.heat_pump_kw, put: (c, v) => { c.house.heat_pump_kw = v; } },
+    { key: "insulation", name: T("Insulation", "Isolatie"), options: INSUL, now: o => String(o.house.insulation), put: (c, v) => { c.house.insulation = Number(v); } },
+    { key: "wish_k", name: T("Wishes", "Wensen"), unit: "°C", lo: -5, hi: 5, hint: T("-1 +0.5", "-1 +0,5"), now: () => 0, sign: true, put: (c, v) => { c.wish_k = v; }, help: T("warmer or cooler than you ask now", "warmer of koeler dan je nu vraagt") },
+    { key: "contract", name: T("Contract", "Contract"), options: DEAL, now: () => "same", put: (c, v) => { c.contract = v === "net" ? { kind: "same", net: true } : v === "same" || v === "dynamic" ? { kind: v } : { kind: v, buy: P.buy, sell: P.sell, ...(v === "day_night" ? { low: P.low } : {}) }; } },
+    { key: "profile", name: T("Profile", "Profiel"), options: PROFILE, now: control("profiel"), put: (c, v) => { c.controls["select.mpc_heating_profiel"] = v; } },
+    { key: "battery_mode", name: T("Battery is for", "Accu is voor"), options: BATTERY, now: control("battery_mode"), only: o => o.house.battery_kwh > 0 || (V.battery_kwh || []).some(v => v > 0), put: (c, v) => { c.controls["select.mpc_heating_battery_mode"] = v; } }];
+  let S = null, runs = [], V = {}, P = { buy: .28, low: .24, sell: .05 }, from = null, way = "ahead", days = 2, name = "", scenario = "", error = "", shown = Q.get("group"), said = new Set();
+  try { const old = JSON.parse(store.get("lab_whatif") || "{}"); V = old.V || {}; P = { ...P, ...old.P }; days = old.days || 2; from = old.from || null; way = old.way || way; } catch (e) { /* the first time */ }
+  const save = () => store.set("lab_whatif", JSON.stringify({ V, P, days, from, way }));
+
+  const origin = () => from === "app" ? { house: S.house, controls: {} } : S.start;
+  const text = (f, v) => f.options ? f.options[v] : `${f.sign && v > 0 ? "+" : ""}${plain(v)} ${f.unit}`;
+  const phrase = (f, v) => f.key === "contract" ? { net: T("net metering", "salderen"), dynamic: T("dynamic contract", "dynamisch contract"), fixed: T("fixed price", "vaste prijs"), day_night: T("day and night tariff", "dag- en nachttarief"), same: "" }[v] : f.key === "battery_mode" || f.key === "profile" ? text(f, v) : f.key === "insulation" ? T("insulation ", "isolatie ") + text(f, v).toLowerCase() : f.key === "wish_k" ? text(f, v) : `${f.name.toLowerCase()} ${text(f, v)}`;
+  function variants() {                                     // every combination of what was filled in
+    const o = origin(); if (!o) return [];
+    const used = FIELDS.filter(f => (V[f.key] || []).length && (!f.only || f.only(o)));
+    let all = [{ change: { house: {}, controls: {} }, words: [] }];
+    for (const f of used) all = all.flatMap(a => V[f.key].map(v => { const c = structuredClone(a.change), same = v === f.now(o); if (!same) f.put(c, v); return { change: c, words: same ? a.words : [...a.words, phrase(f, v)] }; }));
+    return all.filter(a => a.words.length).map(a => ({ label: a.words.join(", ").replace(/^./, m => m.toUpperCase()), change: a.change }));
+  }
+  function numbers(f, raw) {                                 // "10, 20" or "10 20": a comma between digits without a space is a decimal
+    const parts = raw.trim().split(/[;\s]+|,(?=\s)|(?<=\d),(?=\d+,)/).map(p => p.replace(/,$/, "").replace(",", ".")).filter(Boolean), out = parts.map(Number);
+    if (out.some(v => !Number.isFinite(v) || v < f.lo || v > f.hi)) throw new Error(T(`${f.name}: numbers from ${f.lo} to ${f.hi}, with a space between them.`, `${f.name}: getallen van ${f.lo} tot ${f.hi}, met een spatie ertussen.`));
+    return [...new Set(out)];
+  }
+
+  // ---------- the order, on the left
+  const chips = (options, is, click, more = {}) => el("div", { className: "chips", ...more }, Object.entries(options).map(([v, n]) => btn(n, () => { click(v); save(); order(); }, "", { aria: { pressed: is(v) } })));
+  const NOTE = { price: T("no prices were found: 30 cents is used", "geen prijzen gevonden: er wordt met 30 cent gerekend"), use: T("the electricity use of the household is estimated", "het stroomverbruik van het huishouden is geschat"), sell: T("what delivering back pays is estimated", "de terugleverprijs is geschat"), supply: T("the water temperature is estimated", "de watertemperatuur is geschat") };
+  function realHouse() {
+    const s = S.start, m = S.making, out = [];
+    if (m && m.state === "busy") return [el("p", { textContent: { read: T("Reading your house…", "Je huis wordt gelezen…"), history: T("Reading the past week from Home Assistant…", "De afgelopen week wordt uit Home Assistant gelezen…"), check: T("Checking how well the copy follows your house…", "Controleren hoe goed de kopie je huis volgt…") }[m.step] })];
+    if (m && m.state === "failed") out.push(el("p", { className: "poor", textContent: m.error }));
+    if (!s) { out.push(el("p", { textContent: S.connected ? T("Take your house as it is now: rooms, model, weather, prices and settings. Nothing changes there.", "Neem je huis zoals het nu is: ruimtes, model, weer, prijzen en instellingen. Daar verandert niets.") : T("Connect Home Assistant first.", "Verbind eerst Home Assistant.") })); }
+    else {
+      const age = Date.now() / 1000 - s.taken, t = s.trust, hp = t && t.heat_pump_kwh, off = hp && hp[0] > .5 ? 100 * (hp[1] - hp[0]) / hp[0] : null;
+      out.push(el("p", { textContent: T(`${s.house.rooms.length} rooms, as they were ${new Date(s.taken * 1000).toLocaleString(lang, { weekday: "long", hour: "2-digit", minute: "2-digit" })}.`, `${s.house.rooms.length} ruimtes, zoals ze waren op ${new Date(s.taken * 1000).toLocaleString(lang, { weekday: "long", hour: "2-digit", minute: "2-digit" })}.`) + (age > 3 * 3600 && way === "ahead" ? T(" The forecast is getting old.", " De verwachting raakt verouderd.") : "") }));
+      if (t) out.push(el("p", { className: t.off_k <= .3 ? "good" : t.off_k <= .7 ? "warn" : "poor", textContent: T(`Checked on your own past: over a day the copy is on average ${t.off_k < .1 ? "less than 0.1" : num(t.off_k, 1)} °C off`, `Gecontroleerd op je eigen verleden: over een dag zit de kopie er gemiddeld ${t.off_k < .1 ? "minder dan 0,1" : num(t.off_k, 1)} °C naast`) + (off == null ? "." : Math.abs(off) < 3 ? T(", and the heat pump uses as much as measured.", ", en de warmtepomp gebruikt evenveel als gemeten.") : T(`, and the heat pump uses ${num(Math.abs(off))} % ${off > 0 ? "more" : "less"} than measured.`, `, en de warmtepomp gebruikt ${num(Math.abs(off))} % ${off > 0 ? "meer" : "minder"} dan gemeten.`)) }),
+        t.off_k > .7 ? el("p", { textContent: T("That is a lot: only trust large differences.", "Dat is veel: geloof alleen grote verschillen.") }) : "");
+      else out.push(el("p", { className: "warn", textContent: T("There is not enough past yet to check the copy.", "Er is nog te weinig verleden om de kopie te controleren.") }));
+      const notes = s.notes.map(n => NOTE[n]).filter(Boolean); if (!s.exact) notes.unshift(T("HeatMind 1.49 or later shares its complete model; this copy is a little rougher", "HeatMind 1.49 of nieuwer deelt het hele model; deze kopie is iets grover"));
+      if (notes.length) out.push(el("p", { className: "klein", textContent: notes.join("; ").replace(/^./, c => c.toUpperCase()) + "." }));
+    }
+    out.push(el("div", { className: "naast" }, S.connected ? btn(s ? T("Take it again", "Opnieuw overnemen") : T("Take my house", "Neem mijn huis over"), () => act("start", {}), s ? "btn" : "btn primary") : app ? btn(T("Connect Home Assistant", "Home Assistant verbinden"), () => app.connect(), "btn primary") : null,
+      s && way === "back" && !S.token ? el("span", { className: "klein dim", textContent: T("With an access token the app can look back a week.", "Met een toegangssleutel kan de app een week terugkijken.") }) : null));
+    return out;
+  }
+  function order() {
+    if (!S) return;
+    if (!from) from = S.connected || S.start ? "real" : "app";
+    const o = origin(), box = $("vraag"), focus = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.key : null, top = box.scrollTop, real = from !== "app";
+    const most = !real ? 30 : way === "back" ? (S.start ? S.start.back_days : 1) : 7; const least = Math.min(1, most); days = Math.max(least, Math.min(days, most));
+    const when = real ? [chips({ ahead: T("The coming days", "De komende dagen"), back: T("The past days again", "De afgelopen dagen opnieuw") }, v => v === way, v => { way = v; })] : [];
+    const long = el("input", { type: "number", min: least, max: most, step: .5, value: days, onchange: e => { const v = e.target.valueAsNumber; if (v >= least && v <= most) days = v; save(); order(); }, aria: { label: T("Number of days", "Aantal dagen") } }); long.dataset.key = "days";
+    const season = el("select", { onchange: e => { scenario = e.target.value; }, aria: { label: T("Prices", "Prijzen") } }, new Option(T("Winter, Dutch market prices", "Winter, Nederlandse marktprijzen"), ""), Object.entries({ official_winter_peak: T("Winter prices with a peak", "Winterprijzen met een piek"), official_constant: T("One fixed price", "Eén vaste prijs"), custom_cold_week: T("Night, day and peak tariff", "Nacht-, dag- en piektarief") }).filter(([k]) => S.scenarios.includes(k)).map(([k, n]) => new Option(n, k))); season.value = scenario;
+    const rows = !o ? [] : FIELDS.filter(f => !f.only || f.only(o)).map(f => {
+      const now = f.now(o), mine = V[f.key] || [];
+      if (f.options) { const row = el("div", { className: "veld" }, el("span", { textContent: f.name }), chips(f.options, v => mine.includes(v), v => { V[f.key] = mine.includes(v) ? mine.filter(x => x !== v) : [...mine, v]; }, { role: "group", ariaLabel: f.name }));
+        if (f.key === "contract" && mine.some(v => v === "fixed" || v === "day_night")) { const cell = (k, n) => el("label", {}, n, el("input", { type: "number", step: .01, min: -1, max: 2, value: P[k], onchange: e => { if (Number.isFinite(e.target.valueAsNumber)) P[k] = e.target.valueAsNumber; save(); foot(); } }));
+          row.append(el("div", { className: "prijzen" }, cell("buy", mine.includes("day_night") ? T("Buy, day €", "Koop, dag €") : T("Buy €", "Koop €")), mine.includes("day_night") ? cell("low", T("Buy, night €", "Koop, nacht €")) : null, cell("sell", T("Sell €", "Verkoop €")))); }
+        if (f.key === "contract" && mine.includes("dynamic")) row.append(el("small", { textContent: T("with typical market prices of this season, not those of these days", "met gewone marktprijzen van dit seizoen, niet die van deze dagen") }));
+        else if (now != null && f.key !== "contract") row.append(el("small", { textContent: T("now ", "nu ") + text(f, now) })); return row; }
+      const input = el("input", { type: "text", inputMode: "decimal", placeholder: T("for example ", "bijvoorbeeld ") + f.hint, value: mine.map(plain).join("  "), onchange: e => { try { V[f.key] = numbers(f, e.target.value); error = ""; } catch (err) { error = err.message; } save(); order(); }, aria: { label: `${f.name} (${f.unit})` } }); input.dataset.key = f.key;
+      return el("div", { className: "veld" }, el("span", { textContent: f.name }), input, el("small", { textContent: f.help || `${T("now ", "nu ")}${plain(now)} ${f.unit}` })); });
+    box.replaceChildren(el("section", {}, el("h2", { textContent: T("Which house", "Welk huis") }), chips({ real: T("My real house", "Mijn echte huis"), app: T("The house in this app", "Het huis in deze app") }, v => v === from, v => { from = v; }), ...(real ? realHouse() : [el("p", { textContent: `${S.house.name}, ${S.house.rooms.length} ${T("rooms", "ruimtes")}. ${T("You choose it on the page House.", "Je kiest het op de pagina Huis.")}` })])),
+      ...(o ? [el("section", {}, el("h2", { textContent: T("Which days", "Welke dagen") }), ...when, el("div", { className: "naast" }, long, el("span", { className: "dim", textContent: real ? T(`days, at most ${num(most, most % 1 ? 2 : 0)}`, `dagen, hoogstens ${num(most, most % 1 ? 2 : 0)}`) : T("days", "dagen") }), real ? null : season)),
+        el("section", {}, el("h2", { textContent: T("What if…", "Wat als…") }), el("p", { style: "margin-bottom:10px", textContent: T("Fill in what you want to try. Several values, with a space between them, become variants next to each other.", "Vul in wat je wilt proberen. Meer waarden, met een spatie ertussen, worden varianten naast elkaar.") }), ...rows),
+        el("section", { id: "voet" })] : []));
+    foot(); box.scrollTop = top; if (focus) { const back = box.querySelector(`[data-key="${focus}"]`); if (back) back.focus(); }
+  }
+  function foot() {
+    const box = $("voet"); if (!box) return; if (box.contains(document.activeElement) && document.activeElement.dataset.key === "name") return; const list = variants(), n = list.length, time = (n + 1) * days * S.pace_s / Math.min(S.slots, n + 1), busy = S.queue.filter(j => j.state === "queued" || j.state === "running").length;
+    const title = el("input", { value: name, maxLength: 80, placeholder: T("Name, for example Larger battery", "Naam, bijvoorbeeld Grotere accu"), oninput: e => { name = e.target.value; }, style: "width:100%", aria: { label: T("Name", "Naam") } }); title.dataset.key = "name";
+    box.replaceChildren(title, el("p", { className: n > S.max_variants ? "poor" : "", textContent: n > S.max_variants ? T(`${n} variants is too many, at most ${S.max_variants}.`, `${n} varianten is te veel, hoogstens ${S.max_variants}.`) : n ? T(`${n} ${n === 1 ? "variant" : "variants"} next to your house as it is, ${minutes(time)}${busy ? ", after what is in the queue" : ""}.`, `${n} ${n === 1 ? "variant" : "varianten"} naast het huis zoals het is, ${minutes(time)}${busy ? ", na wat er in de wachtrij staat" : ""}.`) : T("Nothing filled in yet: then only your house as it is runs.", "Nog niets ingevuld: dan draait alleen het huis zoals het is.") }),
+      el("div", { className: "naast" }, btn(T("Calculate", "Reken uit"), start, "btn primary", { disabled: n > S.max_variants }), Object.values(V).some(v => v.length) ? btn(T("Clear", "Leegmaken"), () => { V = {}; error = ""; save(); order(); }, "link") : null), el("p", { className: "poor", role: "status", textContent: error }));
+  }
+  async function act(what, body) { try { error = ""; Object.assign(S, await json("/api/whatif/" + what, body)); order(); draw(); poll(1000); return S; } catch (e) { error = e.message; order(); return null; } }
+  async function start() { const list = variants(), title = name.trim() || (list.length === 1 ? list[0].label : FIELDS.filter(f => (V[f.key] || []).length).map(f => f.name).join(T(" and ", " en ").replace(/^/, "")).replace(/^./, c => c.toUpperCase()));
+    const r = await act("run", { lang, way: from === "app" ? "free" : way, days, name: title, ...(from === "app" && scenario ? { scenario } : {}), variants: list }); if (r) { shown = r.group; name = ""; foot(); draw(); if (app) app.activity(); } }
+
+  // ---------- the results, on the right
+  const net = m => m.cost == null ? null : m.cost - (m.kept || 0);              // what is still in battery and car is not lost
+  function groups() {
+    const out = new Map();
+    for (const r of runs) { const w = r.what_if; if (!w || r.trashed) continue; if (!out.has(w.group)) out.set(w.group, { id: w.group, name: w.group_name, at: r.created_at, days: r.days, way: w.way, rows: [] }); const g = out.get(w.group); g.at = r.created_at < g.at ? r.created_at : g.at; g.rows.push({ label: w.label, reference: w.reference, change: w.change, run: r, state: "complete" }); }
+    for (const j of S.queue) { if (j.state === "complete") continue; if (!out.has(j.group)) out.set(j.group, { id: j.group, name: j.group_name, at: new Date().toISOString(), days: j.days, way: j.way, rows: [] }); out.get(j.group).rows.push({ ...j, job: j }); }
+    return [...out.values()].sort((a, b) => b.at < a.at ? -1 : 1);
+  }
+  const words = { queued: T("waiting", "wacht"), running: T("busy", "bezig"), stopped: T("stopped", "gestopt"), failed: T("failed", "mislukt") };
+  const WAY = { ahead: T("coming", "komende"), back: T("past", "afgelopen"), free: "" };
+  function draw() {
+    if (!S) return; const list = groups(), box = $("antwoord"), g = list.find(x => x.id === shown) || list[0], top = box.scrollTop;
+    if (!g) { box.replaceChildren(el("p", { textContent: T("Results come here. HeatMind plans every quarter of an hour for a copy of your house, once as it is and once for every variant, with the same weather and people.", "Hier komen de uitkomsten. HeatMind plant elk kwartier voor een kopie van je huis, één keer zoals het is en één keer voor elke variant, met hetzelfde weer en dezelfde bewoners.") })); return; }
+    shown = g.id; const house = S.start && S.start.house;
+    g.now = g.way !== "free" && house ? Object.fromEntries(FIELDS.filter(f => f.key !== "contract").map(f => [f.key, f.now(S.start)])) : null; const ref = g.rows.find(r => r.reference), base = ref && ref.run ? net(ref.run.metrics.mpc) : null, others = g.rows.filter(r => !r.reference), open = g.rows.filter(r => r.job && (r.state === "queued" || r.state === "running"));
+    const value = r => r.run && r.run.metrics ? net(r.run.metrics.mpc) : null, diff = r => base == null || value(r) == null ? null : value(r) - base; others.sort((a, b) => (diff(a) ?? 1e9) - (diff(b) ?? 1e9)); const scale = Math.max(.01, ...others.map(r => Math.abs(diff(r) || 0)));
+    const colour = v => v < 0 ? "var(--ok)" : "var(--bad)";
+    const bar = v => { const i = el("i", { style: `background:${colour(v)};width:${50 * Math.abs(v) / scale}%;${v < 0 ? "right" : "left"}:50%` }); return el("span", { className: "staaf" }, i); };
+    const measured = g.way === "back" && ref && ref.run && ref.run.metrics.measured && ref.run.metrics.measured.kwh != null ? ref.run.metrics.measured : null;
+    const row = r => { const m = r.run && r.run.metrics, d = diff(r), title = r.reference ? T("As it is", "Zoals het is") : r.label || T("Changed", "Gewijzigd");
+      if (!m) return el("tr", {}, el("td", { textContent: title }), el("td", { colSpan: 6 }, r.state === "running" ? el("progress", { value: r.part || 0, max: 1, aria: { label: title } }) : null, " ", el("span", { className: r.state === "failed" ? "poor" : "dim", textContent: r.state === "running" ? num(100 * (r.part || 0)) + " %" : words[r.state] + (r.error ? ": " + r.error : "") })));
+      return el("tr", { className: r.reference ? "zelf" : "" }, el("td", {}, app ? btn(title, () => app.library(r.run.id), "link", { style: r.reference ? "color:var(--txt)" : "" }) : title), el("td", {}, el("b", { textContent: eur(value(r)) })), el("td", { className: r.reference || d == null ? "dim" : Math.abs(d) < .005 ? "" : d < 0 ? "good" : "poor", textContent: r.reference || d == null ? "" : plus(d / g.days) }), el("td", {}, r.reference || d == null ? "" : bar(d)),
+        el("td", { textContent: num(m.mpc.kwh, 1) }), el("td", { textContent: num(m.mpc.hp, 1) }), el("td", { className: ref && ref.run && m.mpc.cold > ref.run.metrics.mpc.cold + .5 ? "poor" : "", textContent: num(m.mpc.cold, 1) })); };
+    const best = others.find(r => diff(r) != null), kids = [];
+    if (best && !open.length) { const d = diff(best), cold = best.run.metrics.mpc.cold - ref.run.metrics.mpc.cold;
+      kids.push(el("p", { className: "uitkomst", textContent: Math.abs(d) < .01 * g.days ? T("None of the variants makes a real difference in these days.", "Geen van de varianten maakt in deze dagen echt verschil.") : (d < 0 ? T(`${best.label} is the cheapest: ${eur(-d / g.days)} a day less than as it is`, `${best.label} is het goedkoopst: ${eur(-d / g.days)} per dag minder dan zoals het is`) : T(`As it is, your house is the cheapest; ${best.label.toLowerCase()} costs ${eur(d / g.days)} a day more`, `Zoals het is, is het huis het goedkoopst; ${best.label.toLowerCase()} kost ${eur(d / g.days)} per dag meer`)) + (cold > .5 ? T(`, but ${num(cold, 1)} degree hours colder.`, `, maar ${num(cold, 1)} graaduren kouder.`) : ".") })); }
+    const all = [...(ref ? [ref] : []), ...others], done = all.filter(r => r.run);
+    box.replaceChildren(...(list.length > 1 ? [el("div", { id: "groepen", role: "group", ariaLabel: T("Orders", "Opdrachten") }, list.slice(0, 12).map(x => el("button", { type: "button", onclick: () => { shown = x.id; draw(); }, aria: { pressed: x.id === g.id } }, el("b", { textContent: x.name || T("What if", "Wat als") }), el("span", { textContent: x.rows.some(r => r.job && (r.state === "queued" || r.state === "running")) ? T("busy", "bezig") : new Date(x.at).toLocaleString(lang, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) }))))] : []),
+      el("div", { id: "kop" }, el("h1", { textContent: g.name || T("What if", "Wat als") }), el("span", { className: "dim", textContent: `${WAY[g.way] ? WAY[g.way] + " " : ""}${span(g.days)}` }),
+        done.length > 1 && app ? btn(done.length > 6 ? T("Curves of the best six", "Grafieken van de beste zes") : T("Curves", "Grafieken"), () => app.compare(done.slice(0, 6).map(r => r.run.id))) : null,
+        open.length ? btn(T("Stop", "Stop"), () => act("stop", { group: g.id })) : done.length ? btn(T("Delete", "Verwijder"), async () => { try { await json("/api/library/trash", { ids: done.map(r => r.run.id) }); shown = null; await library(); draw(); } catch (e) { error = e.message; foot(); } }) : null),
+      ...kids, grid(g, others, diff, scale, best) || "", el("div", { className: "breed" }, el("table", {}, el("thead", {}, el("tr", {}, [T("Variant", "Variant"), T("Costs", "Kosten"), T("Difference per day", "Verschil per dag"), "", T("Net from the grid, kWh", "Netto van het net, kWh"), T("Heat pump, kWh", "Warmtepomp, kWh"), T("Too cold, °C·h", "Te koud, °C·uur")].map(t => el("th", { textContent: t, scope: "col" })))),
+        el("tbody", {}, all.map(row), measured ? el("tr", { className: "zelf" }, el("td", { textContent: T("Measured in your real house", "Gemeten in je echte huis") }), el("td", { textContent: eur(measured.kept == null ? null : net(measured)) }), el("td"), el("td"), el("td", { textContent: num(measured.kwh, 1) }), el("td", { textContent: num(measured.hp_kwh, 1) }), el("td")) : null))),
+      el("details", {}, el("summary", { textContent: T("How this is counted", "Hoe dit is geteld") }), el("p", { textContent: T("Costs are what the copy pays for electricity in these days, minus the worth of what is then in the battery and the car more than at the start. So a full battery is not a loss, and what the car drives counts as use. The car is assumed to be away on weekdays from 8 to 18 and on Saturday from 11 to 15; in the past days it drives what its battery meter says.", "Kosten zijn wat de kopie in deze dagen voor stroom betaalt, min de waarde van wat er dan meer in accu en auto zit dan aan het begin. Een volle accu is dus geen verlies, en wat de auto rijdt telt als verbruik. De auto is volgens aanname op werkdagen van 8 tot 18 uur weg en op zaterdag van 11 tot 15 uur; in de afgelopen dagen rijdt hij wat zijn accumeter aangeeft.") }),
+        g.way === "back" ? el("p", { textContent: T("The copy lives the same days again and HeatMind plans them again, so even as it is, it can end up a little different from what was measured.", "De kopie leeft dezelfde dagen opnieuw en HeatMind plant ze opnieuw, dus ook zoals het is kan het iets anders uitkomen dan gemeten.") }) : el("p", { textContent: T("The coming days are the forecast of HeatMind itself; if the weather turns out differently, so do the amounts. The differences between the variants hold up better.", "De komende dagen zijn de verwachting van HeatMind zelf; valt het weer anders uit, dan de bedragen ook. De verschillen tussen de varianten houden beter stand.") })));
+    box.scrollTop = top;
+  }
+  const axis = c => { const out = { ...(c.house || {}) }; for (const [k, v] of Object.entries(c.controls || {})) out[k] = v; if (c.wish_k) out.wish_k = c.wish_k; if (c.contract && (c.contract.kind !== "same" || c.contract.net)) out.contract = c.contract.net ? "net" : c.contract.kind; return out; };
+  const fieldOf = k => FIELDS.find(f => f.key === k || k.endsWith("_profiel") && f.key === "profile" || k.endsWith("_battery_mode") && f.key === "battery_mode");
+  function grid(g, others, diff, scale, best) {              // exactly two things vary: a table with one along each side
+    const seen = new Map(); for (const r of others) for (const [k, v] of Object.entries(axis(r.change || {}))) { if (!seen.has(k)) seen.set(k, new Set()); seen.get(k).add(v); }
+    if (seen.size !== 2 || others.length < 3 || others.some(r => r.job && r.state !== "queued" && r.state !== "running")) return null;
+    const [ka, kb] = [...seen.keys()], cell = (a, b) => others.find(r => { const x = axis(r.change || {}); return (x[ka] ?? null) === a && (x[kb] ?? null) === b; }), side = k => { const v = [...seen.get(k)].sort((a, b) => a - b); return others.some(r => !(k in axis(r.change || {}))) ? [null, ...v] : v; };
+    const A = side(ka), B = side(kb); if (A.length < 2 || B.length < 2) return null; const name = (k, v) => v == null ? T("as it is", "zoals nu") + (g.now && g.now[fieldOf(k).key] != null ? `: ${text(fieldOf(k), g.now[fieldOf(k).key])}` : "") : text(fieldOf(k), typeof v === "number" && fieldOf(k).options ? String(v) : v);
+    const paint = d => d == null ? "background:var(--panel);color:var(--dim)" : `background:color-mix(in oklab, ${d < 0 ? "#2f7d52" : "#a4483c"} ${Math.round(15 + 85 * Math.min(1, Math.abs(d) / scale))}%, #2a3744);color:#fff`;
+    return el("div", { className: "raster", style: `grid-template-columns:auto repeat(${B.length},auto)`, role: "group", ariaLabel: T("Difference per day with your house as it is", "Verschil per dag met je huis zoals het is") }, el("span", { className: "k", textContent: `${fieldOf(ka).name} \\ ${fieldOf(kb).name}` }), B.map(b => el("span", { className: "k c", textContent: name(kb, b) })),
+      A.flatMap(a => [el("span", { className: "k", textContent: name(ka, a) }), ...B.map(b => { if (a == null && b == null) return el("button", { type: "button", disabled: true, style: "background:var(--panel);color:var(--dim);cursor:default" }, el("b", { textContent: T("reference", "maatstaf") })); const r = cell(a, b), d = r ? diff(r) : null;
+        return el("button", { type: "button", style: paint(d), disabled: !r || !r.run, title: r ? r.label : "", onclick: () => app && app.library(r.run.id) }, el("b", { textContent: d == null ? r && r.state === "running" ? num(100 * (r.part || 0)) + " %" : "–" : plus(d / g.days) }), el("span", { textContent: r && r === best ? T("cheapest", "goedkoopst") : T("per day", "per dag") })); })]));
+  }
+
+  // ---------- start
+  let timer = 0, count = -1;
+  async function library() { runs = (await json("/api/library")).runs; }
+  async function poll(soon) {
+    clearTimeout(timer); if (soon) { timer = setTimeout(poll, soon); return; }
+    try { const was = S, next = await json("/api/whatif?lang=" + lang), done = next.queue.filter(j => j.state === "complete").length; if (done !== count) { count = done; await library(); } S = next;
+      const key = s => s && JSON.stringify([s.start && s.start.id, s.making, s.connected, s.token, s.house.id, s.house.name]);
+      if (!was || key(was) !== key(next)) { if (!was || !document.activeElement || !$("vraag").contains(document.activeElement) || (was.making || {}).state !== (next.making || {}).state) order(); } const open = s => s ? s.queue.filter(j => j.state === "queued" || j.state === "running").length : -1; if (open(was) !== open(next)) foot(); draw(); } catch (e) { if (!S) $("antwoord").replaceChildren(el("p", { className: "poor", textContent: e.message })); }
+    timer = setTimeout(poll, S && (S.queue.some(j => j.state === "running") || S.making && S.making.state === "busy") ? 1500 : 5000);
+  }
+  $("vraag").onsubmit = e => e.preventDefault();
+  window.WATALS = { show: async group => { shown = group; await library(); draw(); }, refresh: poll };
+  poll();
+})();
+</script>
+</body>
+</html>

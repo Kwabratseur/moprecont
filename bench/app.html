@@ -139,7 +139,7 @@
   const PAGES = window.__HEATMAMD_PAGES || null;
   const TABS = [
     { id: "diorama", name: "Diorama", page: "diorama" }, { id: "mpc", name: T("Control", "Regeling"), page: "mpc" },
-    { id: "twin", name: T("Twin", "Tweeling"), sim: true }, { id: "house", name: T("House", "Huis"), url: "/app/houses?lang=" + lang }, { id: "lab", name: T("Research", "Onderzoek"), url: "/bench/replay_live.html" },
+    { id: "twin", name: T("Twin", "Tweeling"), sim: true }, { id: "whatif", name: T("What if", "Wat als"), url: "/app/whatif?lang=" + lang }, { id: "house", name: T("House", "Huis"), url: "/app/houses?lang=" + lang }, { id: "lab", name: T("Research", "Onderzoek"), url: "/bench/replay_live.html" },
     { id: "library", name: T("Library", "Bibliotheek"), url: "/app/library?lang=" + lang }];
   let tab = TABS.find(t => t.id === (location.hash.slice(1) || store.get("lab_tab"))) || TABS[0];
   if (!store.get("moprecont-theme")) store.set("moprecont-theme", "dark");      // the research page follows the app
@@ -229,7 +229,8 @@
   let realAt = null, watching = null;                       // when the real house last reported; the stored test on the research page
   function origin() {
     let kind = "sim", name = T("Simulation", "Simulatie"), more = "", bad = false; const lab = frames.lab && frames.lab.contentWindow;
-    if (tab.id === "library" || (tab.id === "lab" && watching)) { kind = "saved"; name = tab.id === "library" ? T("Saved tests", "Bewaarde proeven") : T("Saved test", "Bewaarde proef"); if (watching && tab.id === "lab") try { more = lab.RESEARCH.name; } catch (e) { /* still loading */ } }
+    if (tab.id === "whatif") { name = T("What if", "Wat als"); more = T("copies of a house, on this computer", "kopieën van een huis, op deze computer"); }
+    else if (tab.id === "library" || (tab.id === "lab" && watching)) { kind = "saved"; name = tab.id === "library" ? T("Saved tests", "Bewaarde proeven") : T("Saved test", "Bewaarde proef"); if (watching && tab.id === "lab") try { more = lab.RESEARCH.name; } catch (e) { /* still loading */ } }
     else if (tab.id === "lab") { try { const t = lab.RESEARCH.at; more = t ? clock.format(new Date(t * 1000)) : ""; } catch (e) { /* still loading */ } }
     else if (tab.id === "house") more = T("for the simulated house", "voor het gesimuleerde huis");
     else if (source === "ha") { kind = "live"; name = T("Live, your house", "Live, je eigen huis"); const s = realAt == null ? null : Date.now() / 1000 - realAt; more = s == null ? "" : T("data ", "gegevens ") + ago(Math.max(0, s)); bad = s > 1800; }
@@ -240,7 +241,7 @@
 
   // ---------- what is running and what has just ended, on every page
   let seq = null, busy = 0, askTimer = 0;
-  const testName = r => r.name || (r.kind === "boptest" ? "BOPTEST " + (r.case || "").replaceAll("_", " ") : r.kind === "twin" ? T("Twin", "Tweeling") : T("Replay of ", "Replay van ") + num(r.days, r.days % 1 ? 1 : 0) + T(" days", " dagen"));
+  const testName = r => r.kind === "whatif" ? T("What if", "Wat als") + (r.name ? ": " + r.name : "") : r.name || (r.kind === "boptest" ? "BOPTEST " + (r.case || "").replaceAll("_", " ") : r.kind === "twin" ? T("Twin", "Tweeling") : T("Replay of ", "Replay van ") + num(r.days, r.days % 1 ? 1 : 0) + T(" days", " dagen"));
   const left = s => s == null ? "" : s < 50 ? T("less than a minute left", "minder dan een minuut te gaan") : s < 5400 ? T(`about ${num(s / 60)} min left`, `nog ongeveer ${num(s / 60)} min`) : T(`about ${num(s / 3600, 1)} hours left`, `nog ongeveer ${num(s / 3600, 1)} uur`);
   const knop = (text, click, cls = "btn") => { const b = document.createElement("button"); b.type = "button"; b.className = cls; b.textContent = text; b.onclick = click; return b; };
   const rows = new Map();
@@ -250,22 +251,26 @@
       seen.add(r.kind); let row = rows.get(r.kind);
       if (!row) {
         row = document.createElement("div"); row.className = "bezig"; row.append(document.createElement("b"), document.createElement("progress"), document.createElement("span"));
-        row.append(knop(T("Show", "Bekijk"), () => r.kind === "replay" ? research(null) : research(null, "experiments")), knop(T("Stop", "Stop"), async e => { e.target.disabled = true; try { await post(r.kind === "replay" ? "/api/stop" : "/api/boptest/stop"); } catch (err) { fault(err.message); } e.target.disabled = false; activity(); }));
+        row.append(knop(T("Show", "Bekijk"), () => r.kind === "whatif" ? open(TABS.find(t => t.id === "whatif")) : r.kind === "replay" ? research(null) : research(null, "experiments")), knop(T("Stop", "Stop"), async e => { e.target.disabled = true; try { await post(r.kind === "whatif" ? "/api/whatif/stop" : r.kind === "replay" ? "/api/stop" : "/api/boptest/stop"); } catch (err) { fault(err.message); } e.target.disabled = false; activity(); }));
         rows.set(r.kind, row); $("lopend").append(row);
       }
       const [b, bar, text] = row.children; b.textContent = b.title = testName(r); bar.setAttribute("aria-label", b.textContent); if (r.part == null) bar.removeAttribute("value"); else bar.value = r.part;
-      text.textContent = r.paused ? T("paused", "gepauzeerd") : [r.part == null ? T("preparing: baseline and learning", "voorbereiden: basislijn en leren") : num(r.part * 100) + " %", r.day ? T(`day ${r.day} of ${r.of}`, `dag ${r.day} van ${r.of}`) : "", left(r.left_s)].filter(Boolean).join(" · ");
+      text.textContent = r.paused ? T("paused", "gepauzeerd") : [r.part == null ? T("preparing: baseline and learning", "voorbereiden: basislijn en leren") : num(r.part * 100) + " %", r.count ? T(`${r.ready} of ${r.count} done`, `${r.ready} van ${r.count} klaar`) : "", r.day ? T(`day ${r.day} of ${r.of}`, `dag ${r.day} van ${r.of}`) : "", left(r.left_s)].filter(Boolean).join(" · ");
     }
     for (const [kind, row] of rows) if (!seen.has(kind)) { row.remove(); rows.delete(kind); }
   }
   function tell(e) {                                          // one test ended: say how, here and outside the window
-    const r = e.run || { kind: e.kind, name: e.name, days: 0 }, m = r.metrics, p = m && m.base.cost > .005 && m.mpc.cost != null ? 100 * (m.mpc.cost - (m.stored || 0) - m.base.cost) / m.base.cost : null, name = r.name || e.name || (e.run ? testName(r) : e.kind === "boptest" ? "BOPTEST" : "Replay");
+    if (e.kind === "whatif") return message(e, `${testName(e)}: ${e.status === "failed" ? T("failed", "mislukt") + (e.error ? ": " + e.error : "") : (e.status === "stopped" ? T("stopped, ", "gestopt, ") : "") + T(`${e.count} calculated`, `${e.count} doorgerekend`)}`, () => whatIf(e.group));
+    const r = e.run || { kind: e.kind, name: e.name, days: 0 }, m = r.metrics, was = m && m.base.cost - (m.base.kept || 0), p = m && was > .005 && m.mpc.cost != null ? 100 * (m.mpc.cost - (m.mpc.kept != null ? m.mpc.kept : m.stored || 0) - was) / was : null, name = r.name || e.name || (e.run ? testName(r) : e.kind === "boptest" ? "BOPTEST" : "Replay");
     const how = e.status === "complete" ? T("done", "klaar") : e.status === "stopped" ? (e.kind === "twin" ? T("period stored", "periode bewaard") : r.days_done != null ? T(`stopped after ${num(r.days_done, 1)} days and stored`, `gestopt na ${num(r.days_done, 1)} dagen en bewaard`) : e.kind === "replay" ? T("stopped before a day had passed, so not stored", "gestopt voordat er een dag om was, dus niet bewaard") : T("stopped", "gestopt")) : T("failed", "mislukt") + (e.error ? ": " + e.error : "");
     const text = `${name}: ${how}${e.status !== "failed" && p != null ? T(`, costs ${p > 0 ? "+" : ""}${num(p, 1)} %`, `, kosten ${p > 0 ? "+" : ""}${num(p, 1)} %`) : ""}`;
+    message(e, text, e.id ? () => library(e.id) : null);
+  }
+  function message(e, text, show) {
     const box = document.createElement("div"), said = document.createElement("p"); box.className = "bericht"; said.textContent = text; if (e.status === "failed") said.className = "poor"; box.append(said);
-    if (e.id) box.append(knop(T("Open", "Openen"), () => { box.remove(); library(e.id); }, "btn primary")); box.append(knop(T("Close", "Sluiten"), () => box.remove()));
+    if (show) box.append(knop(T("Open", "Openen"), () => { box.remove(); show(); }, "btn primary")); box.append(knop(T("Close", "Sluiten"), () => box.remove()));
     $("berichten").append(box); while ($("berichten").children.length > 3) $("berichten").firstChild.remove(); if (e.status !== "failed") setTimeout(() => box.remove(), 30000);
-    try { if (!document.hasFocus() && Notification.permission === "granted") { const n = new Notification("HeatMind Lab", { body: text }); n.onclick = () => { window.focus(); if (e.id) library(e.id); }; } } catch (err) { /* no notifications here */ }
+    try { if (!document.hasFocus() && Notification.permission === "granted") { const n = new Notification("HeatMind Lab", { body: text }); n.onclick = () => { window.focus(); if (show) show(); }; } } catch (err) { /* no notifications here */ }
   }
   async function activity() {
     clearTimeout(askTimer);
@@ -281,6 +286,8 @@
     if (frames.lab && (id !== watching || hash)) { if (id === watching) frames.lab.contentWindow.location.hash = hash; else frames.lab.contentWindow.location.replace(url); }
     watching = id; t.url = url; open(t);
   }
+  function whatIf(group) { const t = TABS.find(x => x.id === "whatif"), had = frames.whatif; if (!had && group) t.url += "&group=" + group; open(t); if (had && group) try { had.contentWindow.WATALS.show(group); } catch (e) { /* still loading */ } }
+  function compare(ids) { const t = TABS.find(x => x.id === "library"), had = frames.library; if (!had) t.url += "&compare=" + ids.join(","); open(t); if (had) try { had.contentWindow.BIEB.compare(ids); } catch (e) { /* still loading */ } }
   function library(id) { const t = TABS.find(x => x.id === "library"), had = frames.library; if (!had) t.url += "&test=" + id; open(t); if (had) try { had.contentWindow.BIEB.show(id); } catch (e) { /* still loading */ } }
 
   setInterval(() => { if (ready() && source === "sim") $("klok").textContent = clock.format(new Date(HM_NOW())); }, 200);
@@ -396,7 +403,7 @@
   const label = () => { $("bron").textContent = source === "ha" ? T("Back to the simulated house", "Terug naar het gesimuleerde huis") : HA.connected ? T("Watch my own house", "Mijn eigen huis bekijken") : T("Connect Home Assistant", "Home Assistant verbinden"); };
 
   window.LAB = { get status() { return S; }, get source() { return source; }, open: id => open(TABS.find(t => t.id === id)), connect: () => dialog(),
-    replay: id => research(id), library, activity,
+    replay: id => research(id), library, compare, whatIf, activity,
     simulate: () => { if (source !== "sim") pick("sim"); open(TABS[0]); }, frames };
   label(); tabs(); bar(); activity();
   json("/api/ha").then(h => { HA = h; if (h.connected && store.get("lab_source") === "ha") return pick("ha"); label(); }).catch(() => {}).then(look);   // where you were last time
