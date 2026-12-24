@@ -4,9 +4,10 @@ import uuid
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 
+from bench.boptest_data import OFFICIAL_RUNS
 from bench.mcp_client import MCPClient
 from bench.mcp_server import (
-    ToolError, validate_boptest_args, validate_boptest_sweep_args, validate_runs_compare_args,
+    MAX_OFFICIAL_SECONDS, ToolError, validate_boptest_args, validate_boptest_sweep_args, validate_runs_compare_args,
 )
 from bench.run_registry import RUN_ID_RE
 
@@ -125,6 +126,12 @@ class BoptestJobs:
                 raise BoptestUIError("BOPTEST job not found; select a recent MCP run instead", 404)
             return {"job": copy.deepcopy(job)}
 
+    def progress(self):
+        return self._read(lambda client: client.tool("boptest_progress", {}, timeout=10))
+
+    def stop(self):
+        return self._read(lambda client: client.tool("boptest_stop", {}, timeout=30))
+
     def start(self, raw):
         if not isinstance(raw, dict):
             raise BoptestUIError("body must be a JSON object")
@@ -132,7 +139,7 @@ class BoptestJobs:
             config = validate_boptest_args(raw)
         except (ToolError, ValueError, TypeError, KeyError) as exc:
             raise BoptestUIError(str(exc), 400) from None
-        arguments = {key: config[key] for key in BOPTEST_ARGUMENT_KEYS}
+        arguments = {key: config[key] for key in BOPTEST_ARGUMENT_KEYS if config[key] is not None}
         return self._start("boptest_run", arguments)
 
     def start_sweep(self, raw):
@@ -144,7 +151,7 @@ class BoptestJobs:
             raise BoptestUIError(str(exc), 400) from None
         arguments = {
             "testcase": configs[0]["testcase"],
-            "variants": [{key: config[key] for key in BOPTEST_ARGUMENT_KEYS if key != "testcase"}
+            "variants": [{key: config[key] for key in BOPTEST_ARGUMENT_KEYS if key != "testcase" and config[key] is not None}
                          for config in configs],
         }
         return self._start("boptest_sweep", arguments)
@@ -171,7 +178,9 @@ class BoptestJobs:
         error = None
         status = "complete"
         try:
-            result = self._client(timeout=1250).tool(tool, arguments, timeout=1250)
+            official = sum(item["scenario"] in OFFICIAL_RUNS for item in arguments.get("variants", [arguments]))
+            timeout = 50 + (official * MAX_OFFICIAL_SECONDS or 1200)
+            result = self._client(timeout=timeout).tool(tool, arguments, timeout=timeout)
             if tool == "boptest_sweep":
                 run_ids = result.get("run_ids")
                 if (not isinstance(run_ids, list) or len(run_ids) != len(arguments["variants"])

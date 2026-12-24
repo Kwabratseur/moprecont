@@ -17,7 +17,8 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from moprecont import __version__
-from bench.boptest_env import BOPTEST_TAG, TESTCASES
+from bench.boptest_data import OFFICIAL_EVAL_DAYS, OFFICIAL_IDENT_DAYS, OFFICIAL_RUNS
+from bench.boptest_env import BOPTEST_TAG, LINUX_ONLY, TESTCASES, runs_here
 from bench.boptest_to_contract import convert as convert_boptest_contract
 from bench.mcp_common import DEFAULT_DATA, PROTOCOL_VERSION, ensure_token, token_file
 from bench.replay_to_contract import convert as convert_contract
@@ -32,6 +33,7 @@ MAX_BODY = 1_000_000
 MAX_RUN_SECONDS = 300
 MAX_BOPTEST_SECONDS = 1200
 MAX_SWEEP_SECONDS = 1200
+MAX_OFFICIAL_SECONDS = 7200         # three weeks of simulation; 2 to 25 minutes, the largest house over an hour
 
 
 class ToolError(Exception):
@@ -40,7 +42,9 @@ class ToolError(Exception):
 
 def _boptest_properties(scenarios, include_testcase=True):
     properties = {
-        "scenario": {"type": "string", "enum": scenarios, "default": DEFAULT_SCENARIO},
+        "scenario": {"type": "string", "enum": [*scenarios, *OFFICIAL_RUNS], "default": DEFAULT_SCENARIO,
+                     "description": "boptest_<period>_<prices> is an official BOPTEST test: its window is fixed (one "
+                                    "week to learn, two weeks of test), it has no gate and may take two hours"},
         "start_day": {"type": "number", "minimum": 0, "maximum": 365},
         "ident_days": {"type": "number", "minimum": 0.5, "maximum": 3},
         "eval_days": {"type": "number", "minimum": 0.25, "maximum": 7},
@@ -101,7 +105,7 @@ def tool_definitions():
         {
             "name": "boptest_sweep",
             "title": "Run a bounded BOPTEST variant matrix",
-            "description": "Run 1..4 variants sequentially with one shared 1200 second deadline and one run slot. Returns ordered variants/run_ids and the registry comparison; identical cases aggregate, distinct cases remain side-by-side. Requires the bench extra and FMU runtime. No Home Assistant I/O.",
+            "description": "Run 1..4 variants sequentially with one shared deadline (1200 seconds, or 7200 per official BOPTEST test) and one run slot. Returns ordered variants/run_ids and the registry comparison; identical cases aggregate, distinct cases remain side-by-side. Requires the bench extra and FMU runtime. No Home Assistant I/O.",
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": False,
@@ -120,6 +124,22 @@ def tool_definitions():
             },
             "annotations": {"readOnlyHint": False, "destructiveHint": False,
                             "idempotentHint": False, "openWorldHint": True},
+        },
+        {
+            "name": "boptest_progress",
+            "title": "Show how far a BOPTEST run is",
+            "description": "Return the run_id and the step the busy BOPTEST run is at, or running=false.",
+            "inputSchema": {"type": "object", "additionalProperties": False},
+            "annotations": {"readOnlyHint": True, "destructiveHint": False,
+                            "idempotentHint": True, "openWorldHint": False},
+        },
+        {
+            "name": "boptest_stop",
+            "title": "Stop the BOPTEST run that is busy",
+            "description": "Stop the BOPTEST run or sweep that is busy; it is kept in the list as failed. Finished runs stay.",
+            "inputSchema": {"type": "object", "additionalProperties": False},
+            "annotations": {"readOnlyHint": False, "destructiveHint": True,
+                            "idempotentHint": True, "openWorldHint": False},
         },
         {
             "name": "runs_list",
@@ -242,9 +262,17 @@ def validate_boptest_args(args):
     if testcase not in TESTCASES:
         raise ToolError(f"unknown testcase: {testcase}")
     scenario = args.get("scenario", DEFAULT_SCENARIO)
-    if scenario not in list_scenarios():
+    if not isinstance(scenario, str) or scenario not in [*list_scenarios(), *OFFICIAL_RUNS]:
         raise ToolError(f"unknown scenario: {scenario}")
-    spec = get_scenario(scenario)
+    official = scenario in OFFICIAL_RUNS
+    if official:
+        fixed = {"start_day": None, "ident_days": OFFICIAL_IDENT_DAYS, "eval_days": OFFICIAL_EVAL_DAYS, "gate": False}
+        for key, value in fixed.items():
+            if args.get(key) not in (None, value):
+                raise ToolError(f"{key} is fixed in an official BOPTEST test")
+        args = {key: value for key, value in args.items() if key not in fixed}
+        args["gate"] = False
+    spec = {} if official else get_scenario(scenario)
     start_day = _number(args, "start_day", float(spec.get("start_day", 350.0)), 0, 365)
     ident_days = _number(args, "ident_days", float(spec.get("ident_days", 3.0)), 0.5, 3)
     eval_days = _number(args, "eval_days", float(spec.get("eval_days", 7.0)), 0.25, 7)
@@ -260,7 +288,9 @@ def validate_boptest_args(args):
     if gate:
         ident_days = min(ident_days, 2.5)
         eval_days = min(eval_days, 3.0)
-    if start_day + ident_days + eval_days > 365:
+    if official:
+        start_day, ident_days, eval_days = fixed["start_day"], fixed["ident_days"], fixed["eval_days"]
+    elif start_day + ident_days + eval_days > 365:
         raise ToolError("start_day + ident_days + eval_days must not exceed 365")
     if gate and testcase == "bestest_air":
         start_day = 340.0                       # the window of the CI gate, whatever valid day was asked
@@ -334,6 +364,8 @@ class ReplayRunner:
         self.rate_lock = threading.Lock()
         self.audit_lock = threading.Lock()
         self.calls = deque()
+        self.busy = None                       # (run_id, process, log) of the BOPTEST run that is busy
+        self.stopped = threading.Event()
 
     def audit(self, tool, status, **details):
         rec = {"ts": datetime.now(timezone.utc).isoformat(), "tool": tool,
@@ -361,9 +393,19 @@ class ReplayRunner:
             if name == "replay_run":
                 return self.replay(*validate_replay_args(args))
             if name == "boptest_run":
-                return self.boptest(validate_boptest_args(args))
+                config = validate_boptest_args(args)
+                if not runs_here():
+                    raise ToolError(LINUX_ONLY)
+                return self.boptest(config)
             if name == "boptest_sweep":
-                return self.boptest_sweep(validate_boptest_sweep_args(args))
+                configs = validate_boptest_sweep_args(args)
+                if not runs_here():
+                    raise ToolError(LINUX_ONLY)
+                return self.boptest_sweep(configs)
+            if name in ("boptest_progress", "boptest_stop"):
+                if args:
+                    raise ToolError(f"{name} takes no arguments")
+                return self.progress() if name == "boptest_progress" else self.stop()
             if name == "runs_list":
                 return self.registry.list(*validate_runs_list_args(args))
             if name == "run_get":
@@ -497,16 +539,42 @@ class ReplayRunner:
         finally:
             self.run_slot.release()
 
+    def progress(self):
+        busy = self.busy
+        if busy is None:
+            return {"running": False}
+        run_id, _, log = busy
+        try:
+            lines = [line.strip() for line in log.read_text(errors="replace").splitlines()]
+        except OSError:
+            lines = []
+        # EnergyPlus writes a log of its own in between
+        ours = [line for line in lines if line.startswith(("MPC day", "moprecont MPC", "simulating", "downloading"))]
+        return {"running": True, "run_id": run_id, "progress": ours[-1] if ours else ""}
+
+    def stop(self):
+        self.stopped.set()                     # also for the rest of a sweep; a new run clears it
+        busy = self.busy
+        if busy is None:
+            return {"stopped": False}
+        self._stop_process(busy[1])
+        return {"stopped": True, "run_id": busy[0]}
+
     def boptest(self, config):
-        return self._boptest(config, MAX_BOPTEST_SECONDS, locked=False)
+        limit = MAX_OFFICIAL_SECONDS if config["scenario"] in OFFICIAL_RUNS else MAX_BOPTEST_SECONDS
+        return self._boptest(config, limit, locked=False)
 
     def _boptest(self, config, timeout, locked):
         if not locked and not self.run_slot.acquire(blocking=False):
             raise ToolError("another offline run is already running; retry when it finishes")
+        if not locked:
+            self.stopped.clear()
         run_id = uuid.uuid4().hex[:16]
         run_dir = self.runs / run_id
         manifest = None
         try:
+            if self.stopped.is_set():
+                raise ToolError("the sweep was stopped")
             run_dir.mkdir()
             report_path = run_dir / "report.json"
             contract = run_dir / "contract.jsonl"
@@ -528,11 +596,14 @@ class ReplayRunner:
                 "files": files,
             }
             write_manifest(run_dir, manifest)
+            if config["scenario"] in OFFICIAL_RUNS:
+                period, prices = OFFICIAL_RUNS[config["scenario"]]
+                window = ["--period", period, "--prices", prices]
+            else:
+                window = ["--scenario", config["scenario"], "--start-day", str(config["start_day"]),
+                          "--ident-days", str(config["ident_days"]), "--eval-days", str(config["eval_days"])]
             cmd = boptest_command([
-                   "--testcase", config["testcase"], "--scenario", config["scenario"],
-                   "--start-day", str(config["start_day"]),
-                   "--ident-days", str(config["ident_days"]),
-                   "--eval-days", str(config["eval_days"]),
+                   "--testcase", config["testcase"], *window,
                    "--step", str(config["step"]),
                    "--fit-candidate", config["fit_candidate"],
                    "--out", str(report_path)])
@@ -548,11 +619,16 @@ class ReplayRunner:
                     stderr=subprocess.STDOUT, start_new_session=os.name != "nt",
                     creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) if os.name == "nt" else 0,
                 )
+                self.busy = (run_id, proc, log_path)
                 try:
                     proc.wait(timeout=timeout)
                 except subprocess.TimeoutExpired as exc:
                     self._stop_process(proc)
                     raise ToolError(f"boptest {run_id} exceeded {round(timeout)} seconds") from exc
+                finally:
+                    self.busy = None
+            if self.stopped.is_set():
+                raise ToolError(f"boptest {run_id} was stopped")
             if proc.returncode not in {0, 1} or (proc.returncode == 1 and not config["gate"]):
                 tail = log_path.read_text(errors="replace")[-2000:]
                 raise ToolError(f"boptest {run_id} failed: {tail}")
@@ -609,13 +685,15 @@ class ReplayRunner:
     def boptest_sweep(self, configs):
         if not self.run_slot.acquire(blocking=False):
             raise ToolError("another offline run is already running; retry when it finishes")
-        deadline = time.monotonic() + MAX_SWEEP_SECONDS
+        self.stopped.clear()
+        limit = sum(MAX_OFFICIAL_SECONDS for c in configs if c["scenario"] in OFFICIAL_RUNS) or MAX_SWEEP_SECONDS
+        deadline = time.monotonic() + limit
         run_ids = []
         try:
             for config in configs:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise ToolError(f"boptest sweep exceeded {MAX_SWEEP_SECONDS} seconds")
+                    raise ToolError(f"boptest sweep exceeded {limit} seconds")
                 result = self._boptest(config, remaining, locked=True)
                 run_ids.append(result["run_id"])
             return {
@@ -796,6 +874,7 @@ def main(argv=None):
     except KeyboardInterrupt:
         pass
     finally:
+        runner.stop()                          # a run has a process group of its own and would go on alone
         server.server_close()
     return 0
 

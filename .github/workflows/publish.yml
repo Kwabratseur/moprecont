@@ -58,6 +58,15 @@ jobs:
           name: dist
           path: dist/
 
+  desktop:                                          # HeatMind Lab for Linux, Windows and macOS, added to the release
+    needs: build
+    if: needs.build.outputs.release == 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/desktop.yml
+    with:
+      tag: v${{ needs.build.outputs.version }}
+
   pypi:
     needs: build
     if: needs.build.outputs.release == 'true'

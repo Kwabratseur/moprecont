@@ -1,0 +1,150 @@
+# HeatMind Lab as an installable app: Linux (RPM, DEB, AppImage), Windows and macOS (Apple silicon).
+# Every package is opened before it is uploaded: the simulated house has to run and Diorama has to draw it.
+name: desktop
+on:
+  pull_request:
+    paths: &paths
+      - "bench/**"
+      - "desktop/**"
+      - "src/**"
+      - "tools/build_executable.py"
+      - "tools/smoke_app.py"
+      - "pyproject.toml"
+      - ".github/workflows/desktop.yml"
+  push:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "add the packages to this release (for example v1.20.0); empty = only build"
+        default: ""
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, name: linux }       # an older glibc, so that it runs on more distributions
+          - { os: windows-latest, name: windows }
+          - { os: macos-latest, name: macos }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - run: python -m pip install -e '.[executables,bench]'
+      - run: python -m bench.get_dashboard
+      - name: Fortran runtime for the BOPTEST buildings
+        if: matrix.name == 'linux'
+        run: |
+          # BOPTEST's buildings were compiled with gcc 7; no current distribution has that libgfortran.so.4
+          mkdir -p build/boptest-lib
+          curl -sSfL --retry 4 -o build/gf.deb http://old-releases.ubuntu.com/ubuntu/pool/main/g/gcc-7/libgfortran4_7.4.0-8ubuntu1_amd64.deb
+          echo "1672206ff1ee2d5247a50b55110997109f788432f123eda1ee7c60df2ae2b7ed  build/gf.deb" | sha256sum -c
+          dpkg-deb -x build/gf.deb build/gf
+          sudo apt-get update -q && sudo apt-get install -y -q libquadmath0 rpm xvfb
+          cp -L build/gf/usr/lib/x86_64-linux-gnu/libgfortran.so.4 /usr/lib/x86_64-linux-gnu/libquadmath.so.0 build/boptest-lib/
+      - name: Freeze the engine
+        run: python tools/build_executable.py --kind app --dist dist/engine --boptest-lib build/boptest-lib
+      - name: Try the engine
+        run: python tools/smoke_app.py "dist/engine/moprecont-app/moprecont-app${{ matrix.name == 'windows' && '.exe' || '' }}"
+      - name: Make the packages
+        working-directory: desktop
+        run: |
+          version=$(python -c "import re;print(re.search(r'__version__ = \"(.+)\"', open('../src/moprecont/__init__.py').read()).group(1))")
+          npm ci --no-audit --no-fund
+          npx --no-install electron-builder --publish never -c.extraMetadata.version="$version"
+      - name: Open the app
+        working-directory: desktop
+        run: |
+          # Linux and Windows runners have no graphics card, so there Chromium draws WebGL with the processor
+          smoke="--smoke=$PWD/out/smoke-${{ matrix.name }}.png" flags=(--use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader)
+          case "${{ matrix.name }}" in
+            linux) xvfb-run -a -s "-screen 0 1500x950x24" ./out/linux-unpacked/heatmind-lab --no-sandbox "${flags[@]}" "$smoke" ;;
+            windows) "./out/win-unpacked/HeatMind Lab.exe" "${flags[@]}" "$smoke" ;;
+            macos) "./out/mac-arm64/HeatMind Lab.app/Contents/MacOS/HeatMind Lab" "$smoke" ;;
+          esac
+      - if: ${{ !cancelled() }}
+        run: cat desktop/out/smoke-*.log || true
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: smoke-${{ matrix.name }}
+          path: |
+            desktop/out/smoke-*.png
+            desktop/out/smoke-*.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: heatmind-lab-${{ matrix.name }}
+          path: |
+            desktop/out/*.AppImage
+            desktop/out/*.rpm
+            desktop/out/*.deb
+            desktop/out/*.exe
+            desktop/out/*.dmg
+            desktop/out/*.zip
+          compression-level: 0
+          if-no-files-found: error
+
+  fedora:                                           # install the RPM on a real Fedora and open it there
+    needs: package
+    runs-on: ubuntu-latest
+    container: fedora:latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: heatmind-lab-linux
+      - run: dnf install -y -q ./*.rpm xorg-x11-server-Xvfb
+      - run: |
+          Xvfb :99 -screen 0 1500x950x24 & sleep 2
+          DISPLAY=:99 heatmind-lab --no-sandbox --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader --smoke="$PWD/smoke-fedora.png" || { cat smoke-fedora.log; exit 1; }
+          cat smoke-fedora.log
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: smoke-fedora
+          path: smoke-fedora.*
+
+  release:
+    needs: [package, fedora]
+    if: ${{ inputs.tag != '' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: heatmind-lab-*
+          merge-multiple: true
+          path: packages
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          cd packages && sha256sum * > SHA256SUMS && cat SHA256SUMS
+          gh release upload "$TAG" * --clobber --repo "$GITHUB_REPOSITORY"

@@ -65,11 +65,6 @@ jobs:
         env:
           MOPRECONT_BOPTEST_LIBDIR: /tmp/gflib
         run: |
-          if [ "${{ matrix.testcase }}" = "multizone_office_complex_air" ]; then
-            # EnergyPlus for this building: the program BOPTEST installs in its own image
-            curl -sfL "$(python -c 'from bench.boptest_env import SPAWN_URL; print(SPAWN_URL)')" | tar -xz -C /tmp
-            export PATH="$PATH:$(dirname "$(find /tmp/Spawn-* -path '*/bin/spawn' | head -1)")"
-          fi
           python -m bench.run_boptest --testcase "${{ matrix.testcase }}" --period ${{ matrix.period }} \
               --prices ${{ matrix.prices }} --out "/tmp/bop_${{ matrix.testcase }}_${{ matrix.period }}_${{ matrix.prices }}.json"
       - uses: actions/upload-artifact@v4

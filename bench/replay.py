@@ -159,6 +159,7 @@ def sim_clock():
     finally:
         time.time, time.localtime = real_time, real_local
 
+BENCH_DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 GOALS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "goals.json")
 DEFAULT_GOALS = simcase.DEFAULT_GOALS
 

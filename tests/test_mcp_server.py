@@ -189,7 +189,7 @@ def test_initialize_notification_list_and_ping(mcp):
     status, _, body = request(mcp)
     tools = json.loads(body)["result"]["tools"]
     assert [tool["name"] for tool in tools] == [
-        "scenarios_list", "replay_run", "boptest_run", "boptest_sweep",
+        "scenarios_list", "replay_run", "boptest_run", "boptest_sweep", "boptest_progress", "boptest_stop",
         "runs_list", "run_get", "runs_compare",
     ]
     by_name = {tool["name"]: tool for tool in tools}
@@ -457,6 +457,54 @@ def test_boptest_gate_defaults_are_normalized():
     assert config["ident_days"] == 2.5
     assert config["eval_days"] == 3.0
     assert config["gate"] is True
+
+
+def test_an_official_test_has_the_window_of_boptest(mcp, monkeypatch):
+    config = validate_boptest_args({"testcase": "bestest_hydronic", "scenario": "boptest_peak_heat_day_dynamic"})
+    assert (config["start_day"], config["ident_days"], config["eval_days"], config["gate"]) == (None, 7.0, 14.0, False)
+    assert validate_boptest_args({key: config[key] for key in (
+        "testcase", "scenario", "start_day", "ident_days", "eval_days", "gate")}) == config
+    for other in ({"start_day": 10}, {"eval_days": 3}, {"ident_days": 1}, {"gate": True}):
+        with pytest.raises(ToolError, match="fixed in an official"):
+            validate_boptest_args({"testcase": "bestest_hydronic", "scenario": "boptest_peak_heat_day_dynamic", **other})
+    commands = []
+    monkeypatch.setattr("bench.mcp_server.boptest_command", lambda args: commands.append(args) or [
+        sys.executable, "-c", "import sys; print('no building here'); sys.exit(3)"])
+    with pytest.raises(ToolError, match="no building here"):
+        mcp.runner.boptest(config)
+    command = commands[0]
+    assert command[command.index("--period") + 1] == "peak_heat_day"
+    assert command[command.index("--prices") + 1] == "dynamic"
+    assert not {"--scenario", "--start-day", "--eval-days", "--gate"} & set(command)
+
+
+def test_a_busy_boptest_run_shows_progress_and_can_be_stopped(mcp, monkeypatch):
+    monkeypatch.setattr("bench.mcp_server.boptest_command", lambda args: [
+        sys.executable, "-c", "import time; print('  MPC day 3 of 14\\nUpdating Shadowing', flush=True); time.sleep(60)"])
+    assert mcp.runner.call("boptest_progress", {}) == {"running": False}
+    assert mcp.runner.call("boptest_stop", {}) == {"stopped": False}
+    configs = validate_boptest_sweep_args({"testcase": "bestest_air", "variants": [{}, {}]})
+    errors = []
+
+    def sweep():
+        with pytest.raises(ToolError) as error:
+            mcp.runner.boptest_sweep(configs)
+        errors.append(str(error.value))
+
+    thread = threading.Thread(target=sweep)
+    thread.start()
+    deadline = time.monotonic() + 20
+    while mcp.runner.progress().get("progress") != "MPC day 3 of 14":
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    assert mcp.runner.call("boptest_stop", {})["stopped"] is True
+    thread.join(timeout=10)
+    assert "was stopped" in errors[0]
+    runs = mcp.runner.registry.list()["runs"]
+    assert [run["status"] for run in runs] == ["failed"]                    # the second one never started
+    assert mcp.runner.progress() == {"running": False}
+    assert mcp.runner.run_slot.acquire(blocking=False)
+    mcp.runner.run_slot.release()
 
 
 def test_boptest_sweep_preserves_order_slot_and_comparison(mcp, monkeypatch):

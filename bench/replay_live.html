@@ -366,6 +366,8 @@ moprecont-replay --mcp-data ./mcp-runtime --data ./replay-runtime</pre>
       <label>Days to measure<input id="b-eval-days" type="number" min="0.25" max="7" step="0.25" value="7" required></label>
       <label class="switch"><input id="b-gate" type="checkbox" checked>Check against the gate</label>
       <button id="b-run" class="btn primary" type="button" disabled>▶ Start</button>
+      <button id="b-stop" class="btn" type="button" hidden>■ Stop</button>
+      <div id="b-official" class="note" style="flex-basis:100%" hidden>An official BOPTEST test: the building learns for a week and is then measured for two weeks, with BOPTEST's own prices. Most buildings take 2 to 25 minutes, multizone_residential_hydronic can take more than an hour.</div>
       <details style="flex-basis:100%"><summary>Learning, step size and several scenarios at once</summary><div class="fields">
         <label>Days to learn<input id="b-ident-days" type="number" min="0.5" max="3" step="0.25" value="3" required></label>
         <label>Step (s)<select id="b-step" required><option selected>900</option><option>1800</option><option>2700</option><option>3600</option></select></label>
@@ -409,7 +411,7 @@ const V = n => _css.getPropertyValue(n).trim() || "#8fa1b3";
 function showError(text) { const b = $("errbar"); b.style.display = "block"; b.textContent = text; }
 window.addEventListener("error", e => showError("JS error: " + e.message + " @ " + (e.filename || "") + ":" + e.lineno));
 window.addEventListener("unhandledrejection", e => showError("unhandled rejection: " + (e.reason && (e.reason.stack || e.reason.message) || e.reason)));
-let data = [], doneRow = null, plan = null, rooms = [], roomSel = 0, planK = -1, POLL_MS = 1000, simPaused = false;
+let data = [], doneRow = null, plan = null, rooms = [], roomSel = 0, planK = -1, POLL_MS = 1000, simPaused = false, simIdle = false;
 let feedText = "", feedRun = "", feedNext = 0, outlookKey = "";
 let runControlsDirty = false;
 let timeWindow = null, windowDrag = null, followHours = 0;
@@ -558,7 +560,8 @@ async function pollStatus() {
     const s = await (await fetch("/api/status?x=" + Date.now())).json();
     if (s.days != null && !runControlsDirty) syncRunControls(s);
     $("simstat").textContent = `sim: ${s.done ? "done ✓" : s.paused ? " paused ⏸" : s.running ? "running" : "stopped"} · ${s.days ?? "–"}d / ${s.step_s ?? "–"}s · seed ${s.seed_text ?? s.seed ?? "–"} · workers ${s.workers} · outlook ${s.outlook ? "on" : "off"} · thermal ${s.thermal ? "independent/realized" : "off"} · k ${s.k ?? "–"}/${s.n ?? "–"}`;
-    simPaused = !!s.paused;
+    simPaused = !!s.paused; simIdle = !s.running && !s.done;
+    $("btn-pause").disabled = simIdle;
     $("btn-pause").textContent = simPaused ? "▶ Resume" : "⏸ Pause";
     renderState(data.length ? data[data.length - 1] : null);
   } catch (e) {}
@@ -781,7 +784,7 @@ $("btn-apply").onclick = applyGoals;
 document.querySelectorAll('[data-tabs="goals"] input,[data-tabs="goals"] select').forEach(field => field.addEventListener("input", () => goalsChanged(false)));
 
 let boptestSchema = null, boptestScenarios = {}, boptestConnected = false, boptestSweepConnected = false;
-let boptestJob = null, boptestStarting = false, boptestPollCount = 0;
+let boptestJob = null, boptestStarting = false, boptestPollCount = 0, boptestProgress = "", boptestGate = true;
 let boptestComparison = null;
 const BOPTEST_COMPARE_LIMIT = 10;
 async function boptestRequest(path, options = {}) {
@@ -795,20 +798,34 @@ function updateBoptestButton() {
   const busy = boptestStarting || boptestJob !== null;
   $("b-run").disabled = !boptestConnected || busy;
   $("b-sweep").disabled = !boptestConnected || !boptestSweepConnected || busy;
+  $("b-stop").hidden = !boptestJob;
   $("b-run").textContent = boptestJob ? "● Running…" : boptestStarting ? "Starting…" : "▶ Start";
 }
+// boptest_<period>_<prices> is one of BOPTEST's own tests, with a window of its own
+const boptestOfficial = name => /^boptest_(peak|typical)_heat_day_(.+)$/.exec(name || "");
+const boptestLabel = name => {
+  const m = boptestOfficial(name);
+  return m ? `Official: ${m[1] === "peak" ? "highest" : "ordinary"} heat demand, ${m[2].replaceAll("_", " ")} prices` : name;
+};
 function fillBoptestSelect(id, values, selected) {
   const select = $(id), previous = select.value;
   select.innerHTML = "";
   values.map(String).forEach(value => {
     const option = document.createElement("option");
-    option.value = value; option.textContent = value; select.append(option);
+    option.value = value; option.textContent = boptestLabel(value); select.append(option);
   });
   if (values.map(String).includes(previous)) select.value = previous;
   else if (selected != null && values.map(String).includes(String(selected))) select.value = String(selected);
 }
 function applyBoptestScenario() {
-  const spec = boptestScenarios[$("b-scenario").value] || {};
+  const spec = boptestScenarios[$("b-scenario").value] || {}, official = !!boptestOfficial($("b-scenario").value);
+  $("b-official").hidden = !official;
+  if (official !== $("b-gate").disabled) {              // to an official test and back
+    if (official) boptestGate = $("b-gate").checked;
+    $("b-gate").checked = official ? false : boptestGate;
+  }
+  ["b-start-day", "b-ident-days", "b-eval-days", "b-gate"].forEach(id => { $(id).disabled = official; });
+  if (official) { $("b-start-day").value = ""; $("b-ident-days").value = 7; $("b-eval-days").value = 14; }
   [["b-start-day", "start_day"], ["b-ident-days", "ident_days"], ["b-eval-days", "eval_days"]]
     .forEach(([id, key]) => { if (spec[key] != null) $(id).value = spec[key]; });
 }
@@ -830,7 +847,7 @@ function renderBoptestRunList(runs) {
   runs.forEach(run => {
     const line = el("tr"), option = Array.from(compare.options).find(o => o.value === run.run_id);
     const done = run.status === "complete", pick = el("input"), open = el("button", "btn", "Open");
-    line.append(el("td", "", run.case_name || "unknown"), el("td", "", run.scenario || "–"));
+    line.append(el("td", "", run.case_name || "unknown"), el("td", "", boptestLabel(run.scenario) || "–"));
     line.append(el("td", "", run.created_at ? fmtDT(Date.parse(run.created_at) / 1000) : "–"));
     line.append(el("td", !done ? "" : run.report_ok === false ? "poor" : "good", !done ? run.status : run.report_ok === false ? "✗ gate or report failed" : "✓ OK"));
     pick.type = "checkbox"; pick.disabled = !done; pick.checked = !!option?.selected; pick.setAttribute("aria-label", `Compare ${run.run_id}`);
@@ -850,8 +867,9 @@ async function loadBoptestOptions() {
     boptestSweepConnected = data.sweep === true;
     const p = boptestSchema.properties || {};
     fillBoptestSelect("b-testcase", p.testcase?.enum || [], null);
-    fillBoptestSelect("b-scenario", Object.keys(boptestScenarios).sort(), p.scenario?.default);
-    fillBoptestSelect("b-sweep-scenarios", Object.keys(boptestScenarios).sort(), p.scenario?.default);
+    const names = p.scenario?.enum || Object.keys(boptestScenarios).sort();
+    fillBoptestSelect("b-scenario", names, p.scenario?.default);
+    fillBoptestSelect("b-sweep-scenarios", names, p.scenario?.default);
     fillBoptestSelect("b-step", p.step?.enum || [900, 1800, 2700, 3600], p.step?.default || 900);
     fillBoptestSelect("b-fit-candidate", p.fit_candidate?.enum || ["auto", "no_anchor", "cm_target", "prior"], p.fit_candidate?.default || "auto");
     $("b-gate").checked = p.gate?.default ?? true;
@@ -865,7 +883,7 @@ async function loadBoptestOptions() {
     applyBoptestScenario();
     buildSweepChips();
     boptestConnected = true;
-    $("b-connection").textContent = `MCP connected · ${$("b-testcase").options.length} cases · ${Object.keys(boptestScenarios).length} scenarios`;
+    $("b-connection").textContent = `MCP connected · ${$("b-testcase").options.length} cases · ${names.length} scenarios`;
   } catch (e) {
     boptestConnected = false; boptestSweepConnected = false;
     $("b-connection").textContent = `MCP unavailable: ${e.message}`;
@@ -900,7 +918,7 @@ async function refreshBoptestRuns() {
   }
   updateBoptestButton();
 }
-const boptestName = run => [run.case_name || "unknown", run.scenario].filter(Boolean).join(" · ");
+const boptestName = run => [run.case_name || "unknown", boptestLabel(run.scenario)].filter(Boolean).join(" · ");
 const boptestFmt = (value, digits = 2) => value == null || !Number.isFinite(Number(value)) ? "–" : Number(value).toFixed(digits);
 function boptestLog(entries) {
   return Array.isArray(entries) && entries.length ? entries.map(entry => JSON.stringify(entry)).join("\n") : "no log entries";
@@ -1065,10 +1083,11 @@ async function pollBoptestJob() {
     const data = await boptestRequest(`/api/boptest/job?id=${encodeURIComponent(boptestJob)}`);
     const job = data.job, config = job.config || {};
     const elapsed = job.created_at ? Math.max(0, (Date.now() - Date.parse(job.created_at)) / 1000).toFixed(0) : "–";
-    const variant = Array.isArray(config.variants) ? `${config.variants.length} scenarios` : config.scenario || "–";
-    $("b-status").textContent = `job ${job.job_id} · ${job.status} · ${config.testcase || "–"} / ${variant} · ${elapsed}s`;
+    const variant = Array.isArray(config.variants) ? `${config.variants.length} scenarios` : boptestLabel(config.scenario) || "–";
     if (job.status === "running") {
-      if (++boptestPollCount % 5 === 0) refreshBoptestRuns();
+      if (boptestPollCount % 5 === 0) boptestProgress = (await boptestRequest("/api/boptest/progress").catch(() => ({}))).progress || boptestProgress;
+      if (++boptestPollCount % 15 === 0) refreshBoptestRuns();
+      $("b-status").textContent = `Running for ${elapsed} s: ${config.testcase || "–"}, ${variant}${boptestProgress ? " · " + boptestProgress : ""}`;
       setTimeout(pollBoptestJob, 1000);
       return;
     }
@@ -1088,6 +1107,12 @@ async function pollBoptestJob() {
     updateBoptestButton();
   }
 }
+$("b-stop").onclick = async () => {
+  $("b-stop").disabled = true;
+  try { await boptestRequest("/api/boptest/stop", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }); }
+  catch (e) { $("b-status").textContent = `could not stop: ${e.message}`; }
+  $("b-stop").disabled = false;
+};
 $("b-scenario").onchange = applyBoptestScenario;
 $("b-refresh").onclick = refreshBoptestRuns;
 $("b-retry").onclick = () => { loadBoptestOptions(); refreshBoptestRuns(); };
@@ -1095,17 +1120,19 @@ $("b-runs").onchange = () => { if ($("b-runs").value) loadBoptestRun($("b-runs")
 $("b-compare").onclick = compareBoptestRuns;
 $("b-export-json").onclick = exportBoptestComparisonJson;
 $("b-export-png").onclick = exportBoptestComparisonPng;
-function boptestPayload() {
-  return {
-    testcase: $("b-testcase").value, scenario: $("b-scenario").value,
+function boptestPayload(scenario = $("b-scenario").value) {
+  const window = boptestOfficial(scenario) ? {} : {
     start_day: Number($("b-start-day").value), ident_days: Number($("b-ident-days").value),
-    eval_days: Number($("b-eval-days").value), step: Number($("b-step").value),
-    fit_candidate: $("b-fit-candidate").value, gate: $("b-gate").checked,
-    no_fit: $("b-no-fit").checked, lumped_fit: $("b-lumped-fit").checked,
+    eval_days: Number($("b-eval-days").value), gate: $("b-gate").checked,
+  };
+  return {
+    testcase: $("b-testcase").value, scenario, step: Number($("b-step").value),
+    fit_candidate: $("b-fit-candidate").value,
+    no_fit: $("b-no-fit").checked, lumped_fit: $("b-lumped-fit").checked, ...window,
   };
 }
 async function startBoptestJob(path, payload) {
-  boptestStarting = true; boptestPollCount = 0;
+  boptestStarting = true; boptestPollCount = 0; boptestProgress = "";
   $("b-status").textContent = "starting authenticated BOPTEST job…";
   updateBoptestButton();
   try {
@@ -1137,11 +1164,9 @@ $("b-sweep").onclick = () => {
     $("b-status").textContent = "select 1–4 scenarios for the sweep";
     return;
   }
-  const variant = boptestPayload();
-  delete variant.testcase;
   startBoptestJob("/api/boptest/sweep", {
     testcase: $("b-testcase").value,
-    variants: scenarios.map(scenario => ({...variant, scenario})),
+    variants: scenarios.map(scenario => { const { testcase, ...variant } = boptestPayload(scenario); return variant; }),
   });
 };
 
@@ -1720,7 +1745,7 @@ function tile(id, value, label, tone = "") {
 function renderState(last) {
   const pill = $("statepill"), ok = doneRow?.report?.ok;
   const [state, text] = doneRow ? (ok ? ["ok", "Finished, all checks passed"] : ["bad", "Finished, a check failed"]) :
-    simPaused ? ["paused", "Simulation paused"] : ["running", "Simulation running"];
+    simPaused ? ["paused", "Simulation paused"] : simIdle ? ["stopped", last ? "Simulation stopped" : "No run yet: start one with New run…"] : ["running", "Simulation running"];
   pill.setAttribute("data-state", state); $("sim-state").textContent = text;
   if (last) $("state-detail").textContent = ` · ${last.thermal_mode === "independent" ? "real comparison" : "plan figures only"} · ${(last.goals?.presence ?? "home") === "home" ? "home" : "away"}`;
 }

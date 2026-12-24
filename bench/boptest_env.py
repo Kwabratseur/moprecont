@@ -16,13 +16,18 @@ Requires the optional extra: pip install "moprecont[bench]" (fmpy). The JModelic
 link against libgfortran.so.4: point MOPRECONT_BOPTEST_LIBDIR (or lib_dir=) at a directory
 containing it; it is preloaded with RTLD_GLOBAL before the FMU library is loaded.
 
-multizone_office_complex_air runs EnergyPlus inside the simulation and needs BOPTEST's ``spawn`` program on
-PATH (SPAWN_URL). Not in TESTCASES: the classic testcase1/2/3 have neither weather outputs nor setpoints to
+multizone_office_complex_air runs EnergyPlus inside the simulation and needs BOPTEST's ``spawn`` program:
+ensure_spawn() downloads it once when it is not on PATH. Not in TESTCASES: the classic testcase1/2/3 have neither weather outputs nor setpoints to
 overwrite, only actuators.
 """
 import contextlib
 import ctypes
+import hashlib
 import os
+import platform
+import shutil
+import sys
+import tarfile
 import tempfile
 import urllib.request
 import zipfile
@@ -41,7 +46,9 @@ TOLERANCE = 1e-4
 AIR_J_M3K = 1.2 * 1006.0                        # heat capacity of air
 WARMUP_S = 7 * 86400.0                          # own control before an official test period starts
 # the program BOPTEST installs for EnergyPlus (service/worker/Dockerfile); its bin folder goes on PATH
-SPAWN_URL = "https://spawn.s3.amazonaws.com/builds/Spawn-light-0.4.3-7048a72798-Linux.tar.gz"
+SPAWN_NAME = "Spawn-light-0.4.3-7048a72798-Linux"
+SPAWN_URL = f"https://spawn.s3.amazonaws.com/builds/{SPAWN_NAME}.tar.gz"
+SPAWN_SHA256 = "d1ed7728ac9b0c832a82a9f95be72c3a1801b76adde609f0714cd464cac7ba5f"
 
 _SIDES = ("Cor", "Sou", "Eas", "Nor", "Wes")
 
@@ -206,16 +213,50 @@ OFF_C = 5.0         # setpoint of an on/off thermostat that has to stay off
 DEFAULT_CACHE = os.path.join(os.path.expanduser("~"), ".cache", "moprecont-boptest")
 
 
+LINUX_ONLY = "BOPTEST buildings are compiled for Linux on x86-64 only; everything else works on this computer"
+
+
+def runs_here():
+    return sys.platform == "linux" and platform.machine().lower() in ("x86_64", "amd64")
+
+
 def _preload_libs(lib_dir):
     """Preload shared libraries (e.g. libgfortran.so.4) with RTLD_GLOBAL so the FMU finds them."""
     if not lib_dir or not os.path.isdir(lib_dir):
         return
-    for f in sorted(os.listdir(lib_dir)):
-        if f.endswith(".so") or ".so." in f:
+    left = [f for f in sorted(os.listdir(lib_dir)) if f.endswith(".so") or ".so." in f]
+    for _ in range(2):                              # again for a library that needs a later one
+        for f in list(left):
             try:
                 ctypes.CDLL(os.path.join(lib_dir, f), mode=ctypes.RTLD_GLOBAL)
+                left.remove(f)
             except OSError:
                 pass
+
+
+def ensure_spawn(testcase, cache_dir=None):
+    """Put ``spawn`` on PATH for a building with EnergyPlus inside; downloads it (48 MB) once, checksum and all."""
+    if not TESTCASES[testcase].get("spawn") or shutil.which("spawn"):
+        return
+    cache_dir = cache_dir or os.environ.get("MOPRECONT_BOPTEST_CACHE", DEFAULT_CACHE)
+    folder = os.path.join(cache_dir, SPAWN_NAME)
+    if not os.path.isdir(folder):
+        os.makedirs(cache_dir, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="spawn.", dir=cache_dir) as tmp:
+            part = os.path.join(tmp, "download")
+            print("downloading EnergyPlus for this building (once) ...", flush=True)
+            urllib.request.urlretrieve(SPAWN_URL, part)
+            with open(part, "rb") as f:
+                if hashlib.file_digest(f, "sha256").hexdigest() != SPAWN_SHA256:
+                    raise RuntimeError(f"{SPAWN_URL} is not the file this version was tested with")
+            with tarfile.open(part) as archive:
+                archive.extractall(tmp, filter="data")
+            try:
+                os.rename(os.path.join(tmp, SPAWN_NAME), folder)
+            except OSError:
+                if not os.path.isdir(folder):               # else another process was first
+                    raise
+    os.environ["PATH"] = os.environ.get("PATH", "") + os.pathsep + os.path.join(folder, "bin")
 
 
 class Simulator:
@@ -337,6 +378,8 @@ class BoptestEnv:
                  price_day=0.30, price_night=0.15, price_peak=0.60, peak_hours=(17, 20),
                  thermal_price=None, thermal_factor=0.5, cache_dir=None, lib_dir=None,
                  price_profile=None, integration_s=30.0, price_scenario=None):
+        if not runs_here():
+            raise RuntimeError(LINUX_ONLY)
         self._fmpy = __import__("fmpy")  # optional dependency (extra "bench")
         self.spec = TESTCASES[testcase]
         self.testcase = testcase

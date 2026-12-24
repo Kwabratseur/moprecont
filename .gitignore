@@ -3,3 +3,6 @@ __pycache__/
 dist/
 build/
 .pytest_cache/
+bench/web/
+node_modules/
+desktop/out/

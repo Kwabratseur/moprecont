@@ -242,10 +242,11 @@ def leave_alone(spec, setpoints, own):
     return [None if abs(v - o) < 0.005 else float(v) for v, o in zip(setpoints, own)]
 
 
-def run_mpc(env, p, plant, eta, start, days, step_s=DT, usual=None, horizon_h=36.0, warmup_s=0.0):
+def run_mpc(env, p, plant, eta, start, days, step_s=DT, usual=None, horizon_h=36.0, warmup_s=0.0, progress=None):
     """Receding horizon: measure, estimate, optimise, apply the first step.
     warmup_s: time under the case's own control before ``start``.
-    usual: what usual_shortage() measured on the existing control; None = no lag is accepted."""
+    usual: what usual_shortage() measured on the existing control; None = no lag is accepted.
+    progress: called with the number of days done, once per simulated day."""
     spec, nc = env.spec, len(env.spec["zones"])
     n, sub = int(horizon_h * 4), int(step_s / DT)
     sup0, sup_lim = supply_range(spec)
@@ -257,6 +258,8 @@ def run_mpc(env, p, plant, eta, start, days, step_s=DT, usual=None, horizon_h=36
     plant, seen = dict(plant), {"sp": [], "temp": [], "share": []}
     while not done:
         t = env.t
+        if progress and len(log) % int(DAY / step_s) == 0:
+            progress(int(len(log) * step_s / DAY))
         if seen["sp"] and t % DAY < 1.0:
             # every night, as HeatMind does: measure again where the thermostats hold the rooms
             plant = fitpipe.kept_on_reject(plant, {}, held_at(**seen)[0], nc, mc.THERMOSTAT_OFFSET)
