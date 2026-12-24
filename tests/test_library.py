@@ -89,6 +89,31 @@ def test_a_stopped_replay_is_kept_from_one_simulated_day_on(tmp_path, replays):
     assert lib.series([card["id"]])["series"][card["id"]]["cost_mpc"][-1] == pytest.approx(card["metrics"]["mpc"]["cost"], abs=.001)
 
 
+def test_a_test_is_in_the_list_once_all_of_it_is_stored(tmp_path, replays, monkeypatch):
+    """The page asked for the list while a finished replay was being stored, and showed it as failed."""
+    from bench import library, share
+    lib, seen = Library(tmp_path / "lib"), []
+
+    def looked(real):
+        def step(*args, **kwargs):
+            seen.append([c["status"] for c in lib.list()["runs"]])
+            return real(*args, **kwargs)
+        return step
+    monkeypatch.setattr(library, "write_json", looked(library.write_json))
+    monkeypatch.setattr(share, "write_json", looked(share.write_json))
+    run_id = keep(lib, replays, name="Kept")
+    assert len(seen) >= 3 and not any(seen[:-1]) and [c["status"] for c in lib.list()["runs"]] == ["complete"]     # the last one is its name
+    packed = share.pack(lib, [run_id], "Room")
+    seen.clear()
+    share.unpack(lib, packed)
+    assert len(seen) >= 2 and all(s == ["complete"] for s in seen) and len(lib.list()["runs"]) == 2 and not lib.half
+    # storing goes wrong: what is there is shown, as failed
+    monkeypatch.setattr(library, "write_json", lambda *a: (_ for _ in ()).throw(RuntimeError("no space left")))
+    with pytest.raises(RuntimeError):
+        keep(lib, replays)
+    assert not lib.half and sorted(c["status"] for c in lib.list()["runs"]) == ["complete", "complete", "failed"]
+
+
 def test_a_failed_replay_says_why(tmp_path, replays):
     lib, log = Library(tmp_path / "lib"), tmp_path / "replay.log"
     log.write_text("starting\nTraceback (most recent call last):\n  File \"x.py\", line 1, in <module>\nValueError: the house has no roof\n")
