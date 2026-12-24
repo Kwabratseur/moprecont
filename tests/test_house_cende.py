@@ -168,6 +168,47 @@ def test_day_ahead_market_replaces_flat_buy_fill_and_drives_sell_prices(monkeypa
     assert eng._sell_info["market_hours"] == 4.0
 
 
+def test_the_sell_entity_says_how_far_selling_is_from_the_market(monkeypatch):
+    """Where feed-in is set off against use, a sold kWh is worth as much as a bought one. The published
+    market prices used to replace that, so for the known hours the battery saw 11 cents less."""
+    now, tax = 1_800_000_000.0, 0.1109
+    monkeypatch.setattr(time, "time", lambda: now)
+    market = [0.17, 0.12, 0.05, 0.21]
+
+    def sell(entity, state, feed_in="sensor.sell", **attrs):
+        eng = CendeEngine(now, dict(DATA, price="sensor.all_in", price_model={"market": "sensor.market"}, feed_in_entity=feed_in))
+        eng.table["sensor.all_in"] = S("sensor.all_in", str(market[0] + tax))
+        eng.table["sensor.market"] = S("sensor.market", str(market[0]), prices=[[now + h * 3600, v] for h, v in enumerate(market)])
+        if entity:
+            eng.table[entity] = S(entity, state, **attrs)
+        eng.set_states(eng.table)
+        inp, grid = eng._forecast_inputs(24)
+        return eng, grid, np.asarray(inp["price"]), eng._sell_series(eng.cfg, grid, buy=inp["price"])
+
+    known = np.repeat(market, 4)
+    # the same sensor for buying and selling: the same price, for the known hours and after them
+    eng, grid, buy, got = sell(None, None, feed_in="sensor.all_in")
+    assert np.allclose(got, buy) and np.allclose(got[:16], known + tax)
+    # also after a week in which another sensor taught it another slope
+    eng._track["sell_pairs"] = [(now - 3600 * k, .2 + .01 * (k % 9), .2 + .014 * (k % 9)) for k in range(100, 0, -1)]
+    later = buy + np.linspace(0, .1, len(buy))
+    assert np.allclose(eng._sell_series(eng.cfg, grid, buy=later)[16:], later[16:])
+    # another sensor with the same price
+    eng, grid, buy, got = sell("sensor.sell", str(market[0] + tax))
+    assert np.allclose(got[:16], buy[:16])
+    # it is away for a moment: the difference stays what it was
+    eng.table["sensor.sell"].state = "unavailable"
+    assert np.allclose(eng._sell_series(eng.cfg, grid, buy=buy)[:16], buy[:16])
+    # a sensor with the market price, a fee, and no sensor at all
+    assert np.allclose(sell("sensor.sell", str(market[0]))[3][:16], known)
+    assert np.allclose(sell("sensor.sell", str(market[0] - .02))[3][:16], known - .02)
+    assert np.allclose(sell(None, None, feed_in=None)[3][:16], known)
+    # a forecast of its own goes before the market, for as long as it lasts
+    own = [{"start": now + h * 3600, "value": v} for h, v in enumerate((.3, .1))]
+    got = sell("sensor.sell", "0.3", forecast=own)[3]
+    assert np.allclose(got[:8], np.repeat([.3, .1], 4)) and np.allclose(got[8:16], known[8:] + .3 - market[0])
+
+
 def test_two_cycles_and_outlook_stay_consistent():
     now = time.time()
     eng = CendeEngine(now)
