@@ -24,6 +24,7 @@ from . import fan as fan_mod
 from . import forecast as fc
 from . import health as health_mod
 from . import heating_water as cv_mod
+from . import tap_signal as tap_mod
 from . import series as hist
 from . import learn as learn_mod
 from . import live as live_mod
@@ -313,6 +314,20 @@ class EngineCore:
             out[r["id"]] = hf_mod.zone_temp(r, get, t_out, srcs.get(r["id"]) or srcs.get(r["name"]),
                                             fits.get(r["id"]))
         return out
+    @staticmethod
+    def _hp_runs(f, cfg, unknown=True):
+        """Is the heat pump running: the compressor frequency when there is one, else the electric power."""
+        comp, power = f(cfg.get("hp_compressor")), f(cfg.get("hp_power"))
+        if comp is not None:
+            return comp > 5
+        return unknown if power is None else power > float(cfg.get("hp_running_w") or 300.0)
+
+    def _makes_hot_water(self, cfg):
+        """The hot-water signal, turned round when the temperatures showed that it is the other way round."""
+        says = self._sstate(cfg.get("dhw")) if cfg.get("dhw") else None
+        says = None if says in (None, "", "unknown", "unavailable") else says == "on"
+        return tap_mod.making_hot_water(self._track.get("tap_signal"), says, self._hp_runs(self._snum, cfg))
+
     def live_heatflows(self, hass):
         """Heat balance now on the fitted model (heatflows.compute), from live HA states."""
         from . import heatflows as hf_mod
@@ -338,12 +353,16 @@ class EngineCore:
         att = entity_list(cfg.get("t_attic") or (cfg.get("house") or {}).get("attic"))
         t_att = f(att[0]) if att else None
         # heat pump: thermal output while running and not loading the boiler
-        comp = f(cfg.get("hp_compressor"))
-        p_hp = f(cfg.get("hp_power"))
-        # running: the compressor frequency when there is one, else the electric power (no frequency needed)
-        running = (comp > 5) if comp is not None else (p_hp > float(cfg.get("hp_running_w") or 300.0)) if p_hp is not None else True
+        running = self._hp_runs(f, cfg)
         out_t, sup = f(cfg.get("hp_outlet")), f(cfg.get("supply_setpoint"))
-        dhw = (get(cfg.get("dhw")) == "on") or (out_t is not None and sup is not None and running and out_t - sup > 8.0)
+        says = get(cfg.get("dhw")) if cfg.get("dhw") else None
+        says = None if says is None else says == "on"
+        tank_e = cfg.get("dhw_tank") or ((cfg.get("extras") or {}).get("boiler") or {}).get("tank")
+        tap = self._track.setdefault("tap_signal", {})
+        if self._hp_runs(f, cfg, None) is not None and tap_mod.follow(tap, time.time(), running, says, out_t, f(tank_e)):
+            self._track.pop("heating_water", None)       # what was learned with the signal the wrong way round is no good
+            self._cv_memory.clear()
+        dhw = tap_mod.making_hot_water(tap, says, running) or (out_t is not None and sup is not None and running and out_t - sup > 8.0)
         q = None
         if cfg.get("hp_capacity_kw") and f(cfg.get("hp_capacity_kw")) is not None:
             q = f(cfg.get("hp_capacity_kw")) * 1000.0 if running else 0.0
@@ -394,6 +413,8 @@ class EngineCore:
             res["hp_out"] = round(hp_q, 1)
             res["emitters"] = None if delivered is None else round(delivered, 1)
             res["cv_buffer"] = None if delivered is None else round(hp_q - delivered, 1)   # + charging, − discharging
+            if tap_mod.inverted(tap):
+                res["dhw_signal"] = "inverted"
             known = cv_mod.learned(water)
             res["cv_water"] = known and {"litres": known["litres"], "w_per_k": round(known["u"], 1), "tau_h": known["tau_h"]}
         return res
@@ -2970,7 +2991,7 @@ class EngineCore:
         boiler = ex.get("boiler") or cfg.get("boiler") or {}
         tank = self._snum(wcfg.get("tank") or boiler.get("tank") or cfg.get("dhw_tank"))
         hp_w = self._snum(cfg.get("hp_power"))
-        dflag = self._sstate(cfg.get("dhw")) == "on"
+        dflag = self._makes_hot_water(cfg)
         hist = act.setdefault("water_hist", [])
         water_mod.add_sample(hist, now, l, tank, hp_w, dflag)
         tzh = lambda t: time.localtime(t).tm_hour
@@ -3025,7 +3046,7 @@ class EngineCore:
         tank = _num(self._st(tank_e))
         hum = _num(self._st(room.get("humidity"))) if room and room.get("humidity") else None
         meter = self._meter_litres(cfg)
-        loading = bool(cfg.get("dhw")) and self._sstate(cfg.get("dhw")) == "on"
+        loading = self._makes_hot_water(cfg)
         if not loading and samples and tank is not None and samples[-1][1] is not None:
             loading = tank - samples[-1][1] >= 0.4            # rising: the heat pump is loading the tank
         scfg = self._showers_cfg(cfg)
