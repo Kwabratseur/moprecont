@@ -183,7 +183,7 @@
   fill($("snel"), SPEEDS); fill($("prijs"), PRICES);
   $("l-snel").firstElementChild.textContent = T("Speed", "Snelheid"); $("l-prijs").firstElementChild.textContent = T("Prices", "Prijzen");
   $("nieuw").textContent = T("Start over", "Opnieuw beginnen");
-  let speed = Number(store.get("lab_speed")) || 300;
+  let speed = Number(store.get("lab_speed")) || 300, met = false;
   const command = (action, body) => post("/api/house/" + action, body).then(take, e => fault(e.message));
   const begin = () => command("start", { lang, speed, scenario: store.get("lab_prices") || null });
   $("speel").onclick = () => command("speed", { x: S.speed ? 0 : speed });
@@ -194,7 +194,7 @@
   function bar() {
     const sim = source === "sim", on = S.speed > 0;
     for (const id of ["speel", "l-snel", "l-prijs", "nieuw"]) $(id).hidden = !sim;
-    if (!sim) { $("klok").textContent = clock.format(new Date()); $("saldo").textContent = T("Read-only: ", "Alleen meekijken: ") + (HA.url || ""); return; }
+    if (!sim) { $("klok").textContent = clock.format(new Date()); $("saldo").title = ""; $("saldo").textContent = T("Read-only: ", "Alleen meekijken: ") + (HA.url || ""); return; }
     $("speel").innerHTML = on ? '<svg viewBox="0 0 16 16"><path d="M3 2h4v12H3zM9 2h4v12H9z"/></svg>' : '<svg viewBox="0 0 16 16"><path d="M3 1.5v13L14 8z"/></svg>';
     $("speel").setAttribute("aria-label", on ? T("Pause", "Pauze") : T("Play", "Afspelen"));
     $("speel").disabled = $("nieuw").disabled = !ready();
@@ -203,7 +203,7 @@
     $("klok").textContent = S.t ? clock.format(new Date(HM_NOW())) : "";
     const w = S.twin; $("saldo").replaceChildren();
     if (w && ready()) { const b = (t, v) => { const e = document.createElement("b"); e.textContent = v; $("saldo").append(t, e); };
-      b(T("With HeatMind ", "Met HeatMind "), eur(w.with.cost)); b(T(" · without ", " · zonder "), eur(w.without.cost)); b(w.saved_eur >= 0 ? T(" · saved ", " · bespaard ") : T(" · more ", " · duurder "), eur(Math.abs(w.saved_eur))); $("saldo").append(T(", battery and car counted", ", accu en auto meegerekend")); }
+      b(T("With HeatMind ", "Met HeatMind "), eur(w.with.cost)); b(T(" · without ", " · zonder "), eur(w.without.cost)); b(w.saved_eur >= 0 ? T(" · net saving ", " · netto bespaard ") : T(" · net cost ", " · netto duurder "), eur(Math.abs(w.saved_eur))); $("saldo").title = T("What is still in the battery and the car counts too", "Wat nog in de accu en de auto zit, telt mee"); }
   }
   setInterval(() => { if (ready() && source === "sim") $("klok").textContent = clock.format(new Date(HM_NOW())); }, 200);
 
@@ -211,7 +211,7 @@
   async function take(next) {
     if (source !== "sim") { S = next; return; }
     const was = S, wasReady = ready(); S = next;
-    if (!was.rev && S.speed) speed = S.speed;                  // a house that runs already keeps its speed
+    if (!met) { met = true; if (S.speed) speed = S.speed; }    // a house that runs already keeps its speed
     if (S.error && S.error !== shownError) fault(S.error); shownError = S.error || null;
     if (S.born && S.born !== born && ready()) { born = S.born; drop(); }
     if (ready() && (S.rev !== was.rev || !wasReady)) {
