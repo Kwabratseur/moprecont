@@ -42,7 +42,7 @@ class WhatIfs:
         self.dir, self.library, self.on_end = os.path.join(data_dir, "whatif"), library, on_end
         self.start_path = os.path.join(self.dir, "start.json")
         self.env = {**(env or os.environ), "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"}
-        self.slots = slots or max(1, min(12, (os.cpu_count() or 2) - 1))
+        self.usual = self.slots = slots or max(1, min(12, (os.cpu_count() or 2) - 1))
         self.engines = engines.Engines(data_dir)
         self.lock, self.jobs, self.making, self.closed = threading.RLock(), [], None, False
         self.summary, self.pace = None, 40.0                   # seconds for a simulated day on one core
@@ -150,6 +150,12 @@ class WhatIfs:
             private(path, load(self.start_path))
         return path
 
+    def set_slots(self, slots):
+        """How many run at the same time, None for the usual number; what runs already goes on."""
+        with self.lock:
+            self.slots = slots or self.usual
+            self._pump()
+
     def _pump(self):
         """Start what fits (the caller holds the lock)."""
         busy = sum(j["state"] == "running" for j in self.jobs)
@@ -200,7 +206,8 @@ class WhatIfs:
             job["proc"].stdin.close()
             job["proc"] = None
             shutil.rmtree(folder, ignore_errors=True)
-            left = [j for j in self.jobs if j["group"] == job["group"] and j["state"] in ("queued", "running")]
+            # a stopped group is over when its last process is gone: said once, not once per process
+            left = [j for j in self.jobs if j["group"] == job["group"] and (j["state"] in ("queued", "running") or j.get("proc") is not None)]
             if not left:
                 self._tidy(job["group"])
                 error = next((j["error"] for j in self.jobs if j["group"] == job["group"] and j["error"]), None)

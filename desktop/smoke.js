@@ -38,6 +38,19 @@ async function run(win, picture, say) {
   await ask(`LAB.open("mpc") || true`);
   await until("the control page draws it", `LAB.frames.mpc.contentWindow.document.querySelectorAll("svg").length > 2`, 60);
 
+  // the guide: every step points at something that is there
+  const tour = "HM_TOUR.open(document)";
+  await ask("LAB.guide() && true");
+  await until("the guide opens with its examples", `${tour}.card.querySelectorAll(".lijst")[1].children.length > 5`, 20);
+  await ask(`${tour}.card.querySelector(".lijst button").click() || true`);
+  const steps = await ask(`${tour}.count`);
+  if (!(steps > 8)) throw new Error("the tour of the app has " + steps + " steps");
+  for (let i = 0; i < steps; i++) {
+    await until(`step ${i + 1} of the tour`, `${tour}.k === ${i} && !${tour}.ring.hidden`, 60);
+    await ask(`${tour}.go(${i + 1}) || true`);
+  }
+  await until("the tour ends", `!${tour}`, 10);
+
   // another house, and a Home Assistant with the first one: what is simulated and what is real may never mix
   const whatIf = "LAB.frames.whatif.contentWindow.document", rooms = `LAB.frames.diorama.contentWindow.HM_DIO.app.g.rooms.map(r => r.name).sort().join()`;
   await ask(`LAB.open("diorama") || true`);
@@ -57,7 +70,7 @@ async function run(win, picture, say) {
     await until("a real house shows its own rooms", `LAB.source === "ha" && ${rooms} === ${JSON.stringify(first)}`, 60);
     await until("and says that it is live", `document.body.dataset.bron === "live"`, 20);
     await ask(`LAB.open("whatif") || true`);
-    await until("the page What if offers to take that house", `!!${whatIf}.querySelector("#vraag .btn.primary")`, 30);
+    await until("the page What if offers to take that house", `${whatIf}.querySelector("#vraag button").getAttribute("aria-pressed") === "true" && !!${whatIf}.querySelector("#vraag .btn.primary")`, 30);
     await ask(`${whatIf}.querySelector("#vraag .btn.primary").click() || true`);
     await until("and copies it", `${whatIf}.querySelectorAll(".veld").length > 5`, 90);
   } finally { ha.close(); ha.closeAllConnections(); }
@@ -72,5 +85,12 @@ async function run(win, picture, say) {
   await until("a finished test is reported", `!!document.querySelector(".bericht .primary")`, 60);
   await ask(`document.querySelector(".bericht .primary").click() || true`);
   await until("and shown with its curves", `${library}.querySelectorAll("figure svg path").length > 2`, 60);
+  const settings = "LAB.frames.settings.contentWindow.document";
+  await ask(`LAB.open("settings") || true`);
+  await until("the settings know the connected house", `${settings}.querySelector("#s-ha input").value.startsWith("http://127.0.0.1:")`, 30);
+  await ask(`${settings}.querySelector("#ai-aan").click() || true`);
+  await until("an AI assistant is let in", `${settings}.querySelectorAll("#s-ai .chips button").length === 6 && ${settings}.querySelector("#s-ai pre").textContent.includes("/mcp")`, 30);
+  await ask(`${settings}.querySelector("#ai-aan").click() || true`);
+  await until("and out again", `!${settings}.querySelector("#s-ai pre")`, 30);
   say("ok");
 }

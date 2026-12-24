@@ -3,6 +3,7 @@ import argparse
 import hmac
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -20,7 +21,9 @@ from moprecont import __version__
 from bench.boptest_data import OFFICIAL_EVAL_DAYS, OFFICIAL_IDENT_DAYS, OFFICIAL_RUNS
 from bench.boptest_env import BOPTEST_TAG, LINUX_ONLY, TESTCASES, runs_here
 from bench.boptest_to_contract import convert as convert_boptest_contract
-from bench.mcp_common import DEFAULT_DATA, PROTOCOL_VERSION, ensure_token, token_file
+from bench import mcp_lab
+from bench.mcp_access import Access, at_home, on_this_computer
+from bench.mcp_common import DEFAULT_DATA, PROTOCOL_VERSION, PROTOCOL_VERSIONS, ensure_token, token_file
 from bench.replay_to_contract import convert as convert_contract
 from bench.runtime import boptest_command, replay_command
 from bench.run_registry import (
@@ -363,7 +366,7 @@ class ReplayRunner:
         self.run_slot = threading.BoundedSemaphore(1)
         self.rate_lock = threading.Lock()
         self.audit_lock = threading.Lock()
-        self.calls = deque()
+        self.calls, self.guest_calls = deque(), deque()
         self.busy = None                       # (run_id, process, log) of the BOPTEST run that is busy
         self.stopped = threading.Event()
 
@@ -374,18 +377,21 @@ class ReplayRunner:
             with open(self.audit_path, "a") as f:
                 f.write(json.dumps(rec, allow_nan=False) + "\n")
 
-    def check_rate(self):
-        now = time.monotonic()
+    def check_rate(self, guest=False):
+        now, calls = time.monotonic(), self.guest_calls if guest else self.calls        # an assistant never keeps the app waiting
         with self.rate_lock:
-            while self.calls and now - self.calls[0] > 60:
-                self.calls.popleft()
-            if len(self.calls) >= 30:
+            while calls and now - calls[0] > 60:
+                calls.popleft()
+            if len(calls) >= 30:
                 raise ToolError("rate limit exceeded; retry in a minute")
-            self.calls.append(now)
+            calls.append(now)
 
-    def call(self, name, args):
-        self.check_rate()
+    def call(self, name, args, guest=False):
+        if name != "boptest_progress" or guest:                 # the app asks this every two seconds
+            self.check_rate(guest)
         try:
+            if name in mcp_lab.NAMES:
+                return mcp_lab.call(self.data, name, args)
             if name == "scenarios_list":
                 if args:
                     raise ToolError("scenarios_list takes no arguments")
@@ -414,8 +420,37 @@ class ReplayRunner:
             if name == "runs_compare":
                 return self.registry.compare(validate_runs_compare_args(args))
             raise ToolError(f"unknown tool: {name}")
-        except RegistryError as exc:
+        except (RegistryError, mcp_lab.LabError) as exc:
             raise ToolError(str(exc)) from exc
+
+    def without_names(self, result):
+        """What an assistant gets to see when it should not know how the rooms are called: Room 1, Room 2, and House."""
+        from bench.library import Library, LibraryError
+        from bench.share import Pack
+        library, names, house_names = Library(self.data), [], []
+        ids = [r.get("run_id") for r in [result, *(result.get("runs") or []), *(result.get("variants") or [])] if isinstance(r, dict)]
+        for run_id in filter(None, ids):
+            try:
+                house, case = library._read(run_id, "house.json"), library._read(run_id, "case.json")
+                names += [r["name"] for r in house.get("rooms") or []] + list(((case.get("goals") or {}).get("setpoints") or {}))
+                house_names.append(house.get("name"))
+            except (LibraryError, KeyError, TypeError, AttributeError):
+                continue
+        for house in (result.get("app"), result.get("real")):              # house_get
+            if isinstance(house, dict):
+                names += [r["name"] for r in house["rooms"]]
+                house_names.append(house.get("name"))
+        house_names = sorted({n for n in house_names if n and len(n) > 2}, key=len, reverse=True)
+
+        def values(x):                                                  # a name can be an ordinary word: fields keep theirs
+            if isinstance(x, dict):
+                return {k: values(v) for k, v in x.items()}
+            if isinstance(x, list):
+                return [values(v) for v in x]
+            for name in house_names if isinstance(x, str) else ():
+                x = re.sub(r"(?<!\w)" + re.escape(name) + r"(?!\w)", "House", x)
+            return x
+        return values(Pack(names).clean(result))
 
     def _environment(self):
         env = dict(os.environ)
@@ -714,6 +749,7 @@ class MCPServer(ThreadingHTTPServer):
         super().__init__(address, handler)
         self.runner = runner
         self.token = token
+        self.access = Access(runner.data)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -737,9 +773,11 @@ class Handler(BaseHTTPRequestHandler):
                     "error": {"code": code, "message": message}}, status, headers)
 
     def _origin_ok(self):
-        host = self.headers.get("Host", "")
+        host, caller = self.headers.get("Host", ""), self.client_address[0]
+        if not at_home(caller):                      # the server is never one for the internet
+            return False
         try:
-            if urlparse("http://" + host).hostname not in {"127.0.0.1", "localhost"}:
+            if on_this_computer(caller) and urlparse("http://" + host).hostname not in {"127.0.0.1", "localhost"}:
                 return False
             origin = self.headers.get("Origin")
             if origin:
@@ -751,9 +789,21 @@ class Handler(BaseHTTPRequestHandler):
         return self.headers.get("Sec-Fetch-Site", "same-origin") in {"same-origin", "none"}
 
     def _authenticated(self):
-        authorization = self.headers.get("Authorization", "")
-        scheme, _, token = authorization.partition(" ")
-        return scheme == "Bearer" and hmac.compare_digest(token, self.server.token)
+        """Sets ``guest``: None for the app itself, else what an assistant may do here (see mcp_access)."""
+        scheme, _, token = self.headers.get("Authorization", "").partition(" ")
+        if scheme != "Bearer":                       # Home Assistant only knows an address: the key can be its last part
+            token = urlparse(self.path).path[len("/mcp/"):] if self.path.startswith("/mcp/") else ""
+        here, token = on_this_computer(self.client_address[0]), token.encode("utf-8", "replace")
+        self.guest = None
+        if here and hmac.compare_digest(token, self.server.token.encode()):
+            return True
+        access = self.server.access.now()
+        self.guest = access
+        return bool(access["on"] and access["key"] and (here or access["reach"] == "network") and hmac.compare_digest(token, access["key"].encode()))
+
+    def _tools(self):
+        reader = self.guest is not None and not self.guest["run"]
+        return [t for t in tool_definitions() + mcp_lab.TOOLS if not reader or t["annotations"]["readOnlyHint"]]
 
     def _gate(self):
         if not self._origin_ok():
@@ -775,7 +825,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self._gate():
             return
-        if urlparse(self.path).path != "/mcp":
+        if urlparse(self.path).path != "/mcp" and not self.path.startswith("/mcp/"):
             return self._error(404, "Not found")
         accept = self.headers.get("Accept", "")
         if "application/json" not in accept or "text/event-stream" not in accept:
@@ -792,7 +842,7 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             return self._error(400, f"Invalid request: {exc}")
         method = message["method"]
-        if method != "initialize" and self.headers.get("MCP-Protocol-Version") != PROTOCOL_VERSION:
+        if method != "initialize" and self.headers.get("MCP-Protocol-Version") not in PROTOCOL_VERSIONS:
             return self._error(400, f"MCP-Protocol-Version must be {PROTOCOL_VERSION}", -32602)
         if "id" not in message:
             self.send_response(202)
@@ -806,27 +856,36 @@ class Handler(BaseHTTPRequestHandler):
         if method == "initialize":
             if not isinstance(params.get("protocolVersion"), str):
                 return self._rpc_error(request_id, -32602, "protocolVersion is required")
+            wanted = params["protocolVersion"]
+            client = params.get("clientInfo")
+            if self.guest is not None and isinstance(client, dict):
+                self.server.runner.audit("initialize", "ok", via=str(client.get("title") or client.get("name") or "?")[:60])
             return self._rpc_result(request_id, {
-                "protocolVersion": PROTOCOL_VERSION,
+                "protocolVersion": wanted if wanted in PROTOCOL_VERSIONS else PROTOCOL_VERSION,
                 "capabilities": {"tools": {"listChanged": False}},
-                "serverInfo": {"name": "moprecont", "title": "moprecont offline research", "version": __version__},
-                "instructions": "Synthetic offline runs and bounded result aggregation only; no Home Assistant actuators or live household data.",
+                "serverInfo": {"name": "moprecont", "title": "HeatMind Lab", "version": __version__},
+                "instructions": "HeatMind Lab: a simulated house with the controller of HeatMind. To find out what a change does (battery, panels, insulation, contract, "
+                                "profile, wish), look at the house with house_get, start what_if_run and read what_if_get. boptest_run and replay_run are for research; a long run is "
+                                "in runs_list when it is done. Simulations only: nothing here can change a real house or read it live.",
             })
         if method == "ping":
             return self._rpc_result(request_id, {})
         if method == "tools/list":
-            return self._rpc_result(request_id, {"tools": tool_definitions()})
+            return self._rpc_result(request_id, {"tools": self._tools()})
         if method != "tools/call":
             return self._rpc_error(request_id, -32601, f"Method not found: {method}")
         name = params.get("name")
         args = params.get("arguments") or {}
         if not isinstance(name, str) or not isinstance(args, dict):
             return self._rpc_error(request_id, -32602, "tools/call requires name and object arguments")
-        if name not in {tool["name"] for tool in tool_definitions()}:
+        if name not in {tool["name"] for tool in self._tools()}:
             return self._rpc_error(request_id, -32602, f"Unknown tool: {name}")
         try:
-            result = self.server.runner.call(name, args)
-            self.server.runner.audit(name, "ok", run_id=result.get("run_id"))
+            guest = self.guest
+            result = self.server.runner.call(name, args, **({"guest": True} if guest is not None else {}))
+            if guest is not None and not guest["names"]:
+                result = self.server.runner.without_names(result)
+            self.server.runner.audit(name, "ok", run_id=result.get("run_id"), **({"via": "assistant"} if guest is not None else {}))
             text = json.dumps(result, allow_nan=False)
             return self._rpc_result(request_id, {
                 "content": [{"type": "text", "text": text}],
@@ -857,9 +916,12 @@ class Handler(BaseHTTPRequestHandler):
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="moprecont-mcp")
     parser.add_argument("--port", type=int, default=8766)
-    parser.add_argument("--bind", default="127.0.0.1", choices=["127.0.0.1", "localhost"])
+    parser.add_argument("--bind", default="127.0.0.1", choices=["127.0.0.1", "localhost", "0.0.0.0"],
+                        help="0.0.0.0 lets in who has the key of access.json from the home network, when that is allowed there")
     parser.add_argument("--data", default=DEFAULT_DATA)
     args = parser.parse_args(argv)
+    if args.bind == "0.0.0.0" and not (lambda a: a["on"] and a["reach"] == "network")(Access(args.data).now()):
+        parser.error("argument --bind: invalid choice: '0.0.0.0' as long as access from the home network is off (see access.json)")
     token = ensure_token(args.data)
     runner = ReplayRunner(args.data)
     server = MCPServer((args.bind, args.port), Handler, runner, token)

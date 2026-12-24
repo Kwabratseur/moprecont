@@ -1,6 +1,7 @@
 """What if: a copy that follows the real house, changes that are checked, a longer past, and the queue of variants."""
 import json
 import os
+import re
 import shutil
 import sys
 import threading
@@ -16,8 +17,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 
 from bench import houses, local_house as lh, real_house as rh, replay, what_if as W  # noqa: E402
+from bench.boptest_env import TESTCASES  # noqa: E402
 from bench.ha_source import HAError, HomeAssistant  # noqa: E402
 from bench.library import Library  # noqa: E402
+from bench.scenarios import list_scenarios  # noqa: E402
 from bench.what_if_ui import WhatIfs  # noqa: E402
 from moprecont import __version__  # noqa: E402
 from moprecont.publish import model_json_payload  # noqa: E402
@@ -324,6 +327,7 @@ def test_stopping_and_closing(desk):
     waiting = next(j["id"] for j in desk.queue() if j["state"] == "queued")
     assert desk.stop(job=waiting) == 1 and desk.stop(group="other") == 0 and desk.stop(group=group) == 5
     until(lambda: all(p.poll() is not None for p in procs) and desk.ended)
+    assert len(desk.ended) == 1                                                  # one message, not one for every process that stops
     assert {j["state"] for j in desk.queue()} == {"stopped"} and not desk.library.list()["runs"] and not os.listdir(desk.dir)
 
 
@@ -345,3 +349,24 @@ def test_the_page_is_valid_and_knows_every_field():
         assert name + ":" in page
     for kind in W.CONTRACTS:
         assert kind + ":" in page
+
+
+def test_the_examples_of_the_app_ask_what_exists():
+    """The guide starts tests with one click: every field, contract and profile in it must be one the program takes."""
+    with open(os.path.join(ROOT, "bench", "app.html"), encoding="utf-8") as fh:
+        page = fh.read()
+    part = page[page.index("const EXAMPLES = ["):page.index("const takes =")]
+    fields = set(re.findall(r"[{,] (\w+): (?:\[|known|real|h\.)", part.replace("({", "{")))
+    assert fields == {"battery_kwh", "contract", "pv_kwp", "insulation", "wish_k", "profile", "engine"}
+    with open(os.path.join(ROOT, "bench", "whatif.html"), encoding="utf-8") as fh:
+        form = fh.read()
+    for key in fields:
+        assert f'key: "{key}"' in form
+    kinds = [k.replace('"', "").split(", ") for k in re.findall(r"contract: real\(\) \? \[(.*?)\] : \[(.*?)\]", part)[0]]
+    assert "dynamic" not in kinds[1]                                     # the house in the app has market prices already
+    for kind in kinds[0] + kinds[1]:
+        assert kind in W.CONTRACTS
+    for name in re.findall(r"profile: \[(.*?)\]", part)[0].replace('"', "").split(", "):
+        assert name in lh.CONTROLS["select.mpc_heating_profiel"][1]["options"]
+    building = re.search(r'testcase: "(\w+)", scenario: "(\w+)"', page)
+    assert building[2] in list_scenarios() and building[1] in TESTCASES

@@ -74,13 +74,13 @@
   async function versions() {
     try { const d = await json("/api/whatif/engines"); error = d.error || ""; ENGINES[d.now] = d.now; for (const v of d.versions) ENGINES[v.name] = v.name; } catch (e) { error = e.message; } order();
   }
-  let S = null, runs = [], V = {}, P = { buy: .28, low: .24, sell: .05 }, from = null, way = "ahead", days = 2, name = "", scenario = "", error = "", shown = Q.get("group"), told = "";
+  let S = null, runs = [], V = {}, P = { buy: .28, low: .24, sell: .05 }, from = null, auto = false, way = "ahead", days = 2, name = "", scenario = "", error = "", shown = Q.get("group"), told = "";
   try { const old = JSON.parse(store.get("lab_whatif") || "{}"); V = old.V || {}; P = { ...P, ...old.P }; days = old.days || 2; from = old.from || null; way = old.way || way; } catch (e) { /* the first time */ }
-  const save = () => store.set("lab_whatif", JSON.stringify({ V, P, days, from, way }));
+  const save = () => store.set("lab_whatif", JSON.stringify({ V, P, days, from: auto ? null : from, way }));
 
   const origin = () => from === "app" ? { house: S.house, controls: {} } : S.start;
   const text = (f, v) => f.options ? f.options[v] || v : `${f.sign && v > 0 ? "+" : ""}${plain(v)} ${f.unit}`;
-  const phrase = (f, v) => f.key === "contract" ? { net: T("net metering", "salderen"), dynamic: T("dynamic contract", "dynamisch contract"), fixed: T("fixed price", "vaste prijs"), day_night: T("day and night tariff", "dag- en nachttarief"), same: "" }[v] : f.key === "battery_mode" || f.key === "profile" ? text(f, v) : f.key === "insulation" ? T("insulation ", "isolatie ") + text(f, v).toLowerCase() : f.key === "engine" ? T("version ", "versie ") + v : f.key === "wish_k" ? text(f, v) : `${f.name.toLowerCase()} ${text(f, v)}`;
+  const phrase = (f, v) => f.key === "contract" ? { net: T("net metering", "salderen"), dynamic: T("dynamic contract", "dynamisch contract"), fixed: T("fixed price", "vaste prijs"), day_night: T("day and night tariff", "dag- en nachttarief"), same: "" }[v] : f.key === "battery_mode" || f.key === "profile" ? text(f, v) : f.key === "insulation" ? T("insulation ", "isolatie ") + text(f, v).toLowerCase() : f.key === "engine" ? T("version ", "versie ") + v : f.key === "wish_k" ? text(f, v) : v === 0 && f.key === "battery_kwh" ? T("no battery", "zonder accu") : v === 0 && f.key === "pv_kwp" ? T("no solar panels", "zonder zonnepanelen") : `${f.name.toLowerCase()} ${text(f, v)}`;
   function variants() {                                     // every combination of what was filled in
     const o = origin(); if (!o) return [];
     const used = FIELDS.filter(f => (V[f.key] || []).length && (!f.only || f.only(o)));
@@ -117,7 +117,7 @@
   }
   function order() {
     if (!S) return;
-    if (!from) from = S.connected || S.start ? "real" : "app";
+    if (!from || auto) { auto = true; from = S.connected || S.start ? "real" : "app"; }      // until you choose: your own house as soon as there is one
     const o = origin(), box = $("vraag"), focus = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.key : null, top = box.scrollTop, real = from !== "app";
     const most = !real ? 30 : way === "back" ? (S.start ? S.start.back_days : 1) : 7; const least = Math.min(1, most); days = Math.max(least, Math.min(days, most));
     const when = real ? [chips({ ahead: T("The coming days", "De komende dagen"), back: T("The past days again", "De afgelopen dagen opnieuw") }, v => v === way, v => { way = v; })] : [];
@@ -133,7 +133,7 @@
         else if (now != null && f.key !== "contract") row.append(el("small", { textContent: T("now ", "nu ") + text(f, now) })); return row; }
       const input = el("input", { type: "text", inputMode: "decimal", placeholder: T("for example ", "bijvoorbeeld ") + f.hint, value: mine.map(plain).join("  "), onchange: e => { try { V[f.key] = numbers(f, e.target.value); error = ""; } catch (err) { error = err.message; } save(); order(); }, aria: { label: `${f.name} (${f.unit})` } }); input.dataset.key = f.key;
       return el("div", { className: "veld" }, el("span", { textContent: f.name }), input, el("small", { textContent: f.help || `${T("now ", "nu ")}${plain(now)} ${f.unit}` })); });
-    box.replaceChildren(el("section", {}, el("h2", { textContent: T("Which house", "Welk huis") }), chips({ real: T("My real house", "Mijn echte huis"), app: T("The house in this app", "Het huis in deze app") }, v => v === from, v => { from = v; }), ...(real ? realHouse() : [el("p", { textContent: `${S.house.name}, ${S.house.rooms.length} ${T("rooms", "ruimtes")}. ${T("You choose it on the page House.", "Je kiest het op de pagina Huis.")}` })])),
+    box.replaceChildren(el("section", {}, el("h2", { textContent: T("Which house", "Welk huis") }), chips({ real: T("My real house", "Mijn echte huis"), app: T("The house in this app", "Het huis in deze app") }, v => v === from, v => { from = v; auto = false; }), ...(real ? realHouse() : [el("p", { textContent: `${S.house.name}, ${S.house.rooms.length} ${T("rooms", "ruimtes")}. ${T("You choose it on the page House.", "Je kiest het op de pagina Huis.")}` })])),
       ...(o ? [el("section", {}, el("h2", { textContent: T("Which days", "Welke dagen") }), ...when, el("div", { className: "naast" }, long, el("span", { className: "dim", textContent: real ? T(`days, at most ${num(most, most % 1 ? 2 : 0)}`, `dagen, hoogstens ${num(most, most % 1 ? 2 : 0)}`) : T("days", "dagen") }), real ? null : season)),
         el("section", {}, el("h2", { textContent: T("What if…", "Wat als…") }), el("p", { style: "margin-bottom:10px", textContent: T("Fill in what you want to try. Several values, with a space between them, become variants next to each other.", "Vul in wat je wilt proberen. Meer waarden, met een spatie ertussen, worden varianten naast elkaar.") }), ...rows),
         el("section", { id: "voet" })] : []));
@@ -161,7 +161,7 @@
   const WAY = { ahead: T("coming", "komende"), back: T("past", "afgelopen"), free: "" };
   function draw() {
     if (!S) return; const list = groups(), box = $("antwoord"), g = list.find(x => x.id === shown) || list[0], top = box.scrollTop;
-    if (!g) { box.replaceChildren(el("p", { textContent: T("Results come here. HeatMind plans every quarter of an hour for a copy of your house, once as it is and once for every variant, with the same weather and people.", "Hier komen de uitkomsten. HeatMind plant elk kwartier voor een kopie van je huis, één keer zoals het is en één keer voor elke variant, met hetzelfde weer en dezelfde bewoners.") })); return; }
+    if (!g) { box.replaceChildren(app && app.guide ? el("p", {}, btn(T("Start with an example", "Begin met een voorbeeld"), () => app.guide(), "btn primary")) : "", el("p", { textContent: T("Results come here. HeatMind plans every quarter of an hour for a copy of your house, once as it is and once for every variant, with the same weather and people.", "Hier komen de uitkomsten. HeatMind plant elk kwartier voor een kopie van je huis, één keer zoals het is en één keer voor elke variant, met hetzelfde weer en dezelfde bewoners.") })); return; }
     shown = g.id; const house = S.start && S.start.house;
     g.now = g.way !== "free" && house && !g.rows.some(r => r.run && r.run.shared) ? Object.fromEntries(FIELDS.filter(f => f.key !== "contract").map(f => [f.key, f.now(S.start)])) : null; const ref = g.rows.find(r => r.reference), base = ref && ref.run ? net(ref.run.metrics.mpc) : null, others = g.rows.filter(r => !r.reference), open = g.rows.filter(r => r.job && (r.state === "queued" || r.state === "running"));
     const value = r => r.run && r.run.metrics ? net(r.run.metrics.mpc) : null, diff = r => base == null || value(r) == null ? null : value(r) - base; others.sort((a, b) => (diff(a) ?? 1e9) - (diff(b) ?? 1e9)); const scale = Math.max(.01, ...others.map(r => Math.abs(diff(r) || 0)));
@@ -217,7 +217,12 @@
     timer = setTimeout(poll, S && (S.queue.some(j => j.state === "running") || S.making && S.making.state === "busy") ? 1500 : 5000);
   }
   $("vraag").onsubmit = e => e.preventDefault();
-  window.WATALS = { show: async group => { shown = group; await library(); draw(); }, refresh: poll };
+  // a ready-made question: the form shows what is asked, so it is easy to change a number and ask again
+  async function example(make) {
+    while (!S) await new Promise(go => setTimeout(go, 100));
+    const x = make(origin() ? origin().house : S.house, S); V = x.V; from = x.from; auto = false; way = x.way || "ahead"; days = x.days; name = x.name; scenario = ""; error = ""; save(); order(); await start(); return !error;
+  }
+  window.WATALS = { example, show: async group => { shown = group; await library(); draw(); }, refresh: poll };
   poll();
 })();
 </script>

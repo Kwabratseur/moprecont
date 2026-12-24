@@ -73,6 +73,29 @@ def test_without_a_token_the_plan_still_shows(ha, tmp_path):
     assert source.file("states.json") == {} and source.file("mpc.json")
 
 
+def test_the_stored_token_never_goes_to_another_address(ha, tmp_path):
+    """On the settings page an empty token means: keep the one there is."""
+    source = HomeAssistant(str(tmp_path))
+    source.connect({"url": ha.url, "token": TOKEN})
+    assert source.connect({"url": ha.url, "keep": True})["token"] is True
+    ha.seen.clear()
+    with pytest.raises(HAError, match="another address"):
+        source.connect({"url": ha.url.replace("127.0.0.1", "localhost"), "keep": True})
+    assert not ha.seen and source.status()["url"] == ha.url
+    assert source.connect({"url": ha.url})["token"] is False                     # without keep an empty one is none
+
+
+def test_check_tells_whether_it_works_now(ha, tmp_path):
+    source = HomeAssistant(str(tmp_path))
+    with pytest.raises(HAError, match="not connected"):
+        source.check()
+    source.connect({"url": ha.url, "token": TOKEN})
+    assert source.check() == {"connected": True, "url": ha.url, "token": True, "generated": None, "zones": 1}
+    source.cfg["token"] = "withdrawn"
+    with pytest.raises(HAError):
+        source.check()
+
+
 def test_only_a_working_connection_is_kept(ha, tmp_path):
     source = HomeAssistant(str(tmp_path), timeout=2)
     for raw in ({"url": ha.url, "token": "wrong"}, {"url": "http://127.0.0.1:9"}, {"url": "ftp://x"}, {"url": ""}, {},

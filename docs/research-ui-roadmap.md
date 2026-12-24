@@ -8,6 +8,7 @@ What HeatMind Lab (the app) and its research page get, in the order they are bui
 | 1 | One library for all tests | in 1.22.0 |
 | 2 | Your real house as the starting point | in 1.23.0 |
 | 3 | More at the same time | in 1.24.0 |
+| 4 | A guide, with examples that start with one click | in 1.25.0 |
 
 ## Step 0: your own house, or another one
 
@@ -51,6 +52,23 @@ What HeatMind Lab (the app) and its research page get, in the order they are bui
 - Share a test, a comparison or a what-if group as one file. Rooms are numbered, the house has no name, and your note,
   the log and what the sensors measured stay at home. A file with a name still in it is refused. Somebody else opens it
   in their library, compares it and runs it again.
+
+## Step 4: a guide, with examples
+
+- A tour along every tab that points at the real controls, offered once and always behind the button **Guide**.
+- Questions people really have (battery, contract, panels or insulation, a degree lower, profile, version of the
+  controller) as examples. One click fills in the page What if and starts it on your own house, or on the house in the app.
+- Three short cards tell how the question was asked and how to read the answer.
+- The tours of Diorama and Control are the same ones as in Home Assistant: they come with heatmind-dashboard.
+
+## Step 5: settings, and an AI assistant that works along
+
+- A tab **Settings**: Home Assistant with its address and access token, AI assistants, and the program itself (language,
+  how many houses at the same time, where the data is).
+- The MCP server of the app can be opened for an AI assistant, with its own key, only reading or also starting tests,
+  and only from this computer or also from the home network. Off until it is switched on.
+- Tools to look at the house and to ask What if, so that an assistant answers a question the way the page does.
+- `moprecont-app --mcp` for programs that start their own servers, such as the Claude app.
 
 ## Agreements
 

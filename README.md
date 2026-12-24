@@ -201,6 +201,11 @@ HeatMind Lab is this research environment and the HeatMind pages in one window, 
 needs no Home Assistant and no Python: a house is simulated on your own computer, and the same engine that runs in
 Home Assistant steers it.
 
+- **Guide**, at the top right, is the place to start. It has a tour along every tab (about three minutes) and examples
+  that start with one click: *Is a bigger battery worth it?*, *Which energy contract fits my house?*, *Solar panels or
+  insulation first?*, *What does one degree cooler save?*, this version against the previous one, and an official BOPTEST
+  building. An example fills in the page What if and starts it, so you see how to ask your own question. The question mark
+  on the pages Diorama and Control opens a tour of that page.
 - **Diorama** and **Control** are the pages of [heatmind-dashboard](https://github.com/Kwabratseur/heatmind-dashboard),
   on the simulated house. Every control works: the engine plans again and the house follows.
 - **Twin** shows the same house twice, with the same weather, people and prices: with HeatMind and with the normal
@@ -252,7 +257,8 @@ moprecont-app --get-pages      # once: the HeatMind pages, a pinned version with
 moprecont-app
 ```
 
-What comes next is in the [roadmap of the research UI](docs/research-ui-roadmap.md).
+The HeatMind wiki has a page that walks through [the examples and how to read the results](https://github.com/Kwabratseur/HeatMind/wiki/HeatMind-Lab).
+What was built, step by step, is in the [roadmap of the research UI](docs/research-ui-roadmap.md).
 
 What to know about the simulated house (`bench/local_house.py`, `bench/houses.py`):
 
@@ -265,11 +271,28 @@ What to know about the simulated house (`bench/local_house.py`, `bench/houses.py
 - BOPTEST buildings are compiled for Linux on x86-64. On Windows and macOS everything else works, and a BOPTEST run
   says why it cannot start.
 
+### Let an AI assistant work with HeatMind Lab
+
+The tab **Settings** of the app has a switch *Access for AI assistants*. With it on, Claude Code, the Claude app, an
+editor or Home Assistant can use the app over MCP: look at the simulated house (`house_get`), ask what a larger battery
+or another contract would do (`what_if_run`, `what_if_get`), start replays and BOPTEST tests, and read the library. The
+page gives every program its own ready-made line to paste.
+
+- It is off until you switch it on. Everything stays a simulation: there is no tool that reads or changes a real house.
+- An assistant has a key of its own, separate from the one the app uses, and it can be replaced at any time. You choose
+  whether it may start tests and whether it sees the names of rooms; without that it gets Room 1, Room 2 and so on.
+- Only programs on this computer get in, unless you allow the home network, which Home Assistant on another device
+  needs. Addresses on the internet are refused, also with the key. That connection is not encrypted.
+- Over HTTP the address is `http://127.0.0.1:8766/mcp` with `Authorization: Bearer <key>`, or `…/mcp/<key>` for a
+  program that only takes an address. A program that starts its own servers runs `moprecont-app --data <folder> --mcp`.
+
+The wiki explains it step by step: [HeatMind Lab](https://github.com/Kwabratseur/HeatMind/wiki/HeatMind-Lab#let-an-ai-assistant-work-with-it).
+
 ### Local MCP research server
 
-The replay extra also installs an authenticated MCP 2025-11-25 Streamable HTTP server. It exposes
+The replay extra also installs an authenticated MCP Streamable HTTP server (2025-11-25 and 2025-06-18). It exposes
 `scenarios_list`, `replay_run`, `boptest_run`, `boptest_sweep`, `boptest_progress`, `boptest_stop`, `runs_list`, `run_get` and
-`runs_compare`, and returns contract-v1.1 artifacts. Both BOPTEST tools additionally require the
+`runs_compare` (with the app open also `house_get`, `what_if_run` and `what_if_get`), and returns contract-v1.1 artifacts. Both BOPTEST tools additionally require the
 bench extra and FMU runtime dependencies. The server does not connect to Home Assistant or expose live household data.
 
 ```bash
@@ -302,7 +325,8 @@ not realized savings, and shared-temperature replay runs never produce a counter
 delta. Legacy runs without a manifest can be inspected and compared individually, but are not
 aggregated because their exact case definition cannot be established.
 
-The server binds only to `127.0.0.1`/`localhost` (default port 8766), validates Origin/Host and
+The server binds only to `127.0.0.1`/`localhost` (default port 8766) unless the home network is allowed in the
+settings of the app, validates Origin/Host and
 requires a bearer token. The token is generated in `<data>/mcp_token` with owner-only permissions;
 keep that file private. Runs and a token-free audit log are stored under `<data>`. The default limits
 are one offline run at a time, 30 tool calls per minute, five minutes and two simulated days per
@@ -312,8 +336,8 @@ BOPTEST tools allowlist the existing cases, scenarios and step sizes; their firs
 the pinned FMU. A failed gate
 returns a completed report with `ok: false` and `gate.passed: false`, so its artifacts remain
 inspectable. The bundled client waits up to 1250 seconds for these synchronous calls; other MCP
-clients may need a longer timeout. This is a loopback server for local clients and tests, not a
-public tunnel or a hosted Studio connector.
+clients may need a longer timeout: the test goes on without them and ends up in `runs_list`. This is a server for
+local clients and tests, not a public tunnel or a hosted Studio connector.
 
 ## Releasing
 

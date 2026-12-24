@@ -96,6 +96,10 @@ class HomeAssistant:
         if not isinstance(token, str) or len(token) > 2000 or not token.isascii() or any(c.isspace() for c in token.strip()):
             raise HAError("this is not an access token")
         cfg = {"url": clean_url(raw.get("url")), "token": token.strip()}
+        if raw.get("keep") is True and not cfg["token"] and self.cfg and self.cfg["token"]:
+            if cfg["url"] != self.cfg["url"]:                       # never send the stored token to another address
+                raise HAError("this is another address: fill in the access token again")
+            cfg["token"] = self.cfg["token"]
         plan = self._get(cfg, "/local/house/mpc.json")
         if not isinstance(plan, dict) or not plan.get("zones"):
             raise HAError("HeatMind has not published a plan yet")
@@ -107,6 +111,18 @@ class HomeAssistant:
         os.replace(self.path + ".tmp", self.path)
         self.cfg = cfg
         return self.status()
+
+    def check(self):
+        """Whether Home Assistant answers now: how old its plan is, and whether it takes the token."""
+        cfg = self.cfg
+        if cfg is None:
+            raise HAError("not connected to Home Assistant")
+        plan = self._get(cfg, "/local/house/mpc.json")
+        if not isinstance(plan, dict):
+            raise HAError("HeatMind has not published a plan yet")
+        if cfg["token"]:
+            self._get(cfg, "/api/", auth=True)
+        return {**self.status(), "generated": plan.get("generated"), "zones": len(plan.get("zones") or [])}
 
     def disconnect(self):
         self.cfg = None
