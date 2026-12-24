@@ -304,5 +304,9 @@ def test_the_page_is_valid_and_knows_every_reason():
     node = shutil.which("node")
     if node is None:
         pytest.skip("node is only needed for the inline UI checks")
+    share = re.search(r"^  const shareable = (.*);$", page, re.M).group(1)                            # an export leaves out the house and its rooms
+    subprocess.run([node, "-e", f"""const LABEL = {{ "house.battery_kwh": 1, "house.name": 1 }}, f = {share};
+const out = JSON.stringify(f({{ runs: [{{ id: "a", house: "My house" }}], unfair: [[]], differs: ["house.battery_kwh", "house.name", "house.Parlour.area", "goals.setpoints.Parlour"].map(key => ({{ key, values: [1, 2] }})) }}, {{ series: {{}} }}));
+if (/Parlour|My house|house.name/.test(out) || !out.includes("battery_kwh")) throw new Error(out);"""], check=True, timeout=30)
     for script in re.findall(r"<script>(.*?)</script>", page, re.S):
         subprocess.run([node, "-e", f"new Function({json.dumps(script)})"], check=True, timeout=30)
