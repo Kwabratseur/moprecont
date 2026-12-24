@@ -36,6 +36,7 @@ import zipfile
 import numpy as np
 
 from bench.boptest_data import K0, PRICES, Resources
+from bench.fetch import patiently
 
 BOPTEST_TAG = "v0.9.0"
 FMU_URL = ("https://raw.githubusercontent.com/ibpsa/project1-boptest/"
@@ -238,7 +239,7 @@ def _preload_libs(lib_dir):
 def _download(url, target, what):
     """Fetch one file; a failure says what could not be fetched, from where, and that the test can run again."""
     try:
-        urllib.request.urlretrieve(url, target)
+        patiently(lambda: urllib.request.urlretrieve(url, target))
     except OSError as err:                                  # URLError, HTTPError, a time-out, a broken connection
         raise RuntimeError(f"could not download {what} from {urllib.parse.urlsplit(url).hostname}: "
                            f"{getattr(err, 'reason', None) or err}. It is needed once; check the connection and run "

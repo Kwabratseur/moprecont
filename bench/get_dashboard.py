@@ -11,16 +11,15 @@ import argparse
 import hashlib
 import re
 import sys
-import time
 from pathlib import Path
-from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
+
+from bench.fetch import patiently
 
 VERSION = "v1.20.1"
 SHA256 = "a50a734973f988203a10048e6c421c0311c8faa08f87e8ed7013cf8f2f96921e"
 URL = "https://raw.githubusercontent.com/Kwabratseur/heatmind-dashboard/{version}/heatmind-dashboard.js"
 NAME = "heatmind-dashboard.js"
-WAITS = (2, 5, 15, 30)                         # seconds before another try, when the server is busy
 TARGET = Path(__file__).resolve().parent / "web" / NAME
 
 
@@ -29,16 +28,8 @@ def digest(body):
 
 
 def fetch(url):
-    """The file at ``url``; a server that is busy or out of reach for a moment gets another try."""
-    for wait in (*WAITS, None):
-        try:
-            with urlopen(url, timeout=60) as response:
-                return response.read()
-        except (URLError, ConnectionError, TimeoutError) as exc:
-            if wait is None or (isinstance(exc, HTTPError) and exc.code < 500 and exc.code != 429):
-                raise
-            print(f"{exc}; again in {wait} s", flush=True)
-            time.sleep(wait)
+    with urlopen(url, timeout=60) as response:
+        return response.read()
 
 
 def main(argv=None):
@@ -54,7 +45,7 @@ def main(argv=None):
         if args.target.is_file() and digest(args.target.read_bytes()) == SHA256:
             print(f"{args.target} is already {VERSION}")
             return 0
-        body = fetch(URL.format(version=VERSION))
+        body = patiently(lambda: fetch(URL.format(version=VERSION)))
         if digest(body) != SHA256:
             raise SystemExit(f"The download is not heatmind-dashboard {VERSION}: sha256 {digest(body)}")
     args.target.parent.mkdir(parents=True, exist_ok=True)
