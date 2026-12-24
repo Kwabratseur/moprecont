@@ -138,7 +138,9 @@ def unpack(library, raw):
     made, groups = [], {}
     try:
         for test in tests:
-            made.append(_one(library, test, groups))
+            run_id = uuid.uuid4().hex[:16]
+            with library.storing(run_id):
+                made.append(_one(library, run_id, test, groups))
     except BaseException as exc:
         for run_id in made:
             shutil.rmtree(library._dir(run_id), ignore_errors=True)
@@ -148,7 +150,7 @@ def unpack(library, raw):
     return made
 
 
-def _one(library, test, groups):
+def _one(library, run_id, test, groups):
     given, steps = test["manifest"], test["steps"]
     if given.get("kind") not in ("replay", "twin", "boptest") or given.get("status") not in ("complete", "stopped") or not isinstance(given.get("config"), dict):
         raise LibraryError("this file holds a kind of test this app does not know")
@@ -157,7 +159,6 @@ def _one(library, test, groups):
     _plain({k: test.get(k) for k in ("manifest", "report", "case", "meta")})
     house = houses.normalize({k: v for k, v in test["house"].items() if k != "id"}) if test.get("house") else None
     case = simcase.normalize_case(test["case"]) if test.get("case") else None
-    run_id = uuid.uuid4().hex[:16]
     folder = os.path.join(str(library.registry.runs), run_id)
     os.mkdir(folder)
     try:

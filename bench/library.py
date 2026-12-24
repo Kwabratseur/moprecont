@@ -8,6 +8,7 @@ A replay used to be overwritten by the next one. Now a finished replay is kept, 
 replaced as well, once it simulated a day.
 """
 import copy
+import functools
 import json
 import math
 import os
@@ -15,6 +16,7 @@ import re
 import shutil
 import threading
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 
 from bench import houses
@@ -36,6 +38,16 @@ METRICS = {"cost": "cost_eur", "energy": "energy_kwh", "kwh": "kwh", "cold": "kh
 
 class LibraryError(ValueError):
     pass
+
+
+def _whole(store):
+    """Gives ``store`` the id of a new test, which is only in the list once all of it is stored."""
+    @functools.wraps(store)
+    def keep(self, *args, **kwargs):
+        run_id = uuid.uuid4().hex[:16]
+        with self.storing(run_id):
+            return store(self, run_id, *args, **kwargs)
+    return keep
 
 
 def now():
@@ -82,6 +94,7 @@ class Library:
         self.registry = RunRegistry(data_dir)
         self.lock = threading.Lock()
         self.cache = {}
+        self.half = set()                    # ids of tests that are being stored now
         self.since = now()
         self.busy = lambda: set()            # ids of tests that run now; the server knows
 
@@ -110,8 +123,19 @@ class Library:
         path = os.path.join(self._dir(run_id), "live.jsonl")
         return path if os.path.isfile(path) and not os.path.islink(path) else None
 
+    @contextmanager
+    def storing(self, run_id):
+        """Leave a test out of the list meanwhile: without its last file, run.json, it looked like a failed one."""
+        self.half.add(run_id)
+        try:
+            yield
+        finally:
+            self.half.discard(run_id)
+
     def _ids(self):
-        return [p.name for p in self.registry.runs.iterdir() if RUN_ID_RE.fullmatch(p.name) and not p.is_symlink() and p.is_dir()]
+        half = set(self.half)                # first, so one that is ready while we look is only later in the list
+        return [p.name for p in self.registry.runs.iterdir()
+                if RUN_ID_RE.fullmatch(p.name) and p.name not in half and not p.is_symlink() and p.is_dir()]
 
     # ------------------------------------------------------------------ the list
     def card(self, run_id):
@@ -216,16 +240,16 @@ class Library:
         return {"ids": ids}
 
     # ------------------------------------------------------------------ keep what was simulated
-    def _new(self, kind, case_name, config, created_at=None):
-        run_id = uuid.uuid4().hex[:16]
+    def _new(self, run_id, kind, case_name, config, created_at=None):
         folder = os.path.join(str(self.registry.runs), run_id)
         os.mkdir(folder)
         files = {"manifest": "run.json", "report": "report.json", "contract": "contract.jsonl"}
-        return run_id, folder, {"manifest_version": 1, "run_id": run_id, "kind": kind, "status": "running", "case_name": case_name,
-                                "engine_version": __version__, "created_at": created_at or now(), "config": config,
-                                "files": {k: f"runs/{run_id}/{v}" for k, v in files.items()}}
+        return folder, {"manifest_version": 1, "run_id": run_id, "kind": kind, "status": "running", "case_name": case_name,
+                        "engine_version": __version__, "created_at": created_at or now(), "config": config,
+                        "files": {k: f"runs/{run_id}/{v}" for k, v in files.items()}}
 
-    def keep_replay(self, live, out, log, settings, case, house, status, created_at=None, name=""):
+    @_whole
+    def keep_replay(self, run_id, live, out, log, settings, case, house, status, created_at=None, name=""):
         """Store a replay that ended: ``status`` is complete, stopped or failed. Returns its id, None when there
         was less than a day to keep."""
         last = _read_feed(live)
@@ -235,7 +259,7 @@ class Library:
         config = {**settings, "thermal": bool(settings.get("thermal")), "outlook": bool(settings.get("outlook"))}
         if status == "stopped":
             config["days_done"] = round(done_s / 86400.0, 3)
-        run_id, folder, manifest = self._new("replay", settings.get("scenario") or "synthetic_year", config, created_at)
+        folder, manifest = self._new(run_id, "replay", settings.get("scenario") or "synthetic_year", config, created_at)
         try:
             write_json(os.path.join(folder, "case.json"), case)
             if house:
@@ -269,7 +293,8 @@ class Library:
             self.about(run_id, name=name[:MAX_NAME])
         return run_id
 
-    def keep_twin(self, twin, status, house, controls=None, name="", what_if=None, measured=None, engine=None):
+    @_whole
+    def keep_twin(self, run_id, twin, status, house, controls=None, name="", what_if=None, measured=None, engine=None):
         """Store what the simulated house of the app lived through since its start, or the result of a "what if":
         ``what_if`` holds {group, group_name, label, reference, way, start, change}."""
         keys, rows = twin.get("keys") or [], twin.get("rows") or []
@@ -284,7 +309,7 @@ class Library:
         if what_if:
             change = what_if.get("change") or {}
             config.update(way=what_if["way"], start=what_if.get("start"), contract=change.get("contract") or {"kind": "same"}, wish_k=change.get("wish_k", 0.0))
-        run_id, folder, manifest = self._new("twin", status.get("scenario") or ("real_house" if config.get("start") else "dutch_market"), config)
+        folder, manifest = self._new(run_id, "twin", status.get("scenario") or ("real_house" if config.get("start") else "dutch_market"), config)
         manifest["engine_version"] = engine or __version__
         if what_if:
             manifest["what_if"] = {k: what_if.get(k) for k in ("group", "group_name", "label", "reference", "way", "change")}

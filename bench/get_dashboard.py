@@ -14,6 +14,8 @@ import sys
 from pathlib import Path
 from urllib.request import urlopen
 
+from bench.fetch import patiently
+
 VERSION = "v1.20.1"
 SHA256 = "a50a734973f988203a10048e6c421c0311c8faa08f87e8ed7013cf8f2f96921e"
 URL = "https://raw.githubusercontent.com/Kwabratseur/heatmind-dashboard/{version}/heatmind-dashboard.js"
@@ -23,6 +25,11 @@ TARGET = Path(__file__).resolve().parent / "web" / NAME
 
 def digest(body):
     return hashlib.sha256(body).hexdigest()
+
+
+def fetch(url):
+    with urlopen(url, timeout=60) as response:
+        return response.read()
 
 
 def main(argv=None):
@@ -38,8 +45,7 @@ def main(argv=None):
         if args.target.is_file() and digest(args.target.read_bytes()) == SHA256:
             print(f"{args.target} is already {VERSION}")
             return 0
-        with urlopen(URL.format(version=VERSION), timeout=60) as response:
-            body = response.read()
+        body = patiently(lambda: fetch(URL.format(version=VERSION)))
         if digest(body) != SHA256:
             raise SystemExit(f"The download is not heatmind-dashboard {VERSION}: sha256 {digest(body)}")
     args.target.parent.mkdir(parents=True, exist_ok=True)
