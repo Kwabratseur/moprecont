@@ -527,9 +527,11 @@ def states_at(eng, now, Y, i, step_s, goals, case=None):
             eng.cfg["extras"].pop("ev", None)
     ev_config = eng.cfg["extras"].get("ev") or {"volt": 230.0, "phases": 3, "max_a": 16.0}
     hours = [time.strftime("%Y-%m-%dT%H:00:00+00:00", time.gmtime(now + 3600 * k)) for k in range(48)]
-    pf = [{"time": h, "value": round(float(Y["price"][min(i + k, len(Y["price"]) - 1)]), 4)} for k, h in enumerate(hours)]
-    wf = [{"datetime": h, "temperature": round(float(Y["t_out"][min(i + k, len(Y["t_out"]) - 1)]), 2), "wind_speed": 12}
-          for k, h in enumerate(hours)]
+    # the step in which each of those hours begins (the present hour began up to three quarters ago)
+    first = i - int(round(now % 3600 / step_s))
+    at = [min(max(first + int(round(3600 * k / step_s)), 0), len(Y["price"]) - 1) for k in range(len(hours))]
+    pf = [{"time": h, "value": round(float(Y["price"][j]), 4)} for j, h in zip(at, hours)]
+    wf = [{"datetime": h, "temperature": round(float(Y["t_out"][j]), 2), "wind_speed": 12} for j, h in zip(at, hours)]
     hp_off = bool(Y["hp_off"][i])
     sp = goals["setpoints"]
     indoor = float(Y["indoor_temp"][i]) if case["devices"]["cooling"]["enabled"] else 21.0

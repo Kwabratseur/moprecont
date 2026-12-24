@@ -431,3 +431,78 @@ def learning_payload(track):
             "master_gate": track.get("master_gate"), "fan_fit": track.get("fan_fit"),
             "probes": [{"zone": k, "delta_k": v.get("delta_k")} for k, v in probes.items()],
             "rmse_1h_mean": track.get("rmse_1h_mean"), "rmse_1h_n": track.get("rmse_1h_n")}
+
+
+MODEL_SCHEMA = 1
+
+
+def _plain(value):
+    """numpy to plain numbers, NaN and infinity to None: what JSON can hold."""
+    if isinstance(value, dict):
+        return {str(k): _plain(v) for k, v in value.items()}
+    if hasattr(value, "tolist"):
+        value = value.tolist()
+    if isinstance(value, (list, tuple)):
+        return [_plain(v) for v in value]
+    if isinstance(value, float):
+        return round(value, 6) if value == value and abs(value) != float("inf") else None
+    return value if value is None or isinstance(value, (bool, int, str)) else str(value)
+
+
+def model_json_payload(eng, now=None):
+    """The complete learned model of an engine and the state it is in -> model.json, or None before the first plan.
+
+    ``mpc.json`` shows the model rounded and in part. A program that continues this house in a simulation (HeatMind
+    Lab) needs all of it: every fitted parameter, the temperature of the floors and walls that nobody measures,
+    what stands in the house, how HeatMind is set, and which sensors hold the history. Nothing in here can be
+    used to change the house."""
+    from . import __version__
+    from .fitpipe import plant_to_json
+    from .plan import mc
+    est, cfg = eng._est, eng.cfg or {}
+    if eng._p is None or est is None or getattr(est, "x", None) is None:
+        return None
+    now = time.time() if now is None else float(now)
+    house = cfg.get("house") or {}
+    battery = eng._battery_settings(cfg) or {}
+    car = (cfg.get("extras") or {}).get("ev") or {}
+    controls = {}
+    for state in _own_controls(eng):
+        controls[state.entity_id] = state.state
+    entities = {key: list(source) for key, source in eng._ring_sources().items() if source[0]}
+    for key in ("grid_power", "grid_export", "pv_actual", "battery_actual"):
+        for i, entity in enumerate(v for v in _as_list(cfg.get(key)) if v):
+            entities[f"{key}{i or ''}"] = [entity, None]
+    return _plain({
+        "schema": MODEL_SCHEMA, "version": __version__, "t": int(now),
+        "rooms": [{"id": r["id"], "name": r["name"], "floor": r["floor"], "controlled": r["controlled"],
+                   "measured": r["controlled"] or r.get("measured", True) is not False, "neighbours": r.get("neighbours") or [],
+                   "area": r.get("oppervlak_m2"), "emitter_types": r.get("emitter_types"), "shower": bool(r.get("shower")),
+                   "envelope": float(eng._p["k_env"][0]) * float(mc.H_AIR_PRIOR[i])}
+                  for i, r in enumerate(eng.house["rooms"])],
+        "floors": list(mc.FLOOR_LEVELS),
+        "params": mc.params_to_json(eng._p), "plant": plant_to_json(eng._plant),
+        "building": {"attic": bool(mc.ATTIC), "sun_to_mass": mc.SUN_TO_MASS, "year": house.get("construction_year"),
+                     "typology": house.get("typology")},
+        "state": {"T": est.T[:mc.NZ], "mass": est.T[mc.NZ:], "d": est.d},
+        "fit": {k: (eng.last_fit or {}).get(k) for k in ("time", "epoch", "reason")},
+        # what the model was fitted on: without such a sensor that heat is part of the constant gain of a room
+        "inputs": {"internal": bool(cfg.get("internal_gains")), "sun": bool(cfg.get("solcast_now") or cfg.get("solcast_days")),
+                   "sun_measured": bool(cfg.get("solar_gain")), "ventilation": bool(cfg.get("ventilation"))},
+        "equipment": {"battery_kwh": battery.get("cap"), "battery_charge_w": battery.get("max_c"), "battery_discharge_w": battery.get("max_d"),
+                      "battery_eta": battery.get("eta"), "car_kwh": car.get("capacity_kwh"), "car_phases": car.get("phases"),
+                      "car_max_a": car.get("max_a"), "fuse_a": cfg.get("main_fuse_a"), "phases": cfg.get("main_phases")},
+        "controls": controls, "entities": entities})
+
+
+def _as_list(value):
+    return list(value) if isinstance(value, (list, tuple)) else [value]
+
+
+def _own_controls(eng):
+    """The states of the settings HeatMind made itself (profile, battery mode, night times)."""
+    states = eng._states if eng._states is not None else eng._live_states()
+    if states is None:
+        return []
+    return [s for kind in ("select", "number", "switch", "time") for s in states.async_all(kind)
+            if s.entity_id.split(".", 1)[1].startswith("mpc_heating_") and s.state not in ("unknown", "unavailable")]
