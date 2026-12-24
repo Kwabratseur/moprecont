@@ -1,0 +1,62 @@
+"""Smoke-test the frozen app: the simulated house, a replay and (on Linux) a BOPTEST building, then a clean end."""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from urllib.request import Request, urlopen
+
+BUILDING = {"testcase": "bestest_hydronic", "ident_days": 0.5, "eval_days": 0.25, "no_fit": True, "gate": False}
+
+
+def main():
+    if len(sys.argv) != 2:
+        raise SystemExit("usage: python tools/smoke_app.py /path/to/moprecont-app")
+    executable = Path(sys.argv[1]).resolve()
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("PYTHON", "MOPRECONT"))}      # as on a clean computer
+    with tempfile.TemporaryDirectory(prefix="heatmind-lab-", ignore_cleanup_errors=True) as data:
+        app = subprocess.Popen([str(executable), "--no-browser", "--with-parent", "--data", data], env=env,
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        try:
+            info = next((json.loads(line[6:]) for line in app.stdout if line.startswith("[app] ")), None)
+            assert info and info["boptest"], f"the app did not start: {info}"
+            base = info["url"][:-len("/app")]
+
+            def call(path, body=None):
+                data = None if body is None else json.dumps(body).encode()
+                with urlopen(Request(base + path, data=data, headers={"Content-Type": "application/json"}), timeout=30) as r:
+                    return r.read() if path.startswith("/app") else json.load(r)
+
+            def until(what, look, seconds):
+                end = time.monotonic() + seconds
+                while time.monotonic() < end:
+                    result = look()
+                    if result:
+                        print(f"[smoke] {what}", flush=True)
+                        return result
+                    time.sleep(.5)
+                raise AssertionError(f"not in time: {what}")
+
+            assert b"HeatMind Lab" in call("/app") and b"__HEATMAMD_PAGES" in call("/app/heatmind-dashboard.js")
+            call("/api/house/start", {"lang": "en", "speed": 3600})
+            until("the simulated house runs", lambda: (call("/api/house").get("twin") or {}).get("with", {}).get("kwh"), 120)
+            call("/api/house/stop", {})
+            call("/api/restart?days=0.25&step_s=3600&workers=2", {})
+            report = until("a replay on two cores finishes", lambda: call("/api/status")["done"] and call("/api/status")["report"], 120)
+            assert report["ok"] is True, report
+            if sys.platform == "linux":
+                job = call("/api/boptest/run", BUILDING)["job"]["job_id"]
+                done = until("a BOPTEST building finishes", lambda: (j := call("/api/boptest/job?id=" + job)["job"])["status"] != "running" and j, 300)
+                assert done["status"] == "complete", done
+        finally:
+            app.stdin.close()
+            code = app.wait(timeout=30)
+    assert code == 0, f"exit code {code}"
+    print(f"App smoke passed: {executable}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -23,6 +23,8 @@ overwrite, only actuators.
 import contextlib
 import ctypes
 import os
+import platform
+import sys
 import tempfile
 import urllib.request
 import zipfile
@@ -206,14 +208,23 @@ OFF_C = 5.0         # setpoint of an on/off thermostat that has to stay off
 DEFAULT_CACHE = os.path.join(os.path.expanduser("~"), ".cache", "moprecont-boptest")
 
 
+LINUX_ONLY = "BOPTEST buildings are compiled for Linux on x86-64 only; everything else works on this computer"
+
+
+def runs_here():
+    return sys.platform == "linux" and platform.machine().lower() in ("x86_64", "amd64")
+
+
 def _preload_libs(lib_dir):
     """Preload shared libraries (e.g. libgfortran.so.4) with RTLD_GLOBAL so the FMU finds them."""
     if not lib_dir or not os.path.isdir(lib_dir):
         return
-    for f in sorted(os.listdir(lib_dir)):
-        if f.endswith(".so") or ".so." in f:
+    left = [f for f in sorted(os.listdir(lib_dir)) if f.endswith(".so") or ".so." in f]
+    for _ in range(2):                              # again for a library that needs a later one
+        for f in list(left):
             try:
                 ctypes.CDLL(os.path.join(lib_dir, f), mode=ctypes.RTLD_GLOBAL)
+                left.remove(f)
             except OSError:
                 pass
 
@@ -337,6 +348,8 @@ class BoptestEnv:
                  price_day=0.30, price_night=0.15, price_peak=0.60, peak_hours=(17, 20),
                  thermal_price=None, thermal_factor=0.5, cache_dir=None, lib_dir=None,
                  price_profile=None, integration_s=30.0, price_scenario=None):
+        if not runs_here():
+            raise RuntimeError(LINUX_ONLY)
         self._fmpy = __import__("fmpy")  # optional dependency (extra "bench")
         self.spec = TESTCASES[testcase]
         self.testcase = testcase

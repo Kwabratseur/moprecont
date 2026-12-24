@@ -1,0 +1,80 @@
+{
+  "name": "heatmind-lab",
+  "productName": "HeatMind Lab",
+  "version": "0.0.0",
+  "description": "HeatMind on a simulated house, with the research tools and BOPTEST",
+  "homepage": "https://github.com/Kwabratseur/moprecont",
+  "license": "MIT",
+  "author": "Kwabratseur <Kwabratseur@users.noreply.github.com>",
+  "private": true,
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --publish never"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "io.github.kwabratseur.heatmindlab",
+    "artifactName": "HeatMind-Lab-${version}-${os}-${arch}.${ext}",
+    "publish": null,
+    "electronLanguages": [
+      "en-US",
+      "nl"
+    ],
+    "directories": {
+      "output": "out"
+    },
+    "files": [
+      "main.js",
+      "smoke.js",
+      "loading.html",
+      "icon.png"
+    ],
+    "extraResources": [
+      {
+        "from": "../dist/engine/moprecont-app",
+        "to": "engine"
+      }
+    ],
+    "linux": {
+      "target": [
+        "AppImage",
+        "rpm",
+        "deb"
+      ],
+      "executableName": "heatmind-lab",
+      "category": "Science",
+      "icon": "icon.png",
+      "synopsis": "HeatMind on a simulated house"
+    },
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "category": "public.app-category.utilities",
+      "icon": "icon.png",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false
+    },
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "icon.png"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false
+    },
+    "rpm": {
+      "fpm": [
+        "--rpm-rpmbuild-define=_build_id_links none"
+      ]
+    }
+  }
+}

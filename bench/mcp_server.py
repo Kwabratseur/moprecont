@@ -17,7 +17,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from moprecont import __version__
-from bench.boptest_env import BOPTEST_TAG, TESTCASES
+from bench.boptest_env import BOPTEST_TAG, LINUX_ONLY, TESTCASES, runs_here
 from bench.boptest_to_contract import convert as convert_boptest_contract
 from bench.mcp_common import DEFAULT_DATA, PROTOCOL_VERSION, ensure_token, token_file
 from bench.replay_to_contract import convert as convert_contract
@@ -361,9 +361,15 @@ class ReplayRunner:
             if name == "replay_run":
                 return self.replay(*validate_replay_args(args))
             if name == "boptest_run":
-                return self.boptest(validate_boptest_args(args))
+                config = validate_boptest_args(args)
+                if not runs_here():
+                    raise ToolError(LINUX_ONLY)
+                return self.boptest(config)
             if name == "boptest_sweep":
-                return self.boptest_sweep(validate_boptest_sweep_args(args))
+                configs = validate_boptest_sweep_args(args)
+                if not runs_here():
+                    raise ToolError(LINUX_ONLY)
+                return self.boptest_sweep(configs)
             if name == "runs_list":
                 return self.registry.list(*validate_runs_list_args(args))
             if name == "run_get":

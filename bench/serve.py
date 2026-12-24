@@ -20,6 +20,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from bench.boptest_ui import BoptestJobs, BoptestUIError
+from bench.ha_source import FILES as HA_FILES, HAError, HomeAssistant
+from bench.house_ui import FILES as HOUSE_FILES, HouseRunner
 from bench.mcp_common import DEFAULT_DATA as MCP_DEFAULT_DATA
 from bench.runtime import replay_command
 from bench.scenarios import list_scenarios
@@ -36,6 +38,17 @@ OUT = os.path.join(RUNTIME, "replay_year.json")
 LOG = os.path.join(RUNTIME, "replay_year.log")
 CLOG = os.path.join(RUNTIME, "control.log")
 BOPTEST = None
+HOUSE = None
+HA = None
+APP = os.path.join(BENCH, "app.html")
+
+
+def dashboard():
+    """The HeatMind pages (Diorama, control) of heatmind-dashboard, where bench.get_dashboard put them."""
+    places = [os.environ.get("MOPRECONT_DASHBOARD"), os.path.join(BENCH, "web", "heatmind-dashboard.js"),
+              os.path.join(RUNTIME, "heatmind-dashboard.js")]
+    return next((p for p in places if p and os.path.isfile(p)), places[1])
+
 
 
 def configure(data_dir):
@@ -260,6 +273,9 @@ class H(BaseHTTPRequestHandler):
     def end_headers(self):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        # the pages work with what this server gives them and nothing else
+        self.send_header("Content-Security-Policy", "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; "
+                                                    "frame-ancestors 'self'; form-action 'self'")
         super().end_headers()
 
     def _json(self, obj, code=200, headers=None):
@@ -346,6 +362,17 @@ class H(BaseHTTPRequestHandler):
         path = parsed.path
         if path == "/api/status":
             return self._json(status())
+        if path == "/api/house":
+            return self._json({**HOUSE.status(), "pages": os.path.isfile(dashboard()), "scenarios": list_scenarios()})
+        if path == "/api/ha":
+            return self._json(HA.status())
+        if path.startswith("/ha/house/") and path[10:] in HA_FILES:
+            try:
+                return self._json(HA.file(path[10:]))
+            except HAError as exc:
+                return self._json({"error": str(exc)}, 502)
+        if path.startswith("/local/house/") and path[13:] in HOUSE_FILES:
+            return self._file(HOUSE.file(path[13:]), "application/json")
         if path == "/api/boptest/options":
             return self._boptest(lambda: BOPTEST.options())
         if path == "/api/boptest/runs":
@@ -395,6 +422,8 @@ class H(BaseHTTPRequestHandler):
             if "from" in query:
                 return self._feed(query)
         files = {
+            "/app": (APP, "text/html; charset=utf-8"),
+            "/app/heatmind-dashboard.js": (dashboard(), "text/javascript; charset=utf-8"),
             "/bench/replay_live.html": (UI, "text/html; charset=utf-8"),
             "/bench/live.jsonl": (LIVE, "application/x-ndjson"),
             "/bench/live.jsonl.plan": (LIVE + ".plan", "application/json"),
@@ -410,6 +439,21 @@ class H(BaseHTTPRequestHandler):
             return self._json({"error": "cross-origin or invalid host request"}, 403)
         parsed = urlparse(self.path)
         path = parsed.path
+        if path.startswith("/api/house/") or path in {"/api/ha/connect", "/api/ha/disconnect"}:
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                if not 0 <= length <= 65_536:
+                    return self._json({"ok": False, "error": "body too large"}, 413)
+                raw = json.loads(self.rfile.read(length) if length else b"{}")
+                if path == "/api/ha/connect":
+                    result = HA.connect(raw)
+                elif path == "/api/ha/disconnect":
+                    result = HA.disconnect()
+                else:
+                    result = HOUSE.command(path[11:], raw)
+            except (ValueError, UnicodeDecodeError) as exc:       # HouseError and HAError are ValueErrors
+                return self._json({"ok": False, "error": str(exc)}, 400)
+            return self._json({"ok": True, **result}, 202)
         if path in {"/api/boptest/run", "/api/boptest/sweep"}:
             try:
                 length = int(self.headers.get("Content-Length") or 0)
@@ -482,8 +526,9 @@ class H(BaseHTTPRequestHandler):
         return self._json({"error": "unknown endpoint"}, 404)
 
 
-def main(argv=None):
-    global BOPTEST
+def main(argv=None, ready=None):
+    """Serve until interrupted; ``ready(server)`` is called once the port is open."""
+    global BOPTEST, HOUSE, HA
     parser = argparse.ArgumentParser(prog="moprecont-replay")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--bind", default="127.0.0.1", choices=["127.0.0.1", "localhost"])
@@ -514,6 +559,8 @@ def main(argv=None):
     except BoptestUIError as exc:
         parser.error(str(exc))
     configure(args.data)
+    HOUSE = HouseRunner(RUNTIME, dict(os.environ, PYTHONPATH=_pythonpath()))
+    HA = HomeAssistant(RUNTIME)
     CTL.workers = args.workers
     CTL.days = args.days
     CTL.step_s = args.step_s
@@ -532,12 +579,16 @@ def main(argv=None):
         if not args.no_start:
             start_replay(args.workers)
         print(f"[serve] http://127.0.0.1:{server.server_address[1]}/bench/replay_live.html", flush=True)
+        print(f"[serve] app: http://127.0.0.1:{server.server_address[1]}/app", flush=True)
         print(f"[serve] runtime data: {RUNTIME}", flush=True)
+        if ready:
+            ready(server)
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         stop_replay()
+        HOUSE.stop()
         server.server_close()
     return 0
 

@@ -409,7 +409,7 @@ const V = n => _css.getPropertyValue(n).trim() || "#8fa1b3";
 function showError(text) { const b = $("errbar"); b.style.display = "block"; b.textContent = text; }
 window.addEventListener("error", e => showError("JS error: " + e.message + " @ " + (e.filename || "") + ":" + e.lineno));
 window.addEventListener("unhandledrejection", e => showError("unhandled rejection: " + (e.reason && (e.reason.stack || e.reason.message) || e.reason)));
-let data = [], doneRow = null, plan = null, rooms = [], roomSel = 0, planK = -1, POLL_MS = 1000, simPaused = false;
+let data = [], doneRow = null, plan = null, rooms = [], roomSel = 0, planK = -1, POLL_MS = 1000, simPaused = false, simIdle = false;
 let feedText = "", feedRun = "", feedNext = 0, outlookKey = "";
 let runControlsDirty = false;
 let timeWindow = null, windowDrag = null, followHours = 0;
@@ -558,7 +558,8 @@ async function pollStatus() {
     const s = await (await fetch("/api/status?x=" + Date.now())).json();
     if (s.days != null && !runControlsDirty) syncRunControls(s);
     $("simstat").textContent = `sim: ${s.done ? "done ✓" : s.paused ? " paused ⏸" : s.running ? "running" : "stopped"} · ${s.days ?? "–"}d / ${s.step_s ?? "–"}s · seed ${s.seed_text ?? s.seed ?? "–"} · workers ${s.workers} · outlook ${s.outlook ? "on" : "off"} · thermal ${s.thermal ? "independent/realized" : "off"} · k ${s.k ?? "–"}/${s.n ?? "–"}`;
-    simPaused = !!s.paused;
+    simPaused = !!s.paused; simIdle = !s.running && !s.done;
+    $("btn-pause").disabled = simIdle;
     $("btn-pause").textContent = simPaused ? "▶ Resume" : "⏸ Pause";
     renderState(data.length ? data[data.length - 1] : null);
   } catch (e) {}
@@ -1720,7 +1721,7 @@ function tile(id, value, label, tone = "") {
 function renderState(last) {
   const pill = $("statepill"), ok = doneRow?.report?.ok;
   const [state, text] = doneRow ? (ok ? ["ok", "Finished, all checks passed"] : ["bad", "Finished, a check failed"]) :
-    simPaused ? ["paused", "Simulation paused"] : ["running", "Simulation running"];
+    simPaused ? ["paused", "Simulation paused"] : simIdle ? ["stopped", last ? "Simulation stopped" : "No run yet: start one with New run…"] : ["running", "Simulation running"];
   pill.setAttribute("data-state", state); $("sim-state").textContent = text;
   if (last) $("state-detail").textContent = ` · ${last.thermal_mode === "independent" ? "real comparison" : "plan figures only"} · ${(last.goals?.presence ?? "home") === "home" ? "home" : "away"}`;
 }
