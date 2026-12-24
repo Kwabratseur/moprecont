@@ -77,6 +77,17 @@ def main():
             until("variants of a house are calculated, one with another version of the controller", lambda: not [j for j in call("/api/whatif")["queue"] if j["state"] in ("queued", "running")], 120)
             both = [r["what_if"] for r in call("/api/library")["runs"] if (r.get("what_if") or {}).get("group") == group]
             assert sorted(w["label"] for w in both) == ["", "Other version", "Warmer"], call("/api/whatif")["queue"]
+            assert b"INSTEL" in call("/app/settings")
+            assert call("/api/settings/ai", {"on": True})["ai"]["running"], call("/api/settings")
+            ask = [{"method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "smoke", "version": "1"}}},
+                   {"method": "tools/call", "params": {"name": "house_get", "arguments": {}}}]
+            assistant = subprocess.run([str(executable), "--data", data, "--mcp"], env=env, capture_output=True, text=True, timeout=60,
+                                       input="".join(json.dumps({"jsonrpc": "2.0", "id": i, **message}) + "\n" for i, message in enumerate(ask)))
+            answers = {a["id"]: a for a in map(json.loads, assistant.stdout.splitlines())}
+            assert answers[0]["result"]["serverInfo"]["title"] == "HeatMind Lab", (assistant.stdout, assistant.stderr)
+            rooms = answers[1]["result"]["structuredContent"]["app"]["rooms"]
+            assert len(rooms) == len(names) and rooms[0]["name"] == "Room 1" and call("/api/settings")["ai"]["last"]["who"] == "smoke", rooms
+            print("[smoke] an AI program that starts the server itself sees the house, without names", flush=True)
             if sys.platform == "linux":
                 job = call("/api/boptest/run", BUILDING)["job"]["job_id"]
                 done = until("a BOPTEST building finishes", lambda: (j := call("/api/boptest/job?id=" + job)["job"])["status"] != "running" and j, 300)

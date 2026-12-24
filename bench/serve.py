@@ -22,7 +22,7 @@ from urllib.parse import parse_qs, urlparse
 
 from bench.boptest_ui import BOPTEST_ARGUMENT_KEYS, BoptestJobs, BoptestUIError
 from bench.ha_source import FILES as HA_FILES, HAError, HomeAssistant
-from bench import houses
+from bench import app_settings, houses
 from bench.house_ui import FILES as HOUSE_FILES, HouseBook, HouseRunner
 from bench.library import KEEP_S, Library, LibraryError, now, reason
 from bench.mcp_common import DEFAULT_DATA as MCP_DEFAULT_DATA
@@ -49,11 +49,14 @@ HA = None
 BOOK = None
 LIBRARY = None
 WHATIF = None
+SETTINGS = None
+MCP = None                                   # the server of the app, when the app started it (bench/desktop_app.py)
 QUEUE = None
 APP = os.path.join(BENCH, "app.html")
 HOUSES_UI = os.path.join(BENCH, "houses.html")
 LIBRARY_UI = os.path.join(BENCH, "library.html")
 WHATIF_UI = os.path.join(BENCH, "whatif.html")
+SETTINGS_UI = os.path.join(BENCH, "settings.html")
 
 
 def dashboard():
@@ -214,6 +217,36 @@ def what_if_ended(group, jobs, error):
     states = [j["state"] for j in jobs]
     status = "complete" if "complete" in states and "stopped" not in states else "stopped" if "stopped" in states else "failed"
     ended("whatif", None, status, jobs[0]["group_name"], error, group=group, count=states.count("complete"))
+
+
+def settings_now():
+    ha, slots = HA.status(), SETTINGS.program()["slots"]
+    return {"ha": ha, "ai": SETTINGS.assistants(MCP, BOPTEST.url if mcp_here() else None),
+            "program": {"slots": slots, "slots_now": WHATIF.slots, "cores": app_settings.cores(), "data": RUNTIME, "version": __version__, "pages": SETTINGS.pages_version(dashboard())}}
+
+
+def mcp_here():
+    """Whether the MCP server answers; a server that was started apart is there as well."""
+    return bool(boptest_now())
+
+
+def settings_post(action, raw):
+    """ai: who else may use the MCP server; key: show or replace its key; program: how much runs at the same time."""
+    if action == "ai":
+        url = SETTINGS.save_assistants(raw, MCP, lambda: not boptest_free())
+        if url:
+            BOPTEST.url = url
+        log_ctl("assistants", **{k: v for k, v in SETTINGS.access.now().items() if k != "key"})
+    elif action == "key":
+        if set(raw) - {"new"} or not isinstance(raw.get("new", False), bool):
+            raise ValueError("unknown setting")
+        choice = SETTINGS.access.save({}, new_key=True) if raw.get("new") else SETTINGS.access.now()
+        return {"key": choice["key"]}
+    elif action == "program":
+        WHATIF.set_slots(SETTINGS.save_program(raw))
+    else:
+        raise ValueError("unknown action")
+    return settings_now()
 
 
 def what_if_post(action, raw):
@@ -748,6 +781,13 @@ class H(BaseHTTPRequestHandler):
             return self._json({**HOUSE.status(), "pages": os.path.isfile(dashboard()), "scenarios": list_scenarios()})
         if path == "/api/ha":
             return self._json(HA.status())
+        if path == "/api/ha/check":
+            try:
+                return self._json(HA.check())
+            except HAError as exc:
+                return self._json({"error": str(exc)}, 502)
+        if path == "/api/settings":
+            return self._json(settings_now())
         if path == "/api/houses":
             lang = parse_qs(parsed.query).get("lang", ["en"])[0]
             return self._json({**BOOK.overview(lang), "connected": HA.status()["connected"]})
@@ -836,6 +876,7 @@ class H(BaseHTTPRequestHandler):
             "/app/houses": (HOUSES_UI, "text/html; charset=utf-8"),
             "/app/library": (LIBRARY_UI, "text/html; charset=utf-8"),
             "/app/whatif": (WHATIF_UI, "text/html; charset=utf-8"),
+            "/app/settings": (SETTINGS_UI, "text/html; charset=utf-8"),
             "/app/heatmind-dashboard.js": (dashboard(), "text/javascript; charset=utf-8"),
             "/bench/replay_live.html": (UI, "text/html; charset=utf-8"),
             "/bench/live.jsonl": (LIVE, "application/x-ndjson"),
@@ -852,7 +893,7 @@ class H(BaseHTTPRequestHandler):
             return self._json({"error": "cross-origin or invalid host request"}, 403)
         parsed = urlparse(self.path)
         path = parsed.path
-        if path.startswith(("/api/house/", "/api/houses/", "/api/library/", "/api/whatif/", "/api/queue/")) or path in {"/api/ha/connect", "/api/ha/disconnect"}:
+        if path.startswith(("/api/house/", "/api/houses/", "/api/library/", "/api/whatif/", "/api/queue/", "/api/settings/")) or path in {"/api/ha/connect", "/api/ha/disconnect"}:
             try:
                 length = int(self.headers.get("Content-Length") or 0)
                 if not 0 <= length <= (share.MAX_BYTES if path == "/api/library/import" else 65_536):
@@ -870,6 +911,8 @@ class H(BaseHTTPRequestHandler):
                     result = library_post(path[13:], raw)
                 elif path.startswith("/api/queue/"):
                     result = queue_post(path[11:], raw)
+                elif path.startswith("/api/settings/"):
+                    result = settings_post(path[14:], raw)
                 elif path.startswith("/api/whatif/"):
                     result = what_if_post(path[12:], raw)
                 else:
@@ -958,7 +1001,7 @@ class H(BaseHTTPRequestHandler):
 
 def main(argv=None, ready=None):
     """Serve until interrupted; ``ready(server)`` is called once the port is open."""
-    global BOPTEST, HOUSE, HA, BOOK, LIBRARY, WHATIF, QUEUE
+    global BOPTEST, HOUSE, HA, BOOK, LIBRARY, WHATIF, QUEUE, SETTINGS
     parser = argparse.ArgumentParser(prog="moprecont-replay")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--bind", default="127.0.0.1", choices=["127.0.0.1", "localhost"])
@@ -996,6 +1039,8 @@ def main(argv=None, ready=None):
     LIBRARY.busy = lambda: {boptest_now().get("run_id")}
     BOPTEST.on_done = boptest_ended
     WHATIF = WhatIfs(RUNTIME, LIBRARY, dict(os.environ, PYTHONPATH=_pythonpath()), what_if_ended)
+    SETTINGS = app_settings.Settings(RUNTIME, args.mcp_data)
+    WHATIF.set_slots(SETTINGS.program()["slots"])
     QUEUE = Waiting({"replay": replay_free, "boptest": boptest_free}, {"replay": begin_replay, "boptest": lambda order, name: BOPTEST.start(order, name)},
                     lambda item, error: ended(item["kind"], None, "failed", item["name"], error))
     CTL.workers = args.workers

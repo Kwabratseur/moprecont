@@ -190,7 +190,7 @@ def test_initialize_notification_list_and_ping(mcp):
     tools = json.loads(body)["result"]["tools"]
     assert [tool["name"] for tool in tools] == [
         "scenarios_list", "replay_run", "boptest_run", "boptest_sweep", "boptest_progress", "boptest_stop",
-        "runs_list", "run_get", "runs_compare",
+        "runs_list", "run_get", "runs_compare", "house_get", "what_if_run", "what_if_get",
     ]
     by_name = {tool["name"]: tool for tool in tools}
     assert by_name["replay_run"]["inputSchema"]["additionalProperties"] is False

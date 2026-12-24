@@ -3,11 +3,17 @@ import secrets
 from pathlib import Path
 
 PROTOCOL_VERSION = "2025-11-25"
+PROTOCOL_VERSIONS = (PROTOCOL_VERSION, "2025-06-18")            # the older one differs in nothing this server uses
 DEFAULT_DATA = os.environ.get("MOPRECONT_MCP_DIR") or str(Path.home() / ".moprecont" / "mcp")
 
 
 def token_file(data_dir):
     return Path(data_dir).expanduser().resolve() / "mcp_token"
+
+
+def server_file(data_dir):
+    """Where the running app writes at which address its server is."""
+    return token_file(data_dir).with_name("server.json")
 
 
 def load_token(data_dir):

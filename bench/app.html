@@ -61,6 +61,7 @@
   dialog input{display:block;width:100%;margin-top:5px;background:var(--bg);border:1px solid var(--line);border-radius:8px;min-height:40px;padding:0 10px}
   dialog .rij{display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap;margin-top:20px} dialog .bad{color:var(--bad);margin:12px 0 0}
   .koprij{display:flex;gap:10px 18px;align-items:center;flex-wrap:wrap}
+  @media(max-width:1500px){body:not([data-bron=live]) #herkomst span{display:none}}
   @media(max-width:720px){#tabs{order:3;flex-basis:100%} #herkomst{margin-left:auto} #herkomst span{display:none} .bezig{grid-template-columns:1fr auto auto} .bezig progress{grid-row:2;grid-column:1/-1} .bezig span{grid-column:1/-1} #klok{min-width:0} #saldo{margin-left:0;flex-basis:100%}}
 </style>
 </head>
@@ -71,6 +72,7 @@
   <div id="tabs" role="tablist"></div>
   <span id="herkomst" role="status"><i></i><b></b><span></span></span>
   <button class="btn" id="bron" aria-haspopup="dialog"></button>
+  <button class="btn" id="gids" aria-haspopup="dialog" hidden></button>
 </header>
 <main id="vak">
   <section id="tweeling" class="uit" role="tabpanel" aria-labelledby="t-twin" tabindex="-1"></section>
@@ -141,7 +143,7 @@
   const TABS = [
     { id: "diorama", name: "Diorama", page: "diorama" }, { id: "mpc", name: T("Control", "Regeling"), page: "mpc" },
     { id: "twin", name: T("Twin", "Tweeling"), sim: true }, { id: "whatif", name: T("What if", "Wat als"), url: "/app/whatif?lang=" + lang }, { id: "house", name: T("House", "Huis"), url: "/app/houses?lang=" + lang }, { id: "lab", name: T("Research", "Onderzoek"), url: "/bench/replay_live.html" },
-    { id: "library", name: T("Library", "Bibliotheek"), url: "/app/library?lang=" + lang }];
+    { id: "library", name: T("Library", "Bibliotheek"), url: "/app/library?lang=" + lang }, { id: "settings", name: T("Settings", "Instellingen"), url: "/app/settings?lang=" + lang }];
   let tab = TABS.find(t => t.id === (location.hash.slice(1) || store.get("lab_tab"))) || TABS[0];
   if (!store.get("moprecont-theme")) store.set("moprecont-theme", "dark");      // the research page follows the app
   const frames = {};
@@ -150,6 +152,7 @@
     const f = document.createElement("iframe"); f.title = t.name; f.allow = "clipboard-write"; f.className = "uit";
     if (t.url) f.src = t.url;
     else f.srcdoc = `<base href="${source === "ha" ? "/ha" : "/local"}/house/">` + PAGES[t.page].replace(/<head>/i, m => m + CLOCK + (source === "ha" ? REAL : ""));
+    if (t.page && window.HM_TOUR) f.addEventListener("load", () => { try { HM_TOUR.attach(f.contentDocument, t.page, { invite: false }); } catch (e) { /* the page went away */ } });
     $("vak").prepend(f); return frames[t.id] = f;
   }
   const drop = () => { for (const t of TABS) if (t.page && frames[t.id]) { frames[t.id].remove(); delete frames[t.id]; } };
@@ -172,9 +175,11 @@
   function open(t) {
     if (t.id === "house" && frames.house) try { frames.house.contentWindow.HUIZEN.refresh(); } catch (e) { /* still loading */ }
     if (t.id === "library" && frames.library) try { frames.library.contentWindow.BIEB.refresh(); } catch (e) { /* still loading */ }
+    if (t.id === "whatif" && frames.whatif) try { frames.whatif.contentWindow.WATALS.refresh(); } catch (e) { /* still loading */ }
+    if (t.id === "settings" && frames.settings) try { frames.settings.contentWindow.INSTEL.refresh(); } catch (e) { /* still loading */ }
     tab = t; store.set("lab_tab", t.id);
-    for (const b of $("tabs").children) { const on = b.id === "t-" + t.id; b.setAttribute("aria-selected", on); b.tabIndex = on ? 0 : -1; }
-    $("balk").hidden = ["lab", "library"].includes(t.id);                         // these are the controls of the simulated house
+    for (const b of $("tabs").children) { const on = b.id === "t-" + t.id; b.setAttribute("aria-selected", on); b.tabIndex = on ? 0 : -1; if (on) b.scrollIntoView({ block: "nearest", inline: "nearest" }); }
+    $("balk").hidden = ["lab", "library", "settings"].includes(t.id);                         // these are the controls of the simulated house
     show(); origin();
   }
   const ready = () => source === "ha" ? HA.connected : S.t && S.born && ["running", "paused"].includes(S.state);
@@ -230,6 +235,7 @@
   let realAt = null, watching = null;                       // when the real house last reported; the stored test on the research page
   function origin() {
     let kind = "sim", name = T("Simulation", "Simulatie"), more = "", bad = false; const lab = frames.lab && frames.lab.contentWindow;
+    $("herkomst").hidden = tab.id === "settings";
     if (tab.id === "whatif") { name = T("What if", "Wat als"); more = T("copies of a house, on this computer", "kopieën van een huis, op deze computer"); }
     else if (tab.id === "library" || (tab.id === "lab" && watching)) { kind = "saved"; name = tab.id === "library" ? T("Saved tests", "Bewaarde proeven") : T("Saved test", "Bewaarde proef"); if (watching && tab.id === "lab") try { more = lab.RESEARCH.name; } catch (e) { /* still loading */ } }
     else if (tab.id === "lab") { try { const t = lab.RESEARCH.at; more = t ? clock.format(new Date(t * 1000)) : ""; } catch (e) { /* still loading */ } }
@@ -400,10 +406,11 @@
   $("bron").oncontextmenu = e => { e.preventDefault(); dialog(); };
   $("ha-form").onsubmit = async e => {
     e.preventDefault(); $("ha-ok").disabled = true; $("ha-fout").hidden = true;
-    try { HA = await post("/api/ha/connect", { url: $("ha-url").value, token: $("ha-token").value }); $("ha-token").value = ""; D.close(); if (tab.id === "house") { label(); open(tab); } else pick("ha"); }
+    try { HA = await post("/api/ha/connect", { url: $("ha-url").value, token: $("ha-token").value, keep: $("ha-url").value === HA.url }); $("ha-token").value = ""; D.close(); if (tab.id === "house") { label(); open(tab); } else pick("ha"); }
     catch (err) { $("ha-fout").textContent = err.message; $("ha-fout").hidden = false; }
     $("ha-ok").disabled = false;
   };
+  function connected(next) { const was = HA.connected; HA = next; if (!HA.connected && source === "ha") pick("sim"); else if (HA.connected && was && source === "ha") { drop(); label(); } else label(); }      // the tab Settings changed it
   $("ha-weg").onclick = async () => { HA = await post("/api/ha/disconnect"); D.close(); pick("sim"); };
   async function pick(to) {
     source = to; store.set("lab_source", to); drop(); fault(""); label();
@@ -412,7 +419,69 @@
   }
   const label = () => { $("bron").textContent = source === "ha" ? T("Back to the simulated house", "Terug naar het gesimuleerde huis") : HA.connected ? T("Watch my own house", "Mijn eigen huis bekijken") : T("Connect Home Assistant", "Home Assistant verbinden"); };
 
-  window.LAB = { get status() { return S; }, get source() { return source; }, open: id => open(TABS.find(t => t.id === id)), connect: () => dialog(),
+  // ---------- guide: a tour along the tabs, and questions that start with one click
+  // each example fills in the page What if and starts it, so what you see there is how to ask it yourself
+  const known = v => typeof v === "number" && v > 0;
+  const EXAMPLES = [
+    { id: "battery", n: 2, days: 3, name: T("Battery size", "Grootte van de accu"), q: T("Is a bigger battery worth it?", "Loont een grotere accu?"), what: h => known(h.battery_kwh) ? T(`${num(h.battery_kwh * 2)} kWh and none at all, next to the ${num(h.battery_kwh)} kWh there is`, `${num(h.battery_kwh * 2)} kWh en helemaal geen, naast de ${num(h.battery_kwh)} kWh die er is`) : T("5 and 10 kWh, next to no battery", "5 en 10 kWh, naast geen accu"),
+      V: h => ({ battery_kwh: known(h.battery_kwh) ? [0, h.battery_kwh * 2] : [5, 10] }) },
+    { id: "contract", n: 3, days: 3, name: T("Energy contract", "Energiecontract"), q: T("Which energy contract fits my house?", "Welk energiecontract past bij mijn huis?"), what: () => T("market prices, one fixed price, and day and night tariff", "marktprijzen, één vaste prijs, en dag- en nachttarief"), V: () => ({ contract: ["dynamic", "fixed", "day_night"] }) },
+    { id: "roof", n: 3, days: 3, name: T("Solar panels or insulation", "Zonnepanelen of isolatie"), q: T("Solar panels or insulation first?", "Eerst zonnepanelen of eerst isoleren?"), what: () => T("each on its own and both together, in one table", "elk apart en allebei samen, in één tabel"),
+      V: h => ({ pv_kwp: [h.pv_kwp || 0, (h.pv_kwp || 0) + 4], insulation: h.insulation < 4 ? [String(h.insulation), String(h.insulation + 1)] : ["3", "4"] }) },
+    { id: "degree", n: 2, days: 3, name: T("A degree cooler or warmer", "Een graad koeler of warmer"), q: T("What does one degree cooler save?", "Wat scheelt een graad lager?"), what: () => T("every room one degree lower, and one higher", "elke kamer een graad lager, en een hoger"), V: () => ({ wish_k: [-1, 1] }) },
+    { id: "profile", n: 3, days: 3, name: T("Comfort or economical", "Comfort of zuinig"), q: T("Comfort, balance or economical?", "Comfort, balans of zuinig?"), what: () => T("what each mode costs, and how much colder it gets", "wat elke stand kost, en hoeveel kouder het wordt"), V: () => ({ profile: ["Comfort", "Zuinig", "Goedkoop"] }) },
+    { id: "engine", n: 1, days: 3, name: T("This version or the previous one", "Deze versie of de vorige"), q: T("Is the new controller better than the previous one?", "Is de nieuwe regeling beter dan de vorige?"), what: () => T("fetches the previous version from pypi.org first", "haalt eerst de vorige versie van pypi.org"),
+      V: async () => { const e = await json("/api/whatif/engines"), old = e.versions.find(v => v.name !== e.now); if (!old) throw new Error(e.error || T("There is no other version to compare with.", "Er is geen andere versie om mee te vergelijken.")); return { engine: [old.name] }; } },
+  ];
+  const takes = s => s < 90 ? T("about a minute", "ongeveer een minuut") : T(`about ${num(s / 60)} minutes`, `ongeveer ${num(s / 60)} minuten`);
+  let W = null;                                               // the start of What if: which house, and how fast this computer is
+  const real = () => source === "ha" && W && W.start, houseOf = () => real() ? W.start.house : W ? W.house : {};
+  const READ = [["Zo vraag je het", "This is how you ask it"], ["Dit voorbeeld is hier voor je ingevuld. Verander een getal of zet er een tweede naast, en klik op ‘Reken uit’ voor je eigen vraag.", "This example is filled in here for you. Change a number or put a second one next to it, and click ‘Calculate’ for your own question."]];
+  const reading = [{ at: "#vraag", t: READ[0], x: READ[1] },
+    { at: "#antwoord", t: ["Hier komt de uitkomst", "The result comes here"], x: ["De bovenste rij is je huis zoals het is. Groen is goedkoper, rood duurder, per dag. Kijk ook naar ‘Te koud’: goedkoper telt pas als het even warm blijft.", "The top row is your house as it is. Green is cheaper, red dearer, per day. Look at ‘Too cold’ as well: cheaper only counts when it stays as warm."] },
+    { at: "#antwoord", t: ["En dan verder kijken", "And then look further"], x: ["Is alles klaar, dan zet de knop ‘Grafieken’ de varianten uur voor uur naast elkaar. Alles blijft bewaard in de Bibliotheek; je kunt gerust naar een ander tabblad.", "When all is done, the button ‘Curves’ puts the variants next to each other hour by hour. Everything is kept in the Library; feel free to go to another tab."] }];
+  async function frameOf(t) { open(t); const f = frames[t.id]; for (let i = 0; i < 100 && !(f.contentWindow && f.contentWindow[t.hook] && f.contentDocument.body); i++) await new Promise(go => setTimeout(go, 100)); return f; }
+  async function ask(x) {
+    try {
+      const h = houseOf(), values = await x.V(h), f = await frameOf(Object.assign(TABS.find(t => t.id === "whatif"), { hook: "WATALS" }));
+      if (await f.contentWindow.WATALS.example(() => ({ V: values, from: real() ? "real" : "app", days: x.days, name: x.name }))) HM_TOUR.run(f.contentDocument, { title: ["", ""] }, reading);
+    } catch (e) { fault(e.message); }
+  }
+  const twinExample = () => { if (source !== "sim") pick("sim"); open(TABS.find(t => t.id === "twin")); speed = 3600; store.set("lab_speed", speed); command("speed", { x: speed });
+    HM_TOUR.run(document, { title: ["", ""] }, [{ at: "#tweeling .cijfers", t: ["Twee keer hetzelfde huis", "The same house twice"], x: ["Eén keer met HeatMind, één keer met een gewone thermostaat; zelfde weer, prijzen en bewoners. De tijd loopt nu zo snel als het kan. Geef het een paar dagen: één dag zegt weinig.", "Once with HeatMind, once with an ordinary thermostat; same weather, prices and people. Time now runs as fast as it can. Give it a few days: one day says little."] },
+      { at: "#tweeling .grafieken", t: ["Waar het verschil ontstaat", "Where the difference comes from"], x: ["Wijs een moment aan, dan lopen alle grafieken mee. Je ziet HeatMind verwarmen en laden vóór de dure uren.", "Point at a moment and all charts follow. You see HeatMind heat and charge before the expensive hours."] }]); };
+  const official = async () => { try { await post("/api/queue/add", { kind: "boptest", tests: [{ name: T("Example: official test building", "Voorbeeld: officieel testgebouw"), config: { testcase: "bestest_hydronic_heat_pump", scenario: "custom_cold_week", start_day: 350, ident_days: 3, eval_days: 7, step: 900, gate: true } }] }); activity(); research(null, "experiments"); } catch (e) { fault(e.message); } };
+  function lists() {
+    const h = houseOf(), pace = x => W ? takes((x.n + 1) * x.days * W.pace_s / Math.min(W.slots, x.n + 1)) : "";
+    return [[T("Examples: one click starts the test", "Voorbeelden: één klik start de proef"), real() ? T("On a copy of your real house. Nothing changes there.", "Op een kopie van je echte huis. Daar verandert niets.") : T("On the house in this app. With your own house connected, on a copy of that.", "Op het huis in deze app. Heb je je eigen huis verbonden, dan op een kopie daarvan."), [
+      [T("What does HeatMind save compared with a thermostat?", "Wat scheelt HeatMind met een gewone thermostaat?"), T("two identical houses next to each other, a few minutes", "twee dezelfde huizen naast elkaar, een paar minuten"), twinExample],
+      ...EXAMPLES.map(x => [x.q, [x.what(h), pace(x)].filter(Boolean).join("; "), () => ask(x)]),
+      /Linux/.test(navigator.platform) && [T("How does HeatMind do on an official test building?", "Hoe doet HeatMind het op een officieel testgebouw?"), T("a BOPTEST house with a heat pump, a cold week with three tariffs; less than a minute, plus the download the first time", "een BOPTEST-huis met warmtepomp, een koude week met drie tarieven; nog geen minuut, plus de eerste keer het ophalen"), official]].filter(Boolean)]];
+  }
+  const onTab = (id, t, x, more) => ({ at: "#t-" + id, if: () => !$("t-" + id).hidden, run: () => open(TABS.find(q => q.id === id)), t, x, ...more });
+  let before = null;
+  const GUIDE = { wide: 470, title: ["Langs alle tabbladen, in drie minuten", "Along every tab, in three minutes"], invite: ["In drie minuten zie je wat elk tabblad doet. Achter de knop ‘Uitleg’ staan ook voorbeelden die je met één klik start.", "In three minutes you see what every tab does. The button ‘Guide’ also has examples that start with one click."],
+    place: (d, { w, h, W, H, card }) => W > 900 && card.step && String(card.step.at).startsWith("#t-") ? [W - w - 16, H - h - 128] : null,      // beside the page it is about
+    start: () => { before = tab; }, end: () => { if (before && before !== tab) open(before); before = null; }, lists,
+    tour: [
+      { at: "#balk", if: () => source === "sim", run: () => open(TABS[0]), t: ["Een huis op je eigen computer", "A house on your own computer"], x: ["HeatMind bestuurt hier een gesimuleerd huis. Hieronder stop en start je de tijd, kies je hoe snel hij loopt en welke stroomprijzen gelden. Je kunt niets stukmaken.", "HeatMind controls a simulated house here. Below you stop and start time, choose how fast it runs and which power prices apply. You cannot break anything."] },
+      onTab("diorama", ["Diorama: zien wat er gebeurt", "Diorama: see what happens"], ["Draai het huis, schuif door de tijd en kies een beeld. Het vraagteken op die pagina heeft een eigen rondleiding.", "Turn the house, slide through time and pick a view. The question mark on that page has a tour of its own."]),
+      onTab("mpc", ["Regeling: alles instellen", "Control: every setting"], ["Dezelfde pagina als in Home Assistant, met alle grafieken en doelen. Wat je hier wijzigt, geldt alleen voor het gesimuleerde huis.", "The same page as in Home Assistant, with all charts and goals. What you change here only counts for the simulated house."]),
+      onTab("twin", ["Tweeling: wat het oplevert", "Twin: what it earns"], ["Twee dezelfde huizen leven dezelfde dagen, één met en één zonder HeatMind. Het verschil is wat de regeling waard is.", "Two identical houses live the same days, one with and one without HeatMind. The difference is what the control is worth."]),
+      onTab("whatif", ["Wat als: vergelijk voordat je koopt", "What if: compare before you buy"], ["Een grotere accu, beter glas, een ander contract. Meer waarden naast elkaar mag; de app rekent ze tegelijk uit.", "A bigger battery, better glass, another contract. Several values at once are fine; the app calculates them side by side."]),
+      onTab("house", ["Huis: kies of bouw er een", "House: pick or build one"], ["Een standaardhuis, een eigen ontwerp per kamer, of een kopie van je echte huis. Alle proeven gebruiken wat je hier kiest.", "A standard house, your own design per room, or a copy of your real house. Every test uses what you choose here."]),
+      onTab("lab", ["Onderzoek: officiële testgebouwen", "Research: official test buildings"], ["Onder ‘Experiments’ staan de gebouwen van BOPTEST, waarmee onderzoekers regelingen wereldwijd vergelijken. Lopen er meer, dan wachten ze op hun beurt.", "Under ‘Experiments’ are the buildings of BOPTEST, which researchers worldwide use to compare controllers. With more than one, they wait for their turn."]),
+      onTab("library", ["Bibliotheek: alles blijft bewaard", "Library: everything is kept"], ["Elke proef komt hier terecht. Vink er een paar aan om ze te vergelijken, geef ze een naam, of deel ze zonder kamernamen.", "Every test ends up here. Tick a few to compare them, give them a name, or share them without room names."]),
+      { at: "#herkomst", t: ["Echt of simulatie?", "Real or simulated?"], x: ["Dit label zegt altijd waar de cijfers vandaan komen: groen is je echte huis, oranje een simulatie, blauw een bewaarde proef.", "This label always says where the numbers come from: green is your real house, orange a simulation, blue a stored test."] },
+      { at: "#bron", t: ["Je eigen huis erbij", "Bring in your own house"], x: ["Verbind Home Assistant en je kijkt hier mee met je echte huis, of je rekent op een kopie ervan. De app leest alleen en verandert daar niets.", "Connect Home Assistant and you watch your real house here, or calculate on a copy of it. The app only reads and changes nothing there."] },
+      onTab("settings", ["Instellingen: Home Assistant en AI", "Settings: Home Assistant and AI"], ["Hier staan het adres en de sleutel van Home Assistant. Je kunt er ook een AI-assistent toegang geven, zoals Claude, die dan zelf proeven start en uitlegt.", "Here are the address and the token of Home Assistant. You can also let in an AI assistant, such as Claude, which then starts tests itself and explains them."]),
+      { at: "#gids", t: ["Begin met een voorbeeld", "Start with an example"], x: ["Hier staan vragen als ‘Loont een grotere accu?’. Eén klik vult alles in en start de proef; daarna pas je hem aan naar je eigen vraag.", "Here are questions such as ‘Is a bigger battery worth it?’. One click fills everything in and starts the test; then you adapt it to your own question."] },
+    ] };
+  async function guide() { if (!window.HM_TOUR) return; const was = HM_TOUR.open(document); if (was && was.menu) return HM_TOUR.close(document); store.set("hm_tour_seen", "1"); try { W = await json("/api/whatif?lang=" + lang); } catch (e) { W = null; } HM_TOUR.menu(document, GUIDE, "#gids"); }
+  $("gids").textContent = T("Guide", "Uitleg"); $("gids").hidden = !window.HM_TOUR; $("gids").onclick = guide;
+  if (window.HM_TOUR) { const wait = setInterval(() => { if (!ready()) return; clearInterval(wait); HM_TOUR.invite(document, GUIDE, "#gids"); }, 1000); }
+
+  window.LAB = { guide, get status() { return S; }, get source() { return source; }, open: id => open(TABS.find(t => t.id === id)), connect: () => dialog(), connected,
     replay: id => research(id), library, compare, whatIf, activity,
     simulate: () => { if (source !== "sim") pick("sim"); open(TABS[0]); }, frames };
   label(); tabs(); bar(); activity();
