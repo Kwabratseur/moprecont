@@ -6,8 +6,8 @@ What HeatMind Lab (the app) and its research page get, in the order they are bui
 |---|---|---|
 | 0 | Your own house, or another one | in 1.21.0 |
 | 1 | One library for all tests | in 1.22.0 |
-| 2 | Your real house as the starting point | next |
-| 3 | More at the same time | planned |
+| 2 | Your real house as the starting point | in 1.23.0 |
+| 3 | More at the same time | queue and variants in 1.23.0, the rest is next |
 
 ## Step 0: your own house, or another one
 
@@ -43,8 +43,8 @@ What HeatMind Lab (the app) and its research page get, in the order they are bui
 
 ## Step 3: more at the same time
 
-- A queue of runs.
-- Variants: three battery sizes times three profiles, in one table.
+- A queue of runs: there for What if; BOPTEST tests and replays still run one at a time.
+- Variants: three battery sizes times three profiles, in one table. Done, on the page What if.
 - Two versions of the controller next to each other.
 - Share or export a run without room names.
 

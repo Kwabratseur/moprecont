@@ -28,6 +28,7 @@ from bench.library import KEEP_S, Library, LibraryError, now, reason
 from bench.mcp_common import DEFAULT_DATA as MCP_DEFAULT_DATA
 from bench.runtime import replay_command
 from bench.scenarios import list_scenarios
+from bench.what_if_ui import WhatIfs
 from moprecont import simcase
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -45,9 +46,11 @@ HOUSE = None
 HA = None
 BOOK = None
 LIBRARY = None
+WHATIF = None
 APP = os.path.join(BENCH, "app.html")
 HOUSES_UI = os.path.join(BENCH, "houses.html")
 LIBRARY_UI = os.path.join(BENCH, "library.html")
+WHATIF_UI = os.path.join(BENCH, "whatif.html")
 
 
 def dashboard():
@@ -116,7 +119,7 @@ def houses_post(action, raw):
     if action == "delete":
         return BOOK.delete(raw)
     if action == "from-ha":
-        house, notes = houses.from_heatmind(HA.file("mpc.json"), str(raw.get("name") or "My house")[:60])
+        house, notes = houses.from_heatmind(HA.file("mpc.json"), str(raw.get("name") or "My house")[:60], HA.model())
         return {"house": house, "facts": houses.facts(house), "notes": notes}
     if action == "use":
         leave_house()
@@ -140,14 +143,14 @@ class Follow:
     lock = threading.Lock()
 
 
-def ended(kind, run_id, status, name="", error=None):
+def ended(kind, run_id, status, name="", error=None, **more):
     try:
         run = LIBRARY.card(run_id) if run_id else None
     except LibraryError:                                            # a server with another data folder
         run_id = run = None
     with Follow.lock:
         Follow.seq += 1
-        Follow.ended = [*Follow.ended[-19:], {"seq": Follow.seq, "id": run_id, "kind": kind, "status": status, "name": name, "error": error and reason(error), "run": run}]
+        Follow.ended = [*Follow.ended[-19:], {"seq": Follow.seq, "id": run_id, "kind": kind, "status": status, "name": name, "error": error and reason(error), "run": run, **more}]
 
 
 def boptest_ended(job):
@@ -203,6 +206,37 @@ def keep_twin(name=""):
     return LIBRARY.keep_twin(twin, HOUSE.status(), house, controls, name)
 
 
+def what_if_ended(group, jobs, error):
+    """A group of variants is done: one message for all of them."""
+    states = [j["state"] for j in jobs]
+    status = "complete" if "complete" in states and "stopped" not in states else "stopped" if "stopped" in states else "failed"
+    ended("whatif", None, status, jobs[0]["group_name"], error, group=group, count=states.count("complete"))
+
+
+def what_if_post(action, raw):
+    """start: read the real house again; run: put variants in the queue; stop: a run, a group or everything."""
+    if action == "start":
+        if not HA.status()["connected"]:
+            raise HAError("not connected to Home Assistant")
+        WHATIF.make(HA, " ".join(str(raw.get("name") or "My house").split())[:60])
+        return WHATIF.state()
+    if action == "run":
+        lang = raw.get("lang") if raw.get("lang") in houses.LANGS else "en"
+        controls = {}
+        if raw.get("way") == "free" and HOUSE.running():             # the simulated house keeps the settings it was given
+            try:
+                with open(HOUSE.file("states.json"), encoding="utf-8") as fh:
+                    controls = {k: v["state"] for k, v in json.load(fh).items() if k.split(".")[0] in ("select", "number", "switch", "time") and "mpc_heating" in k}
+            except (OSError, ValueError, KeyError):
+                pass
+        group = WHATIF.order(raw, BOOK.current(lang), controls, lang)
+        log_ctl("what_if", group=group, variants=len(raw["variants"]))
+        return {"group": group, **WHATIF.state()}
+    if action == "stop":
+        return {"stopped": WHATIF.stop(raw.get("group"), raw.get("id")), **WHATIF.state()}
+    raise ValueError("unknown action")
+
+
 def leave_house():
     """The simulated house is about to start over: keep what it lived through when that was two days or more."""
     if LIBRARY is None or HOUSE is None or not HOUSE.running():
@@ -256,6 +290,9 @@ def activity():
             if d > d0:
                 out["left_s"] = round((time.monotonic() - t0) / (d - d0) * (of - d + 1))
         running.append(out)
+    what_if = WHATIF and WHATIF.busy()
+    if what_if:
+        running.append(what_if)
     return {"running": running, "ended": Follow.ended, "seq": Follow.seq}
 
 
@@ -264,6 +301,8 @@ def again(raw):
     if not isinstance(raw.get("id"), str) or not isinstance(raw.get("changes", {}), dict):
         raise LibraryError("id and changes are required")
     kind, config, case, house = LIBRARY.again(raw["id"])
+    if config.get("way"):
+        raise LibraryError("order this one again on the page What if")
     changes, name = dict(raw.get("changes") or {}), " ".join(str(raw.get("name") or "").split())[:80]
     fields = changes.pop("house", None) or {}
     if kind == "boptest":
@@ -660,6 +699,9 @@ class H(BaseHTTPRequestHandler):
                 return self._json({"error": str(exc)}, 502)
         if path.startswith("/local/house/") and path[13:] in HOUSE_FILES:
             return self._file(HOUSE.file(path[13:]), "application/json")
+        if path == "/api/whatif":
+            return self._json({**WHATIF.state(), "connected": HA.status()["connected"], "token": HA.status()["token"], "scenarios": list_scenarios(),
+                               "house": BOOK.current(parse_qs(parsed.query).get("lang", ["en"])[0])})
         if path == "/api/activity":
             return self._json(activity())
         if path == "/api/library/feed":
@@ -726,6 +768,7 @@ class H(BaseHTTPRequestHandler):
             "/app": (APP, "text/html; charset=utf-8"),
             "/app/houses": (HOUSES_UI, "text/html; charset=utf-8"),
             "/app/library": (LIBRARY_UI, "text/html; charset=utf-8"),
+            "/app/whatif": (WHATIF_UI, "text/html; charset=utf-8"),
             "/app/heatmind-dashboard.js": (dashboard(), "text/javascript; charset=utf-8"),
             "/bench/replay_live.html": (UI, "text/html; charset=utf-8"),
             "/bench/live.jsonl": (LIVE, "application/x-ndjson"),
@@ -742,7 +785,7 @@ class H(BaseHTTPRequestHandler):
             return self._json({"error": "cross-origin or invalid host request"}, 403)
         parsed = urlparse(self.path)
         path = parsed.path
-        if path.startswith(("/api/house/", "/api/houses/", "/api/library/")) or path in {"/api/ha/connect", "/api/ha/disconnect"}:
+        if path.startswith(("/api/house/", "/api/houses/", "/api/library/", "/api/whatif/")) or path in {"/api/ha/connect", "/api/ha/disconnect"}:
             try:
                 length = int(self.headers.get("Content-Length") or 0)
                 if not 0 <= length <= 65_536:
@@ -758,6 +801,8 @@ class H(BaseHTTPRequestHandler):
                     result = houses_post(path[12:], raw)
                 elif path.startswith("/api/library/"):
                     result = library_post(path[13:], raw)
+                elif path.startswith("/api/whatif/"):
+                    result = what_if_post(path[12:], raw)
                 else:
                     if path[11:] in ("reset", "stop"):
                         leave_house()
@@ -844,7 +889,7 @@ class H(BaseHTTPRequestHandler):
 
 def main(argv=None, ready=None):
     """Serve until interrupted; ``ready(server)`` is called once the port is open."""
-    global BOPTEST, HOUSE, HA, BOOK, LIBRARY
+    global BOPTEST, HOUSE, HA, BOOK, LIBRARY, WHATIF
     parser = argparse.ArgumentParser(prog="moprecont-replay")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--bind", default="127.0.0.1", choices=["127.0.0.1", "localhost"])
@@ -881,6 +926,7 @@ def main(argv=None, ready=None):
     LIBRARY = Library(args.mcp_data)
     LIBRARY.busy = lambda: {boptest_now().get("run_id")}
     BOPTEST.on_done = boptest_ended
+    WHATIF = WhatIfs(RUNTIME, LIBRARY, dict(os.environ, PYTHONPATH=_pythonpath()), what_if_ended)
     CTL.workers = args.workers
     CTL.days = args.days
     CTL.step_s = args.step_s
@@ -911,6 +957,7 @@ def main(argv=None, ready=None):
             stop_replay()
         leave_house()
         HOUSE.stop()
+        WHATIF.close()
         server.server_close()
     return 0
 

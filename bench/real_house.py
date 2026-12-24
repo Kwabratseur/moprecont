@@ -20,7 +20,6 @@ from bench import houses
 SCHEMA, STEP, DAY = 1, 900, 96
 AHEAD = 7                          # days the forecast reaches
 TAIL = 2 * DAY                     # and what the plan at the end of it still wants to see
-PAST_KEYS = ("t_out", "price", "sell", "pv", "base", "heat_pump", "supply", "grid", "battery_soc", "car_soc")
 
 
 class StartError(ValueError):
@@ -119,8 +118,8 @@ def two_days(mpc, names):
         return a
     out["base"], out["grid"], sun = measured("rest"), measured("grid"), measured("solar")
     out["pv"] = sun if known(sun) > .5 else line(past.get("pv"), n)
-    water = line(past.get("dhw"), n) > .5                             # hot water is not simulated: its power joins the household
-    out["base"] = np.where(water & np.isfinite(out["heat_pump"]), np.nan_to_num(out["base"], nan=0.0) + out["heat_pump"], out["base"])
+    water = line(past.get("dhw"), n) > .5                  # hot water is not simulated: its power counts, but warms no room
+    out["water"] = np.where(water, np.nan_to_num(out["heat_pump"], nan=0.0), 0.0)
     out["heat_pump"] = np.where(water, np.nan, out["heat_pump"])
     rooms = {}
     for z in [*(mpc.get("zones") or []), *(mpc.get("uncontrolled") or [])]:
@@ -129,6 +128,94 @@ def two_days(mpc, names):
             wish = line(z.get("sp_base_past"), n)
             rooms[name] = {"T": line(z.get("T"), n), "sp": line(z.get("sp"), n), "wish": first_known(wish, line(z.get("sp"), n))}
     return t, out, rooms
+
+
+# ------------------------------------------------------------------ further back: the history of Home Assistant
+LONGEST = 8                                      # days: a week, and half a day for the copy to settle
+
+
+def wanted(model):
+    """The sensors whose history makes the past longer: {what: [entity, attribute]}."""
+    found = (model or {}).get("entities") or {}
+    return {k: v for k, v in found.items() if isinstance(v, list) and len(v) == 2 and isinstance(v[0], str) and (
+        k in ("To", "P", "price", "sup", "outlet", "dhw", "bat_soc", "ev", "ev_soc") or k.endswith(("|T", "|sp"))
+        or k.rstrip("0123456789") in ("grid_power", "grid_export", "pv_actual", "battery_actual"))}
+
+
+def on_grid(rows, attribute, t, mean=False):
+    """The value at every moment of ``t``, or its mean over the quarter that begins there."""
+    out, points = np.full(len(t), np.nan), []
+    for at, value in rows or []:
+        if attribute:
+            value = value.get(attribute) if isinstance(value, dict) else None
+        points.append((float(at), np.nan if number(value) is None else float(value)))
+    if not points:
+        return out
+    at, v = np.array(points).T
+    if not mean:
+        k = np.searchsorted(at, t + 1.0, side="right") - 1
+        return np.where(k >= 0, v[np.clip(k, 0, None)], np.nan)
+    edges = np.append(t, t[-1] + STEP)
+    every = np.unique(np.concatenate([edges, at[(at > edges[0]) & (at < edges[-1])]]))
+    k = np.searchsorted(at, every[:-1] + 1e-6, side="right") - 1
+    held, width = np.where(k >= 0, v[np.clip(k, 0, None)], np.nan), np.diff(every)
+    good, slot = np.isfinite(held), np.searchsorted(edges, every[:-1] + 1e-6, side="right") - 1
+    total = np.bincount(slot[good], held[good] * width[good], minlength=len(t))
+    spent = np.bincount(slot[good], width[good], minlength=len(t))
+    return np.where(spent > STEP / 2, total / np.maximum(spent, 1e-9), np.nan)
+
+
+def look_back(mpc, model, history):
+    """The past of ``two_days`` with the history of Home Assistant before it."""
+    names = houses.room_names(mpc)
+    t2, seen, rooms = two_days(mpc, names)
+    source = wanted(model)
+    begins = [rows[0][0] for k, (e, _) in source.items() if k.endswith("|T") and (rows := history.get(e))]
+    if not begins:
+        return None
+    n = int((t2[0] - max(min(begins), t2[-1] - LONGEST * DAY * STEP)) // STEP)
+    if n < DAY // 4:                                                       # nothing worth having
+        return None
+    t = np.concatenate([t2[0] - STEP * np.arange(n, 0, -1), t2])
+    get = lambda key, mean=False: on_grid(history.get(source[key][0]), source[key][1], t, mean) if key in source else np.full(len(t), np.nan)
+    joined = lambda old, new: np.concatenate([old[:n], np.where(np.isfinite(new), new, old[n:])])
+
+    def total(kind):
+        parts = [get(k, True) for k in source if k.rstrip("0123456789") == kind]
+        return np.sum(parts, axis=0) if parts else None
+    hp, supply = get("P", True), first_known(get("sup"), get("outlet"))
+    out = {"t_out": joined(get("To"), seen["t_out"]), "price": joined(get("price"), seen["price"]), "supply": joined(supply, seen["supply"]),
+           "battery_soc": joined(get("bat_soc"), seen["battery_soc"]), "car_soc": joined(get("ev_soc"), seen["car_soc"])}
+    water = np.nan_to_num(get("dhw")) > .5
+    out["water"] = np.concatenate([np.where(water, np.nan_to_num(hp), 0.0)[:n], seen["water"]])
+    out["heat_pump"] = np.concatenate([np.where(water, np.nan, hp)[:n], seen["heat_pump"]])
+    grid, given, pv, battery = (total(k) for k in ("grid_power", "grid_export", "pv_actual", "battery_actual"))
+    if grid is not None and given is not None:
+        grid = grid - given
+    empty = np.full(len(t), np.nan)
+    out["grid"] = joined(empty if grid is None else grid, seen["grid"])
+    out["pv"] = joined(empty if pv is None else np.abs(pv), seen["pv"])
+    base = empty
+    if grid is not None:
+        # the household is what is left; which way the battery meter counts shows in the two days HeatMind worked it out itself
+        left = grid + (0 if pv is None else np.abs(pv)) - np.nan_to_num(hp) - np.nan_to_num(get("ev", True))
+        ways = [left] if battery is None else [left - battery, left + battery]
+        both = np.isfinite(seen["base"]) & np.all([np.isfinite(w[n:]) for w in ways], axis=0)
+        if both.sum() >= DAY // 2:
+            miss, w = min(((float(np.abs(w[n:][both] - seen["base"][both]).mean()), i) for i, w in enumerate(ways)))
+            if miss < max(100.0, .4 * float(np.abs(seen["base"][both]).mean())):
+                base = np.clip(ways[w], 0, None)
+    out["base"] = joined(base, seen["base"])
+    longer = {}
+    for z in [*(mpc.get("zones") or []), *(mpc.get("uncontrolled") or [])]:
+        name = names.get(z.get("id") or z.get("name"))
+        if name not in rooms:
+            continue
+        old, key = rooms[name], z.get("name")
+        usual = usual_day(old["wish"], quarters(t2))                        # HeatMind keeps the wishes for two days only
+        wish = np.full(len(t), np.nan) if usual is None else usual[quarters(t)]
+        longer[name] = {"T": joined(get(f"{key}|T"), old["T"]), "sp": joined(get(f"{key}|sp"), old["sp"]), "wish": joined(wish, old["wish"])}
+    return t, out, longer
 
 
 def expected(mpc, t):
@@ -156,16 +243,16 @@ def selling(buy, buy_ahead, sell_ahead, now):
     return s.mean() + slope * (buy - b.mean()), True
 
 
-def start_point(mpc, states=None, model=None, name="My house", longer=None):
-    """The document to start from. ``longer``: (t, series, rooms) from the history of Home Assistant, when the
-    past has to reach further back than the two days HeatMind keeps."""
+def start_point(mpc, states=None, model=None, name="My house", history=None):
+    """The document to start from. ``history``: what Home Assistant remembers of the sensors in ``wanted``, for a
+    past that reaches further back than the two days HeatMind keeps."""
     if not isinstance(mpc, dict) or number(mpc.get("t_now")) is None:
         raise StartError("HeatMind has not published a plan yet")
     if isinstance(model, dict) and (not isinstance(model.get("t"), (int, float)) or abs(model["t"] - mpc["t_now"]) > 6 * 3600):
         model = None                                                   # of an older HeatMind that is gone since
     house, notes = houses.from_heatmind(mpc, name, model)
     names = houses.room_names(mpc)
-    t, seen, rooms = longer or two_days(mpc, names)
+    t, seen, rooms = history and look_back(mpc, model, history) or two_days(mpc, names)
     now = len(t) - 1
     if known(np.concatenate([r["T"] for n, r in rooms.items() if any(h["name"] == n and h["heated"] for h in house["rooms"])] or [t * np.nan])) < .2 \
             or known(seen["t_out"]) < .2:
@@ -193,6 +280,8 @@ def start_point(mpc, states=None, model=None, name="My house", longer=None):
     else:
         base = np.where(np.isfinite(a := np.pad(seen["base"], (0, m - now - 1), constant_values=np.nan)), a, usual[quarter])
     series["base"] = np.clip(base, 0, None)
+    water = usual_day(seen["water"], quarter[:now + 1])
+    series["water"] = np.concatenate([np.nan_to_num(seen["water"], nan=0.0), np.zeros(m - now - 1) if water is None else water[quarter[now + 1:]]])
     battery = mpc.get("battery") if isinstance(mpc.get("battery"), dict) else {}
     sell, sure = selling(series["price"], ahead["price"], ahead["sell"], battery.get("sell_now"))
     if not sure:

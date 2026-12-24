@@ -60,6 +60,12 @@ def main():
             call("/api/library/again", {"id": kept["id"], "name": "Better insulated", "changes": {"house": {"insulation": 4}}})
             again = until("runs again with a change", lambda: [r for r in call("/api/library")["runs"] if r["name"] == "Better insulated"], 120)[0]
             assert call(f"/api/library/compare?ids={kept['id']},{again['id']}")["unfair"][1] == ["plan", "insulation"]
+            assert b"WATALS" in call("/app/whatif")
+            order = {"way": "free", "days": 0.25, "variants": [{"label": "Warmer", "change": {"wish_k": 1}}]}
+            group = call("/api/whatif/run", order)["group"]
+            until("two variants of a house are calculated", lambda: not [j for j in call("/api/whatif")["queue"] if j["state"] in ("queued", "running")], 120)
+            both = [r["what_if"] for r in call("/api/library")["runs"] if (r.get("what_if") or {}).get("group") == group]
+            assert sorted(w["label"] for w in both) == ["", "Warmer"], call("/api/whatif")["queue"]
             if sys.platform == "linux":
                 job = call("/api/boptest/run", BUILDING)["job"]["job_id"]
                 done = until("a BOPTEST building finishes", lambda: (j := call("/api/boptest/job?id=" + job)["job"])["status"] != "running" and j, 300)

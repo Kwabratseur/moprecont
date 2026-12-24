@@ -9,7 +9,13 @@ module.exports = async (win, picture, quit) => {
   picture = picture || "smoke.png";
   const log = picture.replace(/(\.png)?$/, ".log"); fs.writeFileSync(log, "");
   const say = text => { console.log("[smoke] " + text); fs.appendFileSync(log, "[smoke] " + text + "\n"); };       // a Windows app has no console
-  try { await run(win, picture, say); } catch (error) { say("FAILED " + error.message); process.exitCode = 1; }
+  try { await run(win, picture, say); } catch (error) {
+    say("FAILED " + error.message); process.exitCode = 1;
+    try {                                                       // what was on the screen, to find out why
+      fs.writeFileSync(picture.replace(/(\.png)?$/, "-failed.png"), (await win.webContents.capturePage()).toPNG());
+      say("on the screen: " + await win.webContents.executeJavaScript(`[document, ...Object.values(LAB.frames).filter(f => !f.hidden).map(f => f.contentDocument)].map(d => d.body.innerText).join(" | ").replace(/\\s+/g, " ").slice(0, 1500)`));
+    } catch (again) { say("no picture of it: " + again.message); }
+  }
   await quit();
 };
 
@@ -33,7 +39,7 @@ async function run(win, picture, say) {
   await until("the control page draws it", `LAB.frames.mpc.contentWindow.document.querySelectorAll("svg").length > 2`, 60);
 
   // another house, and a Home Assistant with the first one: what is simulated and what is real may never mix
-  const rooms = `LAB.frames.diorama.contentWindow.HM_DIO.app.g.rooms.map(r => r.name).sort().join()`;
+  const whatIf = "LAB.frames.whatif.contentWindow.document", rooms = `LAB.frames.diorama.contentWindow.HM_DIO.app.g.rooms.map(r => r.name).sort().join()`;
   await ask(`LAB.open("diorama") || true`);
   const first = await ask(rooms), [mpc, live, states] = await ask(`Promise.all(["mpc", "live", "states"].map(n => fetch("/local/house/" + n + ".json").then(r => r.json())))`);
   const other = await ask(`fetch("/api/houses").then(r => r.json()).then(async o => { const h = o.standard.at(-1).house;
@@ -50,13 +56,21 @@ async function run(win, picture, say) {
     await ask(`(() => { LAB.connect(); document.getElementById("ha-url").value = "http://127.0.0.1:${ha.address().port}"; document.getElementById("ha-token").value = "smoke"; document.getElementById("ha-ok").click(); return true; })()`);
     await until("a real house shows its own rooms", `LAB.source === "ha" && ${rooms} === ${JSON.stringify(first)}`, 60);
     await until("and says that it is live", `document.body.dataset.bron === "live"`, 20);
+    await ask(`LAB.open("whatif") || true`);
+    await until("the page What if offers to take that house", `!!${whatIf}.querySelector("#vraag .btn.primary")`, 30);
+    await ask(`${whatIf}.querySelector("#vraag .btn.primary").click() || true`);
+    await until("and copies it", `${whatIf}.querySelectorAll(".veld").length > 5`, 90);
   } finally { ha.close(); ha.closeAllConnections(); }
+  await ask(`fetch("/api/whatif/run", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ way: "ahead", days: 0.25, name: "Smoke", variants: [{ label: "Larger battery", change: { house: { battery_kwh: 20 } } }] }) }).then(() => LAB.activity()).then(() => true)`);
+  await until("a house with a larger battery is calculated", `!!document.querySelector(".bericht .primary")`, 480);   // a slow machine without a graphics card shares its cores with the drawing
+  await ask(`document.querySelector(".bericht .primary").click() || true`);
+  await until("and are next to each other", `${whatIf}.querySelectorAll("tbody td b").length === 2`, 60);
   const library = "LAB.frames.library.contentWindow.document";
   await ask(`LAB.open("library") || true`);
   await until("the library opens", `!!${library}.querySelector("#lijst") && document.body.dataset.bron === "saved"`, 30);
   await ask(`fetch("/api/restart?days=0.125&step_s=3600&workers=2", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }).then(() => LAB.activity()).then(() => true)`);
   await until("a finished test is reported", `!!document.querySelector(".bericht .primary")`, 60);
   await ask(`document.querySelector(".bericht .primary").click() || true`);
-  await until("and shown with its curves", `${library}.querySelectorAll("figure svg path").length > 2`, 30);
+  await until("and shown with its curves", `${library}.querySelectorAll("figure svg path").length > 2`, 60);
   say("ok");
 }

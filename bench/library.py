@@ -31,7 +31,7 @@ EQUIPMENT = {"battery_kwh", "battery_kw", "car_kwh", "car_kw", "pv_kwp", "heat_p
 LABELS = {"id", "name", "source", "schema"}
 SHELL = {"insulation", "ground_w_k"}           # better insulated is still the same house; per room that is:
 ROOM_SHELL = {"loss_w_k", "strength_w_k"}
-METRICS = {"cost": "cost_eur", "energy": "energy_kwh", "kwh": "kwh", "cold": "kh_under", "warm": "kh_over"}
+METRICS = {"cost": "cost_eur", "energy": "energy_kwh", "kwh": "kwh", "cold": "kh_under", "warm": "kh_over", "hp": "hp_kwh", "kept": "kept_eur"}
 
 
 class LibraryError(ValueError):
@@ -142,6 +142,8 @@ class Library:
             {"base": {"cost": _number(report.get("cost_base"))}, "mpc": {"cost": _number(report.get("cost_plan"))}} if report else None
         if sides and _number(report.get("stored_eur")):
             sides["stored"] = _number(report["stored_eur"])               # worth of what is left in battery and car, against the other house
+        if sides and isinstance(report.get("measured"), dict):
+            sides["measured"] = {k: _number(report["measured"].get(k)) for k in ("cost", "kwh", "hp_kwh", "kept")}
         gate = report.get("gate") if isinstance(report.get("gate"), dict) else {}
         house = self._read(run_id, "house.json")
         size = sum(e.stat(follow_symlinks=False).st_size for e in os.scandir(folder) if e.is_file(follow_symlinks=False))
@@ -155,7 +157,7 @@ class Library:
                 "realized": realized, "metrics": sides, "ok": report.get("ok") if isinstance(report.get("ok"), bool) else None,
                 "gate": gate.get("passed") if isinstance(gate.get("passed"), bool) else None,
                 "feed": os.path.isfile(os.path.join(folder, "live.jsonl")), "contract": os.path.isfile(os.path.join(folder, "contract.jsonl")),
-                "size": size}
+                "size": size, "what_if": manifest.get("what_if") if isinstance(manifest.get("what_if"), dict) else None}
 
     def list(self):
         cards = []
@@ -267,8 +269,9 @@ class Library:
             self.about(run_id, name=name[:MAX_NAME])
         return run_id
 
-    def keep_twin(self, twin, status, house, controls=None, name=""):
-        """Store what the simulated house of the app lived through since its start."""
+    def keep_twin(self, twin, status, house, controls=None, name="", what_if=None, measured=None):
+        """Store what the simulated house of the app lived through since its start, or the result of a "what if":
+        ``what_if`` holds {group, group_name, label, reference, way, start, change}."""
         keys, rows = twin.get("keys") or [], twin.get("rows") or []
         if len(rows) < 2:
             raise LibraryError("the simulated house has not lived long enough yet")
@@ -277,8 +280,13 @@ class Library:
         since = float(result.get("since") or rows[0][at["t"]])      # the rows are its last seven days, the totals go back to the start
         days = round((rows[-1][at["t"]] - since) / 86400.0, 3)
         config = {"days": days, "step_s": step, "seed": status.get("seed"), "scenario": status.get("scenario"), "thermal": True,
-                  "outlook": False, "controls": controls or {}}
-        run_id, folder, manifest = self._new("twin", status.get("scenario") or "dutch_market", config)
+                  "outlook": bool(what_if), "controls": controls or {}}
+        if what_if:
+            change = what_if.get("change") or {}
+            config.update(way=what_if["way"], start=what_if.get("start"), contract=change.get("contract") or {"kind": "same"}, wish_k=change.get("wish_k", 0.0))
+        run_id, folder, manifest = self._new("twin", status.get("scenario") or ("real_house" if config.get("start") else "dutch_market"), config)
+        if what_if:
+            manifest["what_if"] = {k: what_if.get(k) for k in ("group", "group_name", "label", "reference", "way", "change")}
         meta = {"contract_version": "1.1", "case": run_id, "source": "replay", "step_s": step, "zones": ["heated rooms"],
                 "cost_basis": "realized_electric", "thermal_trajectories": "independent"}
         with open(os.path.join(folder, "contract.jsonl"), "w", encoding="utf-8") as fh:
@@ -293,10 +301,14 @@ class Library:
                 fh.write(json.dumps(line, allow_nan=False) + "\n")
         def side(word):
             m = result.get(word) or {}
-            return {"cost_eur": m.get("cost"), "kwh": m.get("kwh"), "hp_kwh": m.get("hp_kwh"), "kh_under": m.get("cold_kh")}
+            return {"cost_eur": m.get("cost"), "kwh": m.get("kwh"), "hp_kwh": m.get("hp_kwh"), "kh_under": m.get("cold_kh"),
+                    **{k: m[v] for k, v in (("kept_eur", "kept"), ("sold_kwh", "sold_kwh")) if v in m}}
         write_json(os.path.join(folder, "report.json"), {"ok": True, "days": days, "step_s": step, "seed": status.get("seed"),
                                                          "scenario": status.get("scenario"), "baseline": side("without"), "mpc": side("with"),
-                                                         "stored_eur": result.get("stored_eur"), "saved_eur": result.get("saved_eur")})
+                                                         "stored_eur": result.get("stored_eur"), "saved_eur": result.get("saved_eur"),
+                                                         **({"measured": {k: measured.get(k) for k in ("cost", "kwh", "hp_kwh", "kept")}} if measured else {})})
+        if measured:
+            write_json(os.path.join(folder, "measured.json"), measured)
         write_json(os.path.join(folder, "house.json"), house)
         manifest.update(status="complete", completed_at=now(), report_ok=True,
                         case_key=make_case_key("replay", manifest["case_name"], {**config, "house": houses.digest(house)}, None, __version__))
@@ -395,13 +407,14 @@ def unfair(a, b):
     Serious (another building, period, weather or way of counting) means that only the saving of each test against
     its own baseline says something. The others are choices that explain a part of the difference."""
     (ca, ha, sa), (cb, hb, sb) = a, b
+    part = lambda settings, word: {k: v for k, v in settings.items() if k.startswith(word)}
     out = []
     if (ca["kind"] == "boptest") != (cb["kind"] == "boptest") or ca["kind"] == "boptest" and ca["case"] != cb["case"] or building(ha) != building(hb):
         out.append("building")
     if (ca["days_done"], ca["start_day"]) != (cb["days_done"], cb["start_day"]) or \
             ca["kind"] == "boptest" and _period(ca["scenario"]) != _period(cb["scenario"]):
         out.append("period")
-    if ca["seed"] != cb["seed"] or (ca["kind"] == "twin") != (cb["kind"] == "twin"):
+    if ca["seed"] != cb["seed"] or (ca["kind"] == "twin") != (cb["kind"] == "twin") or sa.get("start") != sb.get("start"):
         out.append("weather")
     if ca["realized"] != cb["realized"]:
         out.append("basis")
@@ -413,9 +426,9 @@ def unfair(a, b):
         out.append("insulation")
     if "building" not in out and ha and any(ha.get(k) != hb.get(k) for k in EQUIPMENT):
         out.append("equipment")
-    if _prices(ca["scenario"]) != _prices(cb["scenario"]):
+    if _prices(ca["scenario"]) != _prices(cb["scenario"]) or part(sa, "contract.") != part(sb, "contract."):
         out.append("prices")
-    if {k: v for k, v in sa.items() if k.startswith("goals.")} != {k: v for k, v in sb.items() if k.startswith("goals.")}:
+    if part(sa, "goals.") != part(sb, "goals.") or sa.get("wish_k", 0) != sb.get("wish_k", 0):
         out.append("wishes")
     if ca["version"] != cb["version"]:
         out.append("version")
