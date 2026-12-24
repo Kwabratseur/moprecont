@@ -519,7 +519,9 @@ def states_at(eng, now, Y, i, step_s, goals, case=None):
     if home is not None:                      # the size of the battery belongs to the house, how to use it to the case
         if home["battery_kwh"]:
             eng.cfg.update(battery_capacity_kwh=home["battery_kwh"],
-                           **{k: min(eng.cfg[k], eng.bat_w) for k in ("battery_max_w", "battery_max_discharge_w")})
+                           # a case that says nothing about the power has the standard 5 kW in it: then the house decides
+                           **{k: eng.bat_w if eng.cfg[k] == BATTERY_MAX_W else min(eng.cfg[k], eng.bat_w)
+                              for k in ("battery_max_w", "battery_max_discharge_w")})
         else:
             for key in [k for k in eng.cfg if k.startswith("battery_")]:
                 eng.cfg.pop(key)
@@ -527,9 +529,11 @@ def states_at(eng, now, Y, i, step_s, goals, case=None):
             eng.cfg["extras"].pop("ev", None)
     ev_config = eng.cfg["extras"].get("ev") or {"volt": 230.0, "phases": 3, "max_a": 16.0}
     hours = [time.strftime("%Y-%m-%dT%H:00:00+00:00", time.gmtime(now + 3600 * k)) for k in range(48)]
-    pf = [{"time": h, "value": round(float(Y["price"][min(i + k, len(Y["price"]) - 1)]), 4)} for k, h in enumerate(hours)]
-    wf = [{"datetime": h, "temperature": round(float(Y["t_out"][min(i + k, len(Y["t_out"]) - 1)]), 2), "wind_speed": 12}
-          for k, h in enumerate(hours)]
+    # the step in which each of those hours begins (the present hour began up to three quarters ago)
+    first = i - int(round(now % 3600 / step_s))
+    at = [min(max(first + int(round(3600 * k / step_s)), 0), len(Y["price"]) - 1) for k in range(len(hours))]
+    pf = [{"time": h, "value": round(float(Y["price"][j]), 4)} for j, h in zip(at, hours)]
+    wf = [{"datetime": h, "temperature": round(float(Y["t_out"][j]), 2), "wind_speed": 12} for j, h in zip(at, hours)]
     hp_off = bool(Y["hp_off"][i])
     sp = goals["setpoints"]
     indoor = float(Y["indoor_temp"][i]) if case["devices"]["cooling"]["enabled"] else 21.0

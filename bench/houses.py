@@ -42,9 +42,10 @@ LIMITS = {"year": (1600, 2100), "insulation": (1, 4), "ground_w_k": (0, 500), "w
           "battery_kwh": (0, 200), "battery_kw": (0, 60), "car_kwh": (0, 200), "car_kw": (0, 22),
           "fuse_a": (10, 160), "phases": (1, 3)}
 ROOM_LIMITS = {"floor": (-2, 9), "area": (1, 500), "loss_w_k": (0, 500), "strength_w_k": (0, 2000), "wish": (5, 28),
-               "sun": (0, 1000), "mass_mj": (.05, 100), "gain_w": (-2000, 2000)}
+               "sun": (0, 1000), "mass_mj": (.05, 100), "gain_w": (-2000, 2000), "offset_k": (-3, 3)}
 MODEL_LIMITS = {"Cm": (1, 1000), "Hm": (1, 5000), "K": (0, 1000), "Hc": (0, 500), "Kv": (0, 500), "H_slab": (0, 2000),
-                "kI": (0, 3), "eta": (.1, .8), "lift": (0, 30), "standby": (0, 500), "q_loss": (0, 3000)}
+                "kI": (0, 3), "eta": (.1, .8), "lift": (0, 30), "standby": (0, 500), "q_loss": (0, 3000),
+                "attic": (0, 1), "sun_to_mass": (0, 1)}
 PER_FLOOR = ("Cm", "Hm", "K")
 
 
@@ -315,7 +316,7 @@ def car_wiring(house):
 
 def engine_config(house, base):
     """The HeatMind configuration of this house; ``base`` has the sensors every simulated house has."""
-    cfg = copy.deepcopy(base)
+    cfg, learned = copy.deepcopy(base), house.get("model") or {}
     sun, area = sum(r["sun"] for r in house["rooms"]), sum(r["area"] for r in house["rooms"])
     cfg["rooms"] = []
     for r in ordered(house):
@@ -332,7 +333,7 @@ def engine_config(house, base):
                 room.update(passive=True, emitter=r["strength_w_k"])
         cfg["rooms"].append(room)
     cfg["house"] = {"floor_envelope": house["ground_w_k"], "calibration": 1.0, "construction_year": house["year"],
-                    "typology": TYPES[house["type"]][0]}
+                    "typology": TYPES[house["type"]][0], **({"sun_to_mass": learned["sun_to_mass"]} if learned.get("sun_to_mass") else {})}
     cfg.update(main_fuse_a=house["fuse_a"], main_phases=house["phases"], battery_capacity_kwh=house["battery_kwh"] or None,
                battery_max_w=house["battery_kw"] * 1000.0)
     if not house["battery_kwh"]:
@@ -371,6 +372,9 @@ def apply_model(eng, house):
             plant[key] = learned[key]
     if learned.get("curve"):
         plant["stooklijn"] = list(learned["curve"])
+    offsets = [r.get("offset_k") for r in rooms if r["heated"]]
+    if any(v is not None for v in offsets):
+        plant["th_offset"] = [mc.THERMOSTAT_OFFSET if v is None else v for v in offsets]
 
 
 # ------------------------------------------------------------------ a real house, from what HeatMind publishes
@@ -400,8 +404,83 @@ def sun_curves(hour):
     return beam * (up * math.cos(tilt) + south * math.sin(tilt)) + .1 * up, beam * south + .05 * up
 
 
-def from_heatmind(mpc, name="My house"):
-    """A house from ``mpc.json``. Returns (house, notes): notes name what HeatMind does not publish and was guessed."""
+def _exact(model, rooms, house, learned):
+    """Put the complete model of ``model.json`` over what ``mpc.json`` showed of it: that is rounded, and shows the sun
+    only while it shines. ``rooms``: {room id: room}."""
+    params, plant = model.get("params") or {}, model.get("plant") or {}
+    inputs, stands = model.get("inputs") or {}, model.get("equipment") or {}
+    listed = [r for r in model["rooms"] if isinstance(r, dict)]
+    ids = {r.get("id"): rooms[r["id"]]["name"] for r in listed if r.get("id") in rooms}
+    first = lambda key: _finite(*(params.get(key) or [])[:1])
+    count = {True: 0, False: 0}
+    for i, r in enumerate(listed):
+        heated = bool(r.get("controlled"))
+        nth, count[heated] = count[heated], count[heated] + 1
+        room = rooms.get(r.get("id"))
+        if room is None:
+            continue
+        at = lambda values, n: _finite(values[n]) if isinstance(values, list) and n < len(values) else None
+        sun, mass = at(params.get("g"), i), at(params.get("Cz"), i)
+        for key, value in {"mass_mj": mass and mass / 1e6, "gain_w": at(params.get("b"), i), "sun": sun and sun * 100,
+                           "loss_w_k": _finite(r.get("envelope")), "area": _finite(r.get("area")),
+                           "strength_w_k": at(plant.get("UA" if heated else "UA_p"), nth),
+                           "offset_k": at(plant.get("th_offset"), nth) if heated else None}.items():
+            if value is not None:
+                room[key] = _within(value, ROOM_LIMITS[key])
+        kinds = r.get("emitter_types") or []
+        room["heating"] = next((k for k in ("floor", "convector") if k in kinds), "radiator")
+        room["shower"] = bool(r.get("shower"))
+        room["neighbours"] = [ids[n] for n in r.get("neighbours") or [] if n in ids]
+    for key in PER_FLOOR:
+        values = params.get(key) or []
+        for level, value in zip(model.get("floors") or [], values):
+            if _finite(value) is not None:
+                learned.setdefault(key, {})[str(int(level))] = _within(value / (1e6 if key == "Cm" else 1), MODEL_LIMITS[key])
+    for key in ("Kv", "H_slab", "Hc", "kI"):
+        if first(key) is not None:
+            learned[key] = _within(first(key), MODEL_LIMITS[key])
+    if inputs.get("internal") is False:                                  # its heat is part of the constant gain of the rooms
+        learned["kI"] = 0.0
+    built = model.get("building") or {}
+    learned["attic"] = 1.0 if built.get("attic") else 0.0
+    if _finite(built.get("sun_to_mass")):
+        learned["sun_to_mass"] = _within(built["sun_to_mass"], (0, 1))
+    if first("H_floor") is not None:
+        house["ground_w_k"] = _within(first("H_floor"), LIMITS["ground_w_k"])
+    if _finite(built.get("year")):
+        house["year"] = int(np.clip(built["year"], *LIMITS["year"]))
+    house["type"] = next((k for k, v in TYPES.items() if v[0] == built.get("typology")), "terraced")
+    # the sun through the windows, for every watt the panels give
+    hours = plant.get("sol_ratio_h") if inputs.get("sun_measured") else None
+    ratio = float(np.mean([_finite(v) or 0.0 for v in hours[10:16]])) if isinstance(hours, list) and len(hours) == 24 else \
+        _finite(plant.get("sol_ratio")) or 1.0 if inputs.get("sun_measured") else 1.0
+    if params.get("g") and house.get("pv_kwp"):
+        house["window_sun_w"] = _within(sum(_finite(v) or 0.0 for v in params["g"]) * ratio * house["pv_kwp"] * 1000, LIMITS["window_sun_w"])
+    if _finite(stands.get("battery_kwh")):
+        house["battery_kwh"] = _within(stands["battery_kwh"], LIMITS["battery_kwh"])
+        watts = max(_finite(stands.get("battery_charge_w")) or 0.0, _finite(stands.get("battery_discharge_w")) or 0.0)
+        house["battery_kw"] = _within(watts / 1000 or house["battery_kwh"] / 4, (.1, 60))
+    if house.get("car_kwh") and _finite(stands.get("car_kwh")):
+        house["car_kwh"] = _within(stands["car_kwh"], (1, 200))
+        house["car_kw"] = _within((_finite(stands.get("car_max_a")) or 16) * (_finite(stands.get("car_phases")) or 1) * .23, (1.4, 22))
+    if _finite(stands.get("fuse_a")):
+        house["fuse_a"] = _within(stands["fuse_a"], LIMITS["fuse_a"])
+        house["phases"] = 3 if (_finite(stands.get("phases")) or 3) >= 2 else 1
+
+
+def room_names(mpc):
+    """{room id: the name that room gets in the copied house}, in the order of the plan. Two rooms never share a name."""
+    out, seen = {}, {}
+    for z in [*(mpc.get("zones") or []), *(mpc.get("uncontrolled") or [])]:
+        label = " ".join(str(z.get("name") or z.get("id")).split())[:36] or f"Room {len(out) + 1}"
+        seen[slug(label)] = n = seen.get(slug(label), 0) + 1
+        out[z.get("id") or z.get("name")] = f"{label} {n}" if n > 1 else label
+    return out
+
+
+def from_heatmind(mpc, name="My house", model=None):
+    """A house from ``mpc.json``, exact with ``model.json`` next to it. Returns (house, notes): notes name what HeatMind
+    does not publish and was guessed."""
     if not isinstance(mpc, dict) or not isinstance(mpc.get("zones"), list) or not mpc["zones"]:
         raise HouseDocError("HeatMind has not published a plan yet")
     net, notes = mpc.get("network") or {}, []
@@ -411,18 +490,14 @@ def from_heatmind(mpc, name="My house"):
     plant = (mpc.get("model") or {}).get("plant") or {}
     strengths, passive = list(plant.get("UA") or []), list(plant.get("UA_p") or [])
     now, nz = mpc.get("now_values") or {}, (mpc.get("now_values") or {}).get("zones") or {}
-    found, rooms, seen = {}, [], {}
+    found, rooms, by_id, names = {}, [], {}, room_names(mpc)
     for heated, group in ((True, mpc["zones"]), (False, mpc.get("uncontrolled") or [])):
         for i, z in enumerate(group):
             node = of.get(z.get("id")) or of.get(z.get("name")) or {}
-            label = " ".join(str(z.get("name") or z.get("id")).split())[:36] or f"Room {len(rooms) + 1}"
-            seen[slug(label)] = n = seen.get(slug(label), 0) + 1
-            if n > 1:
-                label += f" {n}"
             day = [v for v in (z.get("sp") or [])[-96:] if _finite(v) is not None]           # the highest of a day: not the night
             wish = max(day) if day else _finite((nz.get(z.get("id")) or nz.get(z.get("name")) or {}).get("sp"))
             ua = strengths if heated else passive
-            room = {"name": label, "heated": heated, "measured": heated or _last_number(z.get("T")) is not None,
+            room = {"name": names[z.get("id") or z.get("name")], "heated": heated, "measured": heated or _last_number(z.get("T")) is not None,
                     "floor": int(_finite(node.get("level"), node.get("floor"), z.get("level"), 0)), "neighbours": [],
                     "strength_w_k": _within(_finite(ua[i] if i < len(ua) else None), ROOM_LIMITS["strength_w_k"]) if heated or i < len(ua) else 0.0,
                     "mass_mj": _within(_finite(node.get("C")), ROOM_LIMITS["mass_mj"])}
@@ -434,10 +509,11 @@ def from_heatmind(mpc, name="My house"):
             if node:
                 found[node.get("id")] = room
             rooms.append({k: v for k, v in room.items() if v is not None})
+            by_id[z.get("id") or z.get("name")] = rooms[-1]
             if node:
                 found[node["id"]] = rooms[-1]
     level = {n.get("id"): n.get("level", n.get("floor", 0)) for n in net.get("nodes") or [] if isinstance(n, dict)}
-    model, house = {}, {}
+    model_, house = {}, {}
     for e in net.get("edges") or []:
         a, b, g, kind = e.get("a"), e.get("b"), _finite(e.get("G")), e.get("kind")
         room = found.get(a)
@@ -448,27 +524,27 @@ def from_heatmind(mpc, name="My house"):
         elif kind in ("binnen", "vloer/plafond") and room is not None and b in found:
             room["neighbours"].append(found[b]["name"])
             if kind == "binnen":
-                model.setdefault("K", {})[str(room["floor"])] = _within(g, MODEL_LIMITS["K"])
+                model_.setdefault("K", {})[str(room["floor"])] = _within(g, MODEL_LIMITS["K"])
             else:
-                model["Kv"] = _within(g, MODEL_LIMITS["Kv"])
+                model_["Kv"] = _within(g, MODEL_LIMITS["Kv"])
         elif kind == "lucht-massa" and room is not None:
-            model.setdefault("Hm", {})[str(room["floor"])] = _within(g, MODEL_LIMITS["Hm"])
+            model_.setdefault("Hm", {})[str(room["floor"])] = _within(g, MODEL_LIMITS["Hm"])
         elif kind in ("plafond", "dak"):
-            model["Hc"] = _within(g, MODEL_LIMITS["Hc"])
+            model_["Hc"] = _within(g, MODEL_LIMITS["Hc"])
         elif kind == "vloer tussen":
-            model["H_slab"] = _within(g, MODEL_LIMITS["H_slab"])
+            model_["H_slab"] = _within(g, MODEL_LIMITS["H_slab"])
         elif kind == "kruipruimte":
             house["ground_w_k"] = _within(g, LIMITS["ground_w_k"])
     for n in net.get("nodes") or []:
         if str(n.get("zid", "")).startswith("mass") and _finite(n.get("C")):
-            model.setdefault("Cm", {})[str(level[n["id"]])] = _within(n["C"], MODEL_LIMITS["Cm"])
+            model_.setdefault("Cm", {})[str(level[n["id"]])] = _within(n["C"], MODEL_LIMITS["Cm"])
     for key, source in (("eta", "eta"), ("lift", "lift"), ("standby", "standby"), ("q_loss", "q_loss")):
         value = _within(_finite(plant.get(source)), MODEL_LIMITS[key])
         if value is not None:
-            model[key] = value
+            model_[key] = value
     curve = plant.get("stooklijn")
     if isinstance(curve, list) and len(curve) == 3 and all(_finite(v) is not None for v in curve):
-        model["curve"] = [_within(v, (-100, 100)) for v in curve]
+        model_["curve"] = [_within(v, (-100, 100)) for v in curve]
     if not nodes:
         notes.append("model")
 
@@ -505,8 +581,16 @@ def from_heatmind(mpc, name="My house"):
         house["use_kwh"] = _within(round(sum(load) / len(load) * 8.76, -2), LIMITS["use_kwh"])
     else:
         notes.append("use_kwh")
-    notes += ["area", "window_sun_w"]
-    house.update(schema=SCHEMA, id="own", source="heatmind", name=name, rooms=rooms, model=model)
+    exact = isinstance(model, dict) and isinstance(model.get("rooms"), list) and isinstance(model.get("params"), dict)
+    if exact:
+        _exact(model, by_id, house, learned=model_)
+        notes = [n for n in notes if n in ("pv_kwp", "use_kwh")]
+    else:
+        notes += ["area", "window_sun_w"]
+    vent = [v for v in (future.get("Qv") or []) if _finite(v) is not None]
+    if vent:
+        house["vent_m3h"] = _within(sum(vent) / len(vent), LIMITS["vent_m3h"])
+    house.update(schema=SCHEMA, id="own", source="heatmind", name=name, rooms=rooms, model=model_)
     if not any(r.get("sun") for r in rooms):                         # published at night: no sun to divide
         for r in rooms:
             r.pop("sun", None)

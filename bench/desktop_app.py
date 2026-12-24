@@ -19,7 +19,7 @@ import threading
 import webbrowser
 from pathlib import Path
 
-from bench.runtime import MODULES, mcp_command, new_group
+from bench.runtime import MODULES, find_certificates, mcp_command, new_group
 
 DEFAULT_DATA = os.environ.get("HEATMIND_LAB_DIR") or str(Path.home() / ".heatmind-lab")
 
@@ -65,6 +65,7 @@ def stop(proc):
 
 def main(argv=None):
     multiprocessing.freeze_support()                 # a replay worker starts this same executable
+    find_certificates()
     argv = sys.argv[1:] if argv is None else argv
     code = worker(argv)
     if code is not None:

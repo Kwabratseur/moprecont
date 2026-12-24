@@ -13,7 +13,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 
 from bench import houses as H, local_house as lh, replay, serve  # noqa: E402
+from bench import real_house  # noqa: E402
 from bench.house_ui import HouseBook, HouseError  # noqa: E402
+from moprecont.publish import model_json_payload  # noqa: E402
 
 
 def ten_rooms():
@@ -87,8 +89,8 @@ def test_better_insulation_changes_the_losses_and_not_the_radiators():
 
 
 @pytest.fixture(scope="module")
-def published():
-    """What a HeatMind in the house with ten rooms publishes after a day with sun."""
+def lived():
+    """A HeatMind in the house with ten rooms after a day with sun: (what it publishes, its complete model)."""
     house = lh.LocalHouse(lang="en", days=4, history=96, house=ten_rooms())
     with replay.sim_clock() as clk:
         house.warm_up(clk)
@@ -99,7 +101,12 @@ def published():
             house.advance()
         clk["t"] = house.now()
         house.plan()
-        return json.loads(json.dumps(house.files()["mpc.json"]))
+        return json.loads(json.dumps(house.files()["mpc.json"])), json.loads(json.dumps(model_json_payload(house.eng, house.now()), allow_nan=False))
+
+
+@pytest.fixture(scope="module")
+def published(lived):
+    return lived[0]
 
 
 def test_every_room_is_published_also_without_sensor_or_thermostat(published):
@@ -122,6 +129,41 @@ def test_a_copy_of_a_real_house_has_the_same_rooms_and_building(published):
     assert H.facts(copied)["need_kw"] == pytest.approx(H.facts(real)["need_kw"], abs=.2)
     assert {"area", "window_sun_w", "battery_kw", "pv_kwp"} <= set(notes) and "model" not in notes
     assert H.normalize(copied) == copied
+
+
+def test_with_the_complete_model_the_copy_is_exact(lived):
+    real, (copied, notes) = ten_rooms(), H.from_heatmind(*lived[:1], "Copy", lived[1])
+    assert set(notes) <= {"pv_kwp", "use_kwh"} and H.normalize(copied) == copied
+    mine = {r["name"]: r for r in copied["rooms"]}
+    for r in real["rooms"]:
+        c = mine[r["name"]]
+        assert (c["area"], c["shower"], c["heating"]) == (r["area"], r["shower"], r["heating"]) and sorted(c["neighbours"]) == sorted(r["neighbours"])
+        assert c["loss_w_k"] == pytest.approx(r["loss_w_k"], rel=.002) and c["strength_w_k"] == pytest.approx(r["strength_w_k"], rel=.002)
+        assert c["sun"] / sum(q["sun"] for q in copied["rooms"]) == pytest.approx(r["sun"] / sum(q["sun"] for q in real["rooms"]), abs=.005)     # a share
+    for key in ("battery_kwh", "battery_kw", "car_kwh", "fuse_a", "phases", "year", "type"):
+        assert copied[key] == real[key], key
+
+
+def test_the_model_holds_what_a_simulation_needs_and_no_way_back(lived):
+    model = lived[1]
+    assert model["schema"] == 1 and len(model["rooms"]) == len(model["state"]["T"]) == 10 and len(model["state"]["mass"]) == len(model["floors"])
+    assert {"Cz", "Cm", "Hm", "K", "g", "b"} <= set(model["params"]) and {"UA", "UA_p", "eta"} <= set(model["plant"])
+    assert not {"url", "token", "password"} & set(re.findall(r'"([a-z_]+)":', json.dumps(model)))
+    assert model_json_payload(type("E", (), {"_p": None, "_est": None, "cfg": {}})()) is None              # before the first plan
+
+
+def test_the_real_house_gives_a_place_to_start(lived):
+    mpc, model = lived
+    doc = real_house.start_point(mpc, {}, model)
+    n = len(doc["series"]["t_out"])
+    assert doc["exact"] and set(doc["mass"]) == {"0", "1", "2"} and n - doc["now"] == real_house.AHEAD * 96 + real_house.TAIL
+    assert all(len(v) == n and None not in v for v in doc["series"].values()) and set(doc["rooms"]) == {r["name"] for r in ten_rooms()["rooms"]}
+    # the wishes already hold these corrections
+    assert (doc["controls"]["number.mpc_heating_felt_weight"], doc["controls"]["switch.mpc_heating_presence_override"]) == ("0", "on")
+    assert real_house.check(json.loads(json.dumps(doc)))["house"]["name"] == "My house"
+    assert not real_house.start_point(mpc)["exact"] and real_house.start_point(mpc, {}, dict(model, t=0))["mass"] is None
+    with pytest.raises(real_house.StartError):
+        real_house.start_point({})
 
 
 def test_a_copy_can_be_simulated(published):
