@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HeatMind Lab – library</title>
+<!-- Every stored test in one list: name it, compare it, run it again, throw it away. See bench/library.py. -->
+<style>
+  :root{color-scheme:dark;--bg:#1c2630;--panel:#232f3b;--line:#33404d;--txt:#eef2f6;--dim:#9fb0c0;--accent:#ff8c42;--on-accent:#1c2630;--ok:#8ccb9b;--bad:#ff8f82;--warn:#f0c36a;--saved:#7fb6ef;
+    --s0:#338ced;--s1:#e76624;--s2:#00a888;--s3:#d28e05;--s4:#e24d8b;--s5:#0aac23;--with:#ff8c42;--without:#93a2b0}
+  *{box-sizing:border-box} [hidden]{display:none!important}
+  html,body{height:100%;margin:0}
+  body{background:var(--bg);color:var(--txt);font:14px/1.45 Figtree,Roboto,"Segoe UI",system-ui,sans-serif;display:grid;grid-template-columns:minmax(360px,34%) minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto;overflow:hidden}
+  h1,h2,h3{margin:0;font-weight:600} h2{font-size:15px} button,input,select,textarea{font:inherit;color:inherit} :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  .btn{background:transparent;border:1px solid var(--line);border-radius:18px;padding:0 14px;min-height:36px;cursor:pointer;white-space:nowrap}
+  .btn:hover:not(:disabled){border-color:var(--accent)} .btn:disabled{opacity:.45;cursor:default} .btn.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent);font-weight:600}
+  .link{background:none;border:0;padding:0;color:var(--accent);cursor:pointer} .link:hover{text-decoration:underline}
+  input:not([type=checkbox]),select,textarea{background:var(--panel);border:1px solid var(--line);border-radius:8px;min-height:36px;padding:0 10px} input[type=checkbox]{width:17px;height:17px;margin:0;accent-color:var(--accent);flex:none}
+  #links{border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
+  #filter{padding:14px 14px 10px;display:flex;flex-wrap:wrap;gap:8px} #zoek{flex:1 1 160px;min-width:0}
+  #keuze{display:flex;gap:8px 14px;align-items:center;flex-wrap:wrap;padding:0 14px 10px;min-height:34px;color:var(--dim)} #keuze label{display:flex;gap:8px;align-items:center;cursor:pointer}
+  #lijst{overflow-y:auto;flex:1;border-top:1px solid var(--line)} #lijst>p{color:var(--dim);padding:16px;margin:0}
+  .proef{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:2px 11px;padding:10px 14px;border-bottom:1px solid var(--line);align-items:start}
+  .proef:hover{background:#202b36} .proef.open{background:var(--panel);box-shadow:inset 3px 0 var(--accent)} .proef>input{margin-top:3px}
+  .proef .naam{background:none;border:0;padding:0;text-align:left;cursor:pointer;min-width:0;display:block;width:100%} .proef .naam b{font-weight:600;display:block;overflow-wrap:anywhere} .proef .naam span{color:var(--dim);font-size:13px;display:block}
+  .uitslag{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap} .uitslag b{font-weight:600;display:block} .uitslag span{font-size:13px;color:var(--dim)} .uitslag .btn{min-height:28px;padding:0 10px;font-size:13px;margin-top:4px} .uitslag .btn[aria-pressed=true]{border-color:var(--accent)}
+  .good{color:var(--ok)} .poor{color:var(--bad)} .warn{color:var(--warn)} .dim{color:var(--dim)}
+  #rechts{overflow-y:auto;padding:16px 22px 28px;min-width:0} #rechts>p{color:var(--dim);max-width:70ch}
+  #kopnaam{font-size:20px;font-weight:600;background:transparent;border:0;border-bottom:1px solid var(--line);border-radius:0;width:100%;padding:4px 0} .soort{color:var(--dim);margin:6px 0 0}
+  .rij{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px} .cijfers{display:flex;flex-wrap:wrap;gap:14px 34px;margin:20px 0 4px} .cijfers b{display:block;font-size:22px;font-weight:600;font-variant-numeric:tabular-nums} .cijfers span{color:var(--dim);font-size:13px}
+  textarea{display:block;width:100%;max-width:900px;min-height:56px;padding:8px 10px;margin-top:16px;resize:vertical}
+  .grafieken{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,400px),1fr));gap:20px 28px;margin-top:22px} figure{margin:0;min-width:0} figcaption{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;margin-bottom:4px} figcaption output{margin-left:auto;color:var(--dim);font-size:13px;font-variant-numeric:tabular-nums}
+  figure svg{display:block;width:100%;height:180px;touch-action:pan-y} svg text{fill:var(--dim);font-size:12px;font-variant-numeric:tabular-nums} .as{stroke:var(--line)} .m{fill:none;stroke-width:2;stroke-linejoin:round} .m.z{stroke-width:1.5;opacity:.75;stroke-dasharray:5 4} .haar{stroke:var(--txt);opacity:.5}
+  .leg{display:inline-flex;align-items:center;gap:7px} .leg i{width:14px;height:3px;border-radius:2px;flex:none}
+  table{border-collapse:collapse;margin-top:12px;font-variant-numeric:tabular-nums} td,th{padding:6px 20px 6px 0;text-align:left;font-weight:400;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere} th{color:var(--dim)} thead th{color:var(--txt);font-weight:600;min-width:130px} .breed{overflow-x:auto}
+  summary{cursor:pointer;color:var(--dim);margin-top:20px} pre{white-space:pre-wrap;overflow-wrap:anywhere;color:var(--dim);font:12px/1.5 ui-monospace,monospace;max-height:320px;overflow:auto}
+  .oordeel{margin:16px 0 0;padding:0;list-style:none;max-width:90ch;display:grid;gap:12px} .oordeel p{margin:2px 0 0;color:var(--dim)} .oordeel .warn{color:var(--warn)}
+  #mand{grid-column:1/-1;border-top:1px solid var(--line);background:var(--panel);display:flex;gap:8px 12px;align-items:center;flex-wrap:wrap;padding:8px 14px} #mand .stuk{display:inline-flex;gap:8px;align-items:center;max-width:270px;background:var(--bg);border:1px solid var(--line);border-radius:16px;padding:3px 5px 3px 12px} #mand .stuk span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap} #mand .stuk button{background:none;border:0;cursor:pointer;color:var(--dim);width:26px;height:26px;border-radius:13px} #mand .stuk button:hover{color:var(--txt)}
+  #melding{flex-basis:100%;margin:0} dialog{background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:14px;padding:20px 22px;width:min(600px,calc(100vw - 32px));max-height:88vh;overflow-y:auto} dialog::backdrop{background:rgba(10,16,22,.6)} dialog h2{font-size:17px} dialog p{color:var(--dim);margin:8px 0 14px}
+  dialog .velden{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 16px} dialog label{color:var(--dim);font-size:13px} dialog label input:not([type=checkbox]),dialog label select{display:block;width:100%;margin-top:4px;background:var(--bg);color:var(--txt);font-size:14px;min-height:38px} dialog .vink{display:flex;gap:9px;align-items:center;color:var(--txt);font-size:14px;grid-column:1/-1} dialog .anders{border-color:var(--accent)!important} dialog .rij{justify-content:flex-end} dialog .poor{color:var(--bad)}
+  @media(max-width:860px){body{grid-template-columns:1fr;grid-template-rows:auto auto auto;overflow:auto} #links{border-right:0;max-height:52vh} #mand{position:sticky;bottom:0}}
+</style>
+</head>
+<body>
+<section id="links"><div id="filter"><input id="zoek" type="search" autocomplete="off"><select id="soort"></select><select id="stand"></select></div><div id="keuze"></div><div id="lijst"></div></section>
+<main id="rechts" tabindex="-1"></main>
+<footer id="mand"></footer>
+<dialog id="kopie" aria-labelledby="kopie-kop"><form method="dialog"></form></dialog>
+<script>
+"use strict";
+(() => {
+  const $ = id => document.getElementById(id);
+  const store = { get: k => { try { return localStorage.getItem(k); } catch (e) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* private mode */ } } };
+  const lang = (new URLSearchParams(location.search).get("lang") || store.get("heatmind_lang") || navigator.language || "en").toLowerCase().startsWith("nl") ? "nl" : "en";
+  const T = (en, nl) => lang === "nl" ? nl : en; document.documentElement.lang = lang;
+  const app = (() => { try { return parent !== window && parent.LAB || null; } catch (e) { return null; } })();
+  const el = (tag, props = {}, ...kids) => { const { style, aria, ...rest } = props, e = Object.assign(document.createElement(tag), rest); if (style) e.style.cssText = style; for (const [k, v] of Object.entries(aria || {})) e.setAttribute("aria-" + k, v); e.append(...kids.flat().filter(k => k != null && k !== false)); return e; };
+  const btn = (text, onclick, cls = "btn", more = {}) => el("button", { type: "button", className: cls, textContent: text, onclick, ...more });
+  const json = async (path, body) => { const r = await fetch(path, body === undefined ? { cache: "no-store" } : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }); const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || "HTTP " + r.status); return j; };
+  const num = (v, d = 0) => v == null ? "–" : new Intl.NumberFormat(lang, { minimumFractionDigits: d, maximumFractionDigits: d }).format(Math.abs(v) < .5 * 10 ** -d ? 0 : v);
+  const eur = v => v == null ? "–" : new Intl.NumberFormat(lang, { style: "currency", currency: "EUR" }).format(Math.abs(v) < .005 ? 0 : v);
+  const unit = (v, u, d = 1) => v == null ? "–" : num(v, d) + u;
+  const signed = (v, d = 1) => v == null ? "–" : (v > .5 * 10 ** -d ? "+" : "") + num(v, d);
+  const when = t => t ? new Date(t).toLocaleString(lang, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "";
+
+  // ---------- words
+  const KIND = { boptest: "BOPTEST", replay: "Replay", twin: T("Twin", "Tweeling") };
+  const BUILDING = { bestest_air: T("house with air heating", "huis met luchtverwarming"), bestest_hydronic: T("house with radiators", "huis met radiatoren"), bestest_hydronic_heat_pump: T("house with floor heating and heat pump", "huis met vloerverwarming en warmtepomp"), multizone_residential_hydronic: T("house with several rooms", "huis met meerdere kamers"), singlezone_commercial_hydronic: T("office with one zone", "kantoor met één zone"), twozone_apartment_hydronic: T("apartment with two zones", "appartement met twee zones") };
+  const PRICE = { official_winter_typical: T("normal winter day prices", "prijzen van een gewone winterdag"), official_winter_peak: T("winter prices with a peak", "winterprijzen met een piek"), official_autumn_typical: T("normal autumn day prices", "prijzen van een gewone herfstdag"), custom_cold_week: T("night, day and peak tariff", "nacht-, dag- en piektarief"), official_constant: T("one fixed price", "één vaste prijs") };
+  const scenario = s => { const m = /^boptest_(peak|typical)_heat_day_(.+)$/.exec(s || ""); if (!m) return PRICE[s] || (s || "").replaceAll("_", " ");
+    return T(`official, ${m[1] === "peak" ? "coldest" : "ordinary"} weeks, ${{ constant: "fixed", dynamic: "dynamic", highly_dynamic: "highly dynamic" }[m[2]]} prices`, `officieel, ${m[1] === "peak" ? "koudste" : "gewone"} weken, ${{ constant: "vaste", dynamic: "dynamische", highly_dynamic: "sterk wisselende" }[m[2]]} prijzen`); };
+  const span = d => d == null ? "" : d < 1 ? num(d * 24) + T(" hours", " uur") : num(d, d % 1 ? 1 : 0) + (d === 1 ? T(" day", " dag") : T(" days", " dagen"));
+  const auto = r => r.kind === "boptest" ? (BUILDING[r.case] ? BUILDING[r.case][0].toUpperCase() + BUILDING[r.case].slice(1) : r.case || "BOPTEST") : r.kind === "twin" ? T("Twin in ", "Tweeling in ") + (r.house || T("the example house", "het voorbeeldhuis")) : r.house || T("Four rooms of the replay", "Vier kamers van de replay");
+  const nameOf = r => r.name || auto(r);
+  const about = r => [r.name ? auto(r) : null, r.status === "stopped" && r.days_done != null ? T(`${num(r.days_done, r.days_done % 1 ? 1 : 0)} of ${span(r.days)}`, `${num(r.days_done, r.days_done % 1 ? 1 : 0)} van ${span(r.days)}`) : span(r.days), scenario(r.scenario) || (r.kind === "boptest" ? "" : T("Dutch market prices", "Nederlandse marktprijzen"))].filter(Boolean).join(" · ");
+  const STATUS = { running: [T("running", "bezig"), ""], stopped: [T("stopped", "gestopt"), "warn"], failed: [T("failed", "mislukt"), "poor"], complete: [T("done", "klaar"), "good"] };
+  const net = r => r.metrics.mpc.cost - (r.metrics.stored || 0);                 // what is still in battery and car counts too
+  const pct = r => { const m = r.metrics; return m && m.base.cost > .005 && m.mpc.cost != null ? 100 * (net(r) - m.base.cost) / m.base.cost : null; };
+
+  // ---------- the list
+  let runs = [], open = null, chosen = new Set(), view = "run", size = 0;
+  let basket = []; try { basket = JSON.parse(store.get("lab_basket") || "[]").filter(b => b && typeof b.id === "string" && b.slot >= 0 && b.slot < 6); } catch (e) { basket = []; }
+  const inBasket = id => basket.some(b => b.id === id), slotOf = id => (basket.find(b => b.id === id) || { slot: 0 }).slot;
+  const colour = id => `var(--s${slotOf(id)})`;
+  let sayTimer = 0;
+  function say(text, cls = "dim", link = null) { const p = $("melding"); if (!p) return; p.className = cls; p.replaceChildren(text || ""); p.hidden = !text; if (link) p.append(" ", btn(link[0], link[1], "link")); clearTimeout(sayTimer); if (text) sayTimer = setTimeout(() => { p.hidden = true; }, 9000); }
+  const act = async (what, body, then) => { try { const r = await json("/api/library/" + what, body); await load(); if (then) then(r); return r; } catch (e) { say(e.message, "poor"); return null; } };
+
+  const shown = () => { const q = $("zoek").value.trim().toLowerCase().split(/\s+/).filter(Boolean), kind = $("soort").value, state = $("stand").value;
+    return runs.filter(r => (state === "trash") === r.trashed && (!kind || r.kind === kind) && (!["complete", "stopped", "failed"].includes(state) || r.status === state)
+      && q.every(w => [nameOf(r), r.note, about(r), r.case, r.scenario, r.version, KIND[r.kind], r.id].join(" ").toLowerCase().includes(w))); };
+  function put(id) {
+    if (inBasket(id)) basket = basket.filter(b => b.id !== id);
+    else if (basket.length >= 6) return say(T("The comparison holds at most six tests.", "In de vergelijking passen hoogstens zes proeven."), "warn");
+    else basket.push({ id, slot: [0, 1, 2, 3, 4, 5].find(s => !basket.some(b => b.slot === s)) });
+    store.set("lab_basket", JSON.stringify(basket)); draw(); if (view === "compare") compare();
+  }
+  function draw() {
+    const list = shown(), trash = $("stand").value === "trash"; chosen = new Set([...chosen].filter(id => list.some(r => r.id === id)));
+    $("lijst").replaceChildren(...(list.length ? list.map(r => {
+      const p = pct(r), st = STATUS[r.status], cold = r.metrics && r.metrics.mpc.cold;
+      const pick = el("input", { type: "checkbox", checked: chosen.has(r.id), onchange: e => { e.target.checked ? chosen.add(r.id) : chosen.delete(r.id); bar(); }, aria: { label: T("Select ", "Selecteer ") + nameOf(r) } });
+      const result = r.status === "complete" || r.status === "stopped" ? [el("b", { className: p == null ? "dim" : p < -.05 ? "good" : p > .05 ? "poor" : "", textContent: p == null ? "–" : signed(p) + " %" }), el("span", { textContent: r.gate === false ? T("gate not met", "gate niet gehaald") : r.status === "stopped" ? st[0] : r.realized ? T("costs", "kosten") : T("planned costs", "plankosten") })]
+        : [el("b", { className: st[1], textContent: st[0] })];
+      return el("div", { className: "proef" + (open === r.id && view === "run" ? " open" : "") }, pick,
+        el("button", { type: "button", className: "naam", onclick: () => show(r.id) }, el("b", { textContent: nameOf(r) }), el("span", { textContent: about(r) }), el("span", { textContent: `${KIND[r.kind]} · ${when(r.created_at)}${r.version ? " · " + r.version : ""}` })),
+        el("div", { className: "uitslag" }, ...result, r.contract && !trash ? el("div", {}, btn(inBasket(r.id) ? T("In comparison", "In vergelijking") : T("+ Compare", "+ Vergelijk"), () => put(r.id), "btn", { aria: { pressed: inBasket(r.id) } })) : null));
+    }) : [el("p", { textContent: trash ? T("The trash is empty.", "De prullenbak is leeg.") : runs.some(r => !r.trashed) ? T("No test matches this search.", "Geen proef past bij deze zoekopdracht.") : T("Nothing here yet. Every BOPTEST test, replay and stored period of the twin comes here by itself.", "Nog niets. Elke BOPTEST-proef, replay en bewaarde periode van de tweeling komt hier vanzelf.") })]));
+    bar(); drawBasket();
+  }
+  function bar() {
+    const list = shown(), n = chosen.size, trash = $("stand").value === "trash", all = el("input", { type: "checkbox", checked: n > 0 && n === list.length, indeterminate: n > 0 && n < list.length, disabled: !list.length, onchange: e => { chosen = new Set(e.target.checked ? list.map(r => r.id) : []); draw(); } });
+    const ids = [...chosen], free = ids.filter(id => !inBasket(id) && runs.find(r => r.id === id).contract);
+    $("keuze").replaceChildren(el("label", {}, all, n ? T(`${n} selected`, `${n} gekozen`) : T(`${list.length} tests, ${num(size / 1e6)} MB in all`, `${list.length} proeven, samen ${num(size / 1e6)} MB`)),
+      ...(n && !trash ? [...(free.length ? [btn(T("Compare", "Vergelijk"), () => { free.slice(0, 6 - basket.length).forEach(put); compare(); }, "link")] : []), btn(T("Delete", "Verwijder"), () => away(ids), "link")] : []),
+      ...(n && trash ? [btn(T("Put back", "Zet terug"), () => act("restore", { ids }), "link"), btn(T("Delete for good", "Definitief verwijderen"), e => sure(e.target, () => act("delete", { ids }, () => { if (ids.includes(open)) none(); })), "link")] : []));
+  }
+  function sure(b, yes) { if (b.dataset.sure) return yes(); b.dataset.sure = 1; b.textContent = T("Really? This cannot be undone", "Zeker? Dit kan niet terug"); setTimeout(() => { if (b.isConnected) bar(); }, 5000); }
+  function away(ids) { act("trash", { ids }, () => { basket = basket.filter(b => !ids.includes(b.id)); store.set("lab_basket", JSON.stringify(basket)); if (ids.includes(open)) none(); draw();
+    say(ids.length === 1 ? T("Moved to the trash.", "Naar de prullenbak verplaatst.") : T(`${ids.length} tests moved to the trash.`, `${ids.length} proeven naar de prullenbak verplaatst.`), "dim", [T("Undo", "Ongedaan maken"), () => act("restore", { ids })]); }); }
+  function drawBasket() {
+    const live = basket.filter(b => runs.some(r => r.id === b.id && !r.trashed)); if (live.length !== basket.length) { basket = live; store.set("lab_basket", JSON.stringify(basket)); }
+    const old = $("melding"); $("mand").replaceChildren(el("b", { textContent: T("Comparison", "Vergelijking") }),
+      ...(basket.length ? basket.map(b => { const r = runs.find(x => x.id === b.id); return el("span", { className: "stuk leg" }, el("i", { style: `background:${colour(b.id)}` }), el("span", { textContent: nameOf(r), title: nameOf(r) }), btn("×", () => put(b.id), "", { aria: { label: T("Remove ", "Haal weg: ") + nameOf(r) } })); }) : [el("span", { className: "dim", textContent: T("Choose + Compare at a test. The first one is the reference.", "Kies + Vergelijk bij een proef. De eerste is de maatstaf.") })]),
+      ...(basket.length ? [btn(T("Show comparison", "Toon vergelijking"), compare, "btn primary", { disabled: basket.length < 2 }), btn(T("Clear", "Leegmaken"), () => { basket = []; store.set("lab_basket", "[]"); draw(); if (view === "compare") none(); }, "link")] : []),
+      old || el("p", { id: "melding", hidden: true, role: "status" }));
+  }
+
+  // ---------- charts: hours since the start, one axis per chart
+  const CHARTS = [["cost", T("Costs since the start", "Kosten sinds de start"), eur, 1], ["temp", T("Mean room temperature", "Gemiddelde kamertemperatuur"), v => num(v, 1) + " °C"], ["power", T("Electric power", "Elektrisch vermogen"), v => num(v / 1000, 2) + " kW", 1], ["soc", T("House battery", "Thuisaccu"), v => num(v) + " %"], ["price", T("Price per kWh", "Prijs per kWh"), v => eur(v), 1], ["t_out", T("Outside", "Buiten"), v => num(v, 1) + " °C"]];
+  const nice = (lo, hi) => { const s0 = (hi - lo) / 3 || 1, m = 10 ** Math.floor(Math.log10(s0)), s = [1, 2, 5, 10].map(k => k * m).find(k => k >= s0) || 10 * m, a = []; for (let v = Math.ceil(lo / s) * s; v <= hi + 1e-9; v += s) a.push(Math.abs(v) < 1e-9 ? 0 : v); return a; };
+  const forKind = (c, kind) => c[0] === "soc" && kind === "replay" ? ["soc", T("House battery, only follows the sun here", "Thuisaccu, volgt hier alleen de zon"), c[2]] : c;
+  function chart([key, title, fmt, zero], lines) {                         // lines: {h, y, colour, name, dash}
+    lines = lines.filter(l => l.y && l.y.some(v => v != null)); if (!lines.length) return null;
+    const NS = "http://www.w3.org/2000/svg", svg = document.createElementNS(NS, "svg"), out = el("output"), f = el("figure", {}, el("figcaption", {}, el("h2", { textContent: title }), out), svg);
+    svg.setAttribute("role", "img"); svg.setAttribute("aria-label", title);
+    let lo = Infinity, hi = -Infinity, end = 0; for (const l of lines) { l.y.forEach(v => { if (v != null) { lo = Math.min(lo, v); hi = Math.max(hi, v); } }); end = Math.max(end, l.h[l.h.length - 1]); }
+    if (key === "soc") { lo = 0; hi = 100; } else if (zero) { lo = Math.min(0, lo); hi = Math.max(hi, lo + .01); } else { lo -= .3; hi += .3; }
+    const paint = at => { const W = svg.clientWidth || 460, H = 180, L = 54, R = 8, B = 20, top = 6, x = h => L + (W - L - R) * h / (end || 1), y = v => top + (H - top - B) * (hi - v) / (hi - lo || 1);
+      const d = l => { let s = "", up = true; l.y.forEach((v, i) => { if (v == null) { up = true; return; } s += (up ? "M" : "L") + x(l.h[i]).toFixed(1) + " " + y(v).toFixed(1); up = false; }); return s; };
+      const days = end / 24, step = days > 60 ? 30 : days > 20 ? 7 : days > 8 ? 2 : days > 2 ? 1 : .25, ticks = []; for (let t = 0; t <= days + 1e-9; t += step) ticks.push(t);
+      const marks = nice(lo, hi), dec = marks.length > 1 ? Math.max(0, Math.ceil(-Math.log10(marks[1] - marks[0]) - 1e-9)) : 1;
+      svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+      svg.innerHTML = marks.map(v => `<line class="as" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text x="${L - 8}" y="${y(v) + 4}" text-anchor="end">${key === "power" ? num(v / 1000, hi - lo < 3000 ? 1 : 0) : num(v, dec)}</text>`).join("")
+        + ticks.filter(t => x(t * 24) < W - 30).map(t => `<text x="${x(t * 24)}" y="${H - 4}">${step < 1 ? num(t * 24) + T(" h", " u") : T("day ", "dag ") + num(t)}</text>`).join("")
+        + lines.map(l => `<path class="m ${l.dash ? "z" : ""}" style="stroke:${l.colour}" d="${d(l)}"/>`).join("") + (at == null ? "" : `<line class="haar" x1="${x(at)}" x2="${x(at)}" y1="${top}" y2="${H - B}"/>`);
+      const val = l => { let i = at == null ? l.h.length - 1 : l.h.findIndex(h => h >= at); if (i < 0) return null; while (i > 0 && l.y[i] == null) i--; return l.y[i]; };
+      out.replaceChildren(at == null ? "" : T(`day ${num(at / 24, 1)}: `, `dag ${num(at / 24, 1)}: `), ...lines.flatMap((l, i) => [i ? " " : "", el("span", { className: "leg", title: l.name, style: "margin-left:8px" }, el("i", { style: `background:${l.colour}${l.dash ? ";opacity:.75" : ""}` }), val(l) == null ? "–" : fmt(val(l)))])); };
+    svg.onpointermove = e => { const r = svg.getBoundingClientRect(); const at = Math.max(0, Math.min(1, (e.clientX - r.left - 54) / (r.width - 62))) * end; charts.forEach(c => c(at)); }; svg.onpointerleave = () => charts.forEach(c => c(null));
+    charts.push(paint); return f;
+  }
+  let charts = []; const repaint = () => charts.forEach(c => c(null)); addEventListener("resize", repaint);
+
+  // ---------- one test
+  function none() { view = "run"; open = null; charts = []; $("rechts").replaceChildren(el("p", { textContent: T("Choose a test on the left to see its result, or compare several.", "Kies links een proef om de uitslag te zien, of vergelijk er een paar.") })); draw(); }
+  const LABEL = { version: T("Version of the controller", "Versie van de regeling"), case: T("Building or prices", "Gebouw of prijzen"), kind: T("Kind of test", "Soort proef"), scenario: T("Prices", "Prijzen"), days: T("Days", "Dagen"), eval_days: T("Days measured", "Gemeten dagen"), ident_days: T("Days to learn", "Dagen om te leren"), start_day: T("Start day", "Startdag"), step: T("Step (s)", "Stap (s)"), step_s: T("Step (s)", "Stap (s)"), seed: T("Weather and people (seed)", "Weer en bewoners (seed)"), thermal: T("Two real houses compared", "Twee echte huizen vergeleken"), outlook: T("7-day outlook", "7 dagen vooruit"), gate: "Gate", goals_changed: T("Steered while it ran", "Bijgestuurd tijdens de proef"), no_fit: T("Without learning", "Zonder leren"), fit_candidate: T("Way of learning", "Manier van leren"),
+    "house.battery_kwh": T("Battery (kWh)", "Accu (kWh)"), "house.battery_kw": T("Battery power (kW)", "Accuvermogen (kW)"), "house.pv_kwp": T("Solar panels (kWp)", "Zonnepanelen (kWp)"), "house.heat_pump_kw": T("Heat pump (kW)", "Warmtepomp (kW)"), "house.car_kwh": T("Car battery (kWh)", "Autoaccu (kWh)"), "house.car_kw": T("Charger (kW)", "Laadpaal (kW)"), "house.insulation": T("Insulation (1 to 4)", "Isolatie (1 tot 4)"), "house.name": T("House", "Huis"), "house.type": T("Type of house", "Soort huis"), "house.year": T("Built in", "Bouwjaar"), "house.use_kwh": T("Other use (kWh a year)", "Overig verbruik (kWh per jaar)"), "house.ground_w_k": T("Loss through the ground floor (W/K)", "Verlies begane-grondvloer (W/K)"), "goals.battery.mode": T("Battery strategy", "Strategie van de accu") };
+  const FIELD = { loss_w_k: T("heat loss (W/K)", "warmteverlies (W/K)"), strength_w_k: T("radiator strength (W/K)", "afgifte (W/K)"), wish: T("wanted temperature", "gewenste temperatuur"), area: T("area (m²)", "oppervlak (m²)"), floor: T("floor", "verdieping"), heated: T("thermostat", "thermostaat"), measured: T("sensor", "sensor"), heating: T("heated by", "verwarmd door"), neighbours: T("neighbours", "buren"), sun: T("share of the sun", "aandeel zon") };
+  const label = k => { if (LABEL[k]) return LABEL[k]; let m = /^house\.(.+)\.(\w+)$/.exec(k); if (m && FIELD[m[2]]) return m[1] + ": " + FIELD[m[2]]; m = /^goals\.setpoints\.(.+)$/.exec(k); if (m) return m[1] + ": " + FIELD.wish; m = /^controls\.\w+\.(?:mpc_heating_|mpc_)?(.+)$/.exec(k); return (m ? T("Control: ", "Knop: ") + m[1] : k.replace(/^(goals|devices)\./, "")).replaceAll("_", " ").replaceAll(".", ", "); };
+  const value = (v, k) => v === undefined || v === null || v === "" ? "–" : typeof v === "boolean" ? (v ? T("yes", "ja") : T("no", "nee")) : k === "scenario" ? scenario(v) : k === "case" && BUILDING[v] ? BUILDING[v] : k === "kind" ? KIND[v] || v : typeof v === "number" ? new Intl.NumberFormat(lang, { maximumFractionDigits: 3, useGrouping: false }).format(v) : typeof v === "object" ? JSON.stringify(v) : String(v);
+
+  async function show(id) {
+    open = id; view = "run"; charts = []; draw();
+    let d; try { d = await json("/api/library/run?id=" + id); } catch (e) { return say(e.message, "poor"); } if (open !== id || view !== "run") return;
+    const r = d.run, box = $("rechts"), m = r.metrics, st = STATUS[r.status], fact = (v, t, cls = "") => el("div", {}, el("b", { className: cls, textContent: v }), el("span", { textContent: t }));
+    const title = el("input", { id: "kopnaam", value: r.name, placeholder: auto(r), maxLength: 80, autocomplete: "off", aria: { label: T("Name of the test", "Naam van de proef") }, onchange: e => act("describe", { id, name: e.target.value }) });
+    const note = el("textarea", { value: r.note, maxLength: 2000, placeholder: T("Note: what did you want to know, and what did you see?", "Notitie: wat wilde je weten, en wat zag je?"), aria: { label: T("Note", "Notitie") }, onchange: e => act("describe", { id, note: e.target.value }) });
+    const parts = [title, el("p", { className: "soort", textContent: `${KIND[r.kind]} · ${about(r)} · ${when(r.created_at)}${r.version ? " · moprecont " + r.version : ""}` })];
+    if (r.status !== "complete") parts.push(el("p", { className: "soort " + st[1], textContent: st[0][0].toUpperCase() + st[0].slice(1) + (r.error ? ": " + (/was stopped/.test(r.error) ? T("you stopped this test", "je hebt deze proef gestopt") : r.error) : "") }));
+    parts.push(el("div", { className: "rij" }, r.trashed ? btn(T("Put back", "Zet terug"), () => act("restore", { ids: [id] }, () => show(id)), "btn primary") : [
+      r.contract ? btn(inBasket(id) ? T("Remove from comparison", "Haal uit vergelijking") : T("Add to comparison", "Voeg toe aan vergelijking"), () => { put(id); show(id); }, "btn primary") : null,
+      r.status !== "running" ? btn(T("Copy with a change…", "Kopie met wijziging…"), () => copyDialog(d)) : null, r.status !== "running" ? btn(T("Run again", "Opnieuw draaien"), () => again(r, {}, r.name)) : null,
+      r.feed ? btn(T("Play it back", "Terugkijken"), () => { const to = "/bench/replay_live.html?test=" + id; app ? app.replay(id) : window.open(to, "_blank"); }) : null, r.status !== "running" ? btn(T("Delete", "Verwijder"), () => away([id])) : null]));
+    if (m) {
+      const p = pct(r), dE = m.base.energy ?? m.base.kwh, eE = m.mpc.energy ?? m.mpc.kwh;
+      parts.push(el("div", { className: "cijfers" }, r.realized ? [fact(eur(m.base.cost), T("without HeatMind", "zonder HeatMind")), fact(eur(m.mpc.cost), T("with HeatMind", "met HeatMind"))] : null,
+        p == null ? null : fact(signed(p) + " %", r.realized ? T("difference in costs", "verschil in kosten") : T("costs in the plans", "kosten in de plannen"), p < -.05 ? "good" : p > .05 ? "poor" : ""),
+        dE == null ? null : fact(`${num(dE, 1)} → ${num(eE, 1)} kWh`, T("energy", "energie")), m.base.cold == null ? null : fact(`${num(m.base.cold, 1)} → ${num(m.mpc.cold, 1)} K·h`, T("too cold", "te koud"), m.mpc.cold > m.base.cold + .5 ? "poor" : ""),
+        m.base.warm == null ? null : fact(`${num(m.base.warm, 1)} → ${num(m.mpc.warm, 1)} K·h`, T("too warm", "te warm")), m.stored ? fact(eur(m.stored), T("more in battery and car", "meer in accu en auto")) : null));
+      if (!r.realized) parts.push(el("p", { className: "warn", textContent: T("Plan figures: this replay adds up what the plans expected, not what a house really used. For real costs, make a copy and turn on “Two real houses compared”.", "Plancijfers: deze replay telt op wat de plannen verwachtten, niet wat een huis echt gebruikte. Maak voor echte kosten een kopie met “Twee echte huizen vergeleken” aan.") }));
+      if (d.settings.goals_changed) parts.push(el("p", { className: "warn", textContent: T("The goals were changed while this test ran.", "De doelen zijn tijdens deze proef gewijzigd.") }));
+    }
+    parts.push(note); const graphs = el("div", { className: "grafieken" }); parts.push(graphs);
+    parts.push(el("details", {}, el("summary", { textContent: T("All settings", "Alle instellingen") }), el("div", { className: "breed" }, el("table", {}, Object.entries(d.settings).map(([k, v]) => el("tr", {}, el("th", { textContent: label(k) }), el("td", { textContent: value(v, k) })))))));
+    if (d.log) parts.push(el("details", {}, el("summary", { textContent: T("Log", "Logboek") }), el("pre", { textContent: d.log })));
+    parts.push(el("details", {}, el("summary", { textContent: T("Report", "Rapport") }), el("pre", { textContent: JSON.stringify(d.report, null, 1) })));
+    box.replaceChildren(...parts.flat().filter(Boolean)); box.scrollTop = 0;
+    if (!r.contract) return;
+    const legend = el("p", { className: "soort", style: "grid-column:1/-1;margin:0" }, el("span", { className: "leg" }, el("i", { style: "background:var(--with)" }), T("with HeatMind", "met HeatMind")), "  ", el("span", { className: "leg", style: "margin-left:14px" }, el("i", { style: "background:var(--without)" }), T("without", "zonder")));
+    try { const s = (await json("/api/library/series?ids=" + id)).series[id]; if (open !== id || view !== "run") return;
+      graphs.append(legend, ...CHARTS.map(c => forKind(c, r.kind)).map(c => chart(c, c[0] === "soc" && r.kind === "replay" ? [{ h: s.h, y: s.soc_mpc, colour: "var(--txt)", name: c[1] }] : s[c[0]] ? [{ h: s.h, y: s[c[0]], colour: "var(--txt)", name: c[1] }] : [{ h: s.h, y: s[c[0] + "_base"], colour: "var(--without)", name: T("without HeatMind", "zonder HeatMind") }, { h: s.h, y: s[c[0] + "_mpc"], colour: "var(--with)", name: T("with HeatMind", "met HeatMind") }])).filter(Boolean)); repaint(); } catch (e) { say(e.message, "poor"); }
+  }
+
+  // ---------- several tests
+  const WHY = { building: T("another building", "een ander gebouw"), period: T("another period or length", "een andere periode of duur"), weather: T("other weather and people", "ander weer en andere bewoners"), basis: T("costs counted in another way", "kosten anders geteld"), plan: T("plan figures instead of real costs", "plancijfers in plaats van echte kosten"), step: T("the step size", "de stapgrootte"), prices: T("the prices", "de prijzen"), wishes: T("the goals", "de doelen"), version: T("the version of the controller", "de versie van de regeling"), insulation: T("insulation or radiators", "isolatie of radiatoren"), equipment: T("battery, panels, car or heat pump", "accu, panelen, auto of warmtepomp") };
+  const HARD = ["building", "period", "weather", "basis", "plan"];
+  function verdict(a, b, why) {
+    const own = r => { const p = pct(r); return p == null ? null : p < 0 ? T(`saves ${num(-p, 1)} %`, `bespaart ${num(-p, 1)} %`) : T(`costs ${num(p, 1)} % more`, `kost ${num(p, 1)} % meer`); }, hard = why.filter(w => HARD.includes(w)), soft = why.filter(w => !HARD.includes(w));
+    if (hard.length) return [T(`Compared with its own house without HeatMind this test ${own(b) || "has no result"}; the first ${own(a) || "has no result"}.`, `Vergeleken met het eigen huis zonder HeatMind: deze proef ${own(b) || "heeft geen uitslag"}, de eerste ${own(a) || "heeft geen uitslag"}.`), T("The amounts cannot be compared fairly: ", "De bedragen zijn niet eerlijk te vergelijken: ") + hard.map(w => WHY[w]).join(", ") + ".", true];
+    const c = net(b) - net(a), rel = net(a) > .005 ? ` (${num(Math.abs(100 * c / net(a)), 1)} %)` : "", cold = b.metrics.mpc.cold == null || a.metrics.mpc.cold == null ? 0 : b.metrics.mpc.cold - a.metrics.mpc.cold, warm = b.metrics.mpc.warm == null || a.metrics.mpc.warm == null ? 0 : b.metrics.mpc.warm - a.metrics.mpc.warm;
+    const money = Math.abs(c) < .005 ? T("Costs the same", "Kost evenveel") : c < 0 ? T(`${eur(-c)}${rel} cheaper`, `${eur(-c)}${rel} goedkoper`) : T(`${eur(c)}${rel} more expensive`, `${eur(c)}${rel} duurder`);
+    const comfort = [Math.abs(cold) < .5 ? null : cold > 0 ? T(`${num(cold, 1)} degree hours colder`, `${num(cold, 1)} graaduren kouder`) : T(`${num(-cold, 1)} degree hours less cold`, `${num(-cold, 1)} graaduren minder kou`), Math.abs(warm) < .5 ? null : warm > 0 ? T(`${num(warm, 1)} degree hours too warm more`, `${num(warm, 1)} graaduren vaker te warm`) : T(`${num(-warm, 1)} degree hours less too warm`, `${num(-warm, 1)} graaduren minder te warm`)].filter(Boolean);
+    const trade = c < -.005 && cold > .5 ? T(" Part of the saving is paid with comfort.", " Een deel van de besparing is met comfort betaald.") : "";
+    return [`${money}, ${comfort.length ? comfort.join(T(" and ", " en ")) : T("with the same comfort", "met hetzelfde comfort")}.${trade}`, !soft.length ? "" : soft.length === 1 ? T("What differs: ", "Dit verschilt: ") + WHY[soft[0]] + "." : T(`Several things differ at once (${soft.map(w => WHY[w]).join("; ")}), so you cannot tell which one makes the difference.`, `Er verschillen meerdere dingen tegelijk (${soft.map(w => WHY[w]).join("; ")}), dus je ziet niet welk ding het verschil maakt.`), soft.length > 1];
+  }
+  let both = store.get("lab_both") === "1";
+  async function compare() {
+    view = "compare"; open = null; charts = []; draw(); if (basket.length < 2) return none();
+    const ids = basket.map(b => b.id).join(","); let d, s; try { [d, s] = await Promise.all([json("/api/library/compare?ids=" + ids), json("/api/library/series?ids=" + ids)]); } catch (e) { $("rechts").replaceChildren(el("p", { className: "poor", textContent: e.message })); return; }
+    if (view !== "compare" || ids !== basket.map(b => b.id).join(",")) return;
+    const [a] = d.runs, tag = r => el("span", { className: "leg" }, el("i", { style: `background:${colour(r.id)}` }), nameOf(r)), realOnly = f => r => r.realized && r.metrics ? f(r) : "–";
+    const best = (get, low = true) => { const v = d.runs.map(get); if (v.some(x => x == null)) return () => ""; const b = Math.min(...v), same = v.every(x => Math.abs(x - b) < .005); return i => !same && Math.abs(v[i] - b) < .005 ? "good" : ""; };
+    const row = (t, f, mark = () => "") => el("tr", {}, el("th", { textContent: t }), ...d.runs.map((r, i) => el("td", { className: mark(i), textContent: f(r) })));
+    const fair = d.unfair.every(w => !w.some(x => HARD.includes(x))), top = g => fair ? best(g) : () => "";
+    const rows = [row(T("Costs with HeatMind", "Kosten met HeatMind"), realOnly(r => eur(r.metrics.mpc.cost)), top(r => r.realized && r.metrics ? net(r) : null)), row(T("More in battery and car", "Meer in accu en auto"), r => r.metrics && r.metrics.stored ? eur(r.metrics.stored) : "–"), row(T("Without HeatMind", "Zonder HeatMind"), realOnly(r => eur(r.metrics.base.cost))), row(T("Own saving", "Eigen besparing"), r => pct(r) == null ? "–" : signed(-pct(r)) + " %", best(pct)),
+      row(T("Energy", "Energie"), r => unit(r.metrics && (r.metrics.mpc.energy ?? r.metrics.mpc.kwh), " kWh")), row(T("Too cold", "Te koud"), r => unit(r.metrics && r.metrics.mpc.cold, " K·h"), top(r => r.metrics && r.metrics.mpc.cold)), row(T("Too warm", "Te warm"), r => unit(r.metrics && r.metrics.mpc.warm, " K·h"))].filter(r => [...r.children].slice(1).some(c => c.textContent !== "–"));
+    const graphs = el("div", { className: "grafieken" }), toggle = el("label", { className: "leg soort", style: "cursor:pointer;margin-top:18px" }, el("input", { type: "checkbox", checked: both, onchange: e => { both = e.target.checked; store.set("lab_both", both ? "1" : "0"); compare(); } }), T("Also show without HeatMind (dashed)", "Toon ook zonder HeatMind (gestreept)"));
+    const verdicts = el("ul", { className: "oordeel" }, d.runs.slice(1).map((r, i) => { const [text, more, bad] = verdict(a, r, d.unfair[i + 1]); return el("li", {}, tag(r), el("p", { textContent: text, style: "color:var(--txt)" }), more ? el("p", { className: bad ? "warn" : "dim", textContent: more }) : null); }));
+    const differs = d.differs.filter(x => x.key !== "case");
+    $("rechts").replaceChildren(el("h2", { style: "font-size:20px", textContent: T("Comparison", "Vergelijking") }), el("p", { className: "soort" }, T("Reference: ", "Maatstaf: "), tag(a), "  ", ...(d.runs.slice(1).map(r => btn(T("Use ", "Neem ") + nameOf(r), () => { basket = [basket.find(b => b.id === r.id), ...basket.filter(b => b.id !== r.id)]; store.set("lab_basket", JSON.stringify(basket)); compare(); }, "link", { style: "margin-left:14px" })))), verdicts,
+      el("div", { className: "breed" }, el("table", {}, el("thead", {}, el("tr", {}, el("th"), ...d.runs.map(r => el("th", {}, tag(r))))), el("tbody", {}, rows))), toggle, graphs,
+      el("h2", { style: "margin-top:26px", textContent: T("What differs in the settings", "Wat verschilt in de instellingen") }), differs.length ? el("div", { className: "breed" }, el("table", {}, el("thead", {}, el("tr", {}, el("th"), ...d.runs.map(r => el("th", {}, tag(r))))), el("tbody", {}, differs.slice(0, 80).map(x => el("tr", {}, el("th", { textContent: label(x.key) }), ...x.values.map(v => el("td", { textContent: value(v, x.key) }))))))) : el("p", { className: "soort", textContent: T("Nothing: these are the same settings.", "Niets: dit zijn dezelfde instellingen.") }),
+      el("div", { className: "rij" }, btn(T("Save as picture", "Bewaar als afbeelding"), () => picture(d, rows)), btn(T("Save as JSON", "Bewaar als JSON"), () => save("json", URL.createObjectURL(new Blob([JSON.stringify(shareable(d, s), null, 1)], { type: "application/json" }))))));
+    const lines = c => d.runs.flatMap(r => { const q = s.series[r.id], one = q[c[0]]; return one ? [{ h: q.h, y: one, colour: colour(r.id), name: nameOf(r) }] : [both && { h: q.h, y: q[c[0] + "_base"], colour: colour(r.id), dash: true, name: nameOf(r) + T(", without", ", zonder") }, { h: q.h, y: q[c[0] + "_mpc"], colour: colour(r.id), name: nameOf(r) }].filter(Boolean); });
+    graphs.replaceChildren(...CHARTS.map(c => chart(c, lines(c))).filter(Boolean)); repaint(); $("rechts").scrollTop = 0;
+  }
+  // a file leaves this computer more easily than the page: no name of the house and nothing per room in it
+  const shareable = (d, s) => ({ runs: d.runs.map(({ house, ...r }) => r), differs: d.differs.filter(x => LABEL[x.key] && x.key !== "house.name"), unfair: d.unfair, series: s.series });
+  function save(ext, href) { el("a", { href, download: `heatmind-${T("comparison", "vergelijking")}-${new Date().toISOString().slice(0, 10)}.${ext}` }).click(); if (href.startsWith("blob:")) setTimeout(() => URL.revokeObjectURL(href), 5000); }
+  async function picture(d, rows) {                                          // the figures and curves on one sheet
+    const css = getComputedStyle(document.documentElement), C = n => css.getPropertyValue(n).trim(), W = 1600, svgs = [...document.querySelectorAll(".grafieken figure")], H = 170 + rows.length * 34 + d.runs.length * 30 + Math.ceil(svgs.length / 2) * 260;
+    const c = el("canvas", { width: W * 2, height: H * 2 }), g = c.getContext("2d"); g.scale(2, 2); g.fillStyle = C("--bg"); g.fillRect(0, 0, W, H); const text = (t, x, y, col = "--txt", font = "16px") => { g.fillStyle = col.startsWith("--") ? C(col) : col; g.font = font + " Figtree,Roboto,sans-serif"; g.fillText(t, x, y); };
+    text(T("HeatMind Lab, comparison", "HeatMind Lab, vergelijking"), 40, 52, "--txt", "600 24px"); let y = 88;
+    d.runs.forEach((r, i) => { g.fillStyle = C("--s" + slotOf(r.id)); g.fillRect(40, y - 8, 16, 4); text(`${nameOf(r)} · ${about(r)}`, 66, y); if (i) text(verdict(d.runs[0], r, d.unfair[i]).slice(0, 2).join(" "), 640, y, "--dim", "14px"); y += 30; }); y += 14;
+    rows.forEach(r => { [...r.children].forEach((cell, i) => text(cell.textContent, 40 + i * 230, y, i ? "--txt" : "--dim")); y += 34; });
+    for (let i = 0; i < svgs.length; i++) { const f = svgs[i], x = 40 + (i % 2) * 780, top = y + Math.floor(i / 2) * 260; text(f.querySelector("h2").textContent, x, top + 8, "--txt", "600 15px");
+      const copy = f.querySelector("svg").cloneNode(true), live = f.querySelectorAll("svg *"), box = f.querySelector("svg").viewBox.baseVal; [...copy.querySelectorAll("*")].forEach((n, k) => { const st = getComputedStyle(live[k]); for (const p of ["stroke", "strokeWidth", "strokeDasharray", "opacity", "fill", "fontSize", "fontFamily"]) n.style[p] = st[p]; });
+      copy.setAttribute("xmlns", "http://www.w3.org/2000/svg"); copy.setAttribute("width", box.width); copy.setAttribute("height", box.height);
+      const img = new Image(); img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(new XMLSerializer().serializeToString(copy)); await img.decode(); g.drawImage(img, x, top + 16, 740, Math.min(220, 740 * box.height / box.width)); }
+    save("png", c.toDataURL("image/png"));
+  }
+
+  // ---------- run again, with or without a change
+  async function again(r, changes, name) {
+    try { await json("/api/library/again", { id: r.id, changes, name }); if (app) app.activity(); say(r.kind === "twin" ? T("The simulated house starts over with these settings.", "Het gesimuleerde huis begint opnieuw met deze instellingen.") : T("Started. It appears here when it is done.", "Gestart. De proef verschijnt hier zodra hij klaar is."), "good"); setTimeout(load, 1500); return true; }
+    catch (e) { say(e.message, "poor"); return e.message; }
+  }
+  async function copyDialog(d) {
+    const r = d.run, c = d.settings, h = d.house, D = $("kopie"), form = D.querySelector("form"), fields = [];
+    const add = (key, title, input, was) => { input.dataset.key = key; const cur = () => input.type === "checkbox" ? input.checked : input.type === "number" ? input.valueAsNumber : input.value; fields.push({ key, was, cur, title, input }); input.oninput = () => { input.classList.toggle("anders", !Object.is(cur(), was)); suggest(); }; return el("label", { className: input.type === "checkbox" ? "vink" : "" }, input.type === "checkbox" ? [input, title] : [title, input]); };
+    const number = (key, title, was, min, max, step) => add(key, title, el("input", { type: "number", min, max, step, value: was, required: true }), was);
+    const pick = (key, title, was, list) => { const s = el("select"); s.append(...list.map(([v, n]) => new Option(n, v))); s.value = was; return add(key, title, s, was); }, tick = (key, title, was) => add(key, title, el("input", { type: "checkbox", checked: was }), was);
+    let opt = null; if (r.kind === "boptest") try { opt = await json("/api/boptest/options"); } catch (e) { return say(e.message, "poor"); }
+    const official = /^boptest_/.test(r.scenario || "");
+    const boxes = r.kind === "boptest" ? [pick("scenario", T("Test", "Proef"), r.scenario, opt.schema.properties.scenario.enum.map(s => [s, scenario(s)])), pick("testcase", T("Building", "Gebouw"), c.testcase || r.case, opt.schema.properties.testcase.enum.map(s => [s, BUILDING[s] || s])),
+        ...(official ? [] : [number("start_day", T("Start day", "Startdag"), c.start_day, 0, 365, .25), number("eval_days", T("Days to measure", "Dagen om te meten"), c.eval_days, .25, 7, .25)]), pick("step", T("Step", "Stap"), String(c.step), ["900", "1800", "2700", "3600"].map(s => [s, s / 60 + " min"])), tick("no_fit", T("Without learning the building first", "Zonder eerst het gebouw te leren"), !!c.no_fit)]
+      : [r.kind === "twin" ? null : number("days", T("Days", "Dagen"), r.days, .25, 365, .25), pick("scenario", T("Prices", "Prijzen"), r.scenario || "", [["", T("Dutch market prices", "Nederlandse marktprijzen")], ...Object.entries(PRICE)]), number("seed", T("Weather and people (seed)", "Weer en bewoners (seed)"), c.seed, 0, 2147483647, 1),
+        ...(h ? [...(r.kind === "twin" ? [number("house.battery_kwh", LABEL["house.battery_kwh"], h.battery_kwh, 0, 200, .5), number("house.battery_kw", LABEL["house.battery_kw"], h.battery_kw, 0, 60, .5)] : []), number("house.pv_kwp", LABEL["house.pv_kwp"], h.pv_kwp, 0, 60, .1), number("house.heat_pump_kw", LABEL["house.heat_pump_kw"], h.heat_pump_kw, 1, 60, .5), pick("house.insulation", T("Insulation", "Isolatie"), String(h.insulation), [["1", T("Poor", "Slecht")], ["2", T("Moderate", "Matig")], ["3", T("Good", "Goed")], ["4", T("Very good", "Zeer goed")]])] : []),
+        r.kind === "twin" ? null : tick("thermal", T("Two real houses compared: real costs and comfort, on one processor core", "Twee echte huizen vergeleken: echte kosten en comfort, op één processorkern"), !!c.thermal)].filter(Boolean);
+    const title = el("input", { type: "text", maxLength: 80, autocomplete: "off" }), error = el("p", { className: "poor", hidden: true, role: "alert" }), go = btn(T("Start", "Start"), null, "btn primary", { type: "submit" }); let typed = false; title.oninput = () => { typed = true; };
+    const changed = () => fields.filter(f => !Object.is(f.cur(), f.was)), word = f => f.input.type === "checkbox" ? f.title.split(":")[0] + (f.cur() ? "" : T(" off", " uit")) : f.input.tagName === "SELECT" ? f.input.selectedOptions[0].textContent : `${f.title.replace(/ \((.+)\)$/, "")} ${num(f.cur(), f.cur() % 1 ? 1 : 0)}${(/ \((k?W.*)\)$/.exec(f.title) || ["", ""])[1].replace(/^/, " ").trimEnd()}`;
+    const suggest = () => { const l = changed(); if (!typed) title.value = (nameOf(r) + (l.length ? ", " + l.map(word).join(", ") : T(", copy", ", kopie"))).slice(0, 80); };
+    form.replaceChildren(el("h2", { id: "kopie-kop", textContent: T("Copy with a change", "Kopie met wijziging") }), el("p", { textContent: r.kind === "twin" ? T("The simulated house of the app starts over with these settings.", "Het gesimuleerde huis van de app begint opnieuw met deze instellingen.") : T("Change one thing at a time: then the difference in the result comes from that one thing.", "Verander één ding tegelijk: dan komt het verschil in de uitslag daar ook echt door.") + (h ? T(" A replay does not steer the battery; compare batteries with the twin.", " Een replay stuurt de accu niet aan; vergelijk accu’s met de tweeling.") : "") }), el("div", { className: "velden" }, ...boxes, r.kind === "twin" ? null : el("label", { style: "grid-column:1/-1" }, T("Name", "Naam"), title)), error, el("div", { className: "rij" }, btn(T("Cancel", "Annuleren"), () => D.close()), go));
+    form.onsubmit = async e => { e.preventDefault(); const changes = {}; for (const f of changed()) { let v = f.cur(); if (["step", "house.insulation"].includes(f.key)) v = Number(v); if (f.key === "scenario" && !v) v = null; if (f.key.startsWith("house.")) (changes.house = changes.house || {})[f.key.slice(6)] = v; else changes[f.key] = v; }
+      if (changes.thermal && c.step_s % 900) changes.step_s = 900; go.disabled = true; const ok = await again(r, changes, r.kind === "twin" ? "" : title.value); go.disabled = false; if (ok === true) D.close(); else { error.textContent = ok; error.hidden = false; } };
+    suggest(); D.showModal();
+  }
+
+  // ---------- start
+  async function load() { const d = await json("/api/library"); runs = d.runs; size = d.size; draw(); }
+  $("zoek").placeholder = T("Search name, note, building…", "Zoek naam, notitie, gebouw…"); $("zoek").setAttribute("aria-label", T("Search", "Zoeken"));
+  $("soort").append(...[["", T("All kinds", "Alle soorten")], ...Object.entries(KIND)].map(([v, n]) => new Option(n, v))); $("soort").setAttribute("aria-label", T("Kind", "Soort"));
+  $("stand").append(...[["", T("All results", "Alle uitslagen")], ["complete", T("Done", "Klaar")], ["stopped", T("Stopped", "Gestopt")], ["failed", T("Failed", "Mislukt")], ["trash", T("Trash", "Prullenbak")]].map(([v, n]) => new Option(n, v))); $("stand").setAttribute("aria-label", T("Result", "Uitslag"));
+  $("zoek").oninput = $("soort").onchange = $("stand").onchange = draw;
+  window.BIEB = { refresh: load, show: async id => { await load(); show(id); }, compare: async ids => { await load(); basket = ids.slice(0, 6).map((id, slot) => ({ id, slot })); store.set("lab_basket", JSON.stringify(basket)); compare(); } };
+  const first = new URLSearchParams(location.search).get("test");
+  load().then(() => first ? show(first) : none(), e => { drawBasket(); say(e.message, "poor"); });
+})();
+</script>
+</body>
+</html>

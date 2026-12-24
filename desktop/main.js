@@ -125,7 +125,7 @@ else {
   app.whenReady().then(() => {
     session.defaultSession.setSpellCheckerLanguages([]);         // it would fetch dictionaries from the internet
     session.defaultSession.setSpellCheckerEnabled(false);
-    session.defaultSession.setPermissionRequestHandler((contents, permission, answer) => answer(["clipboard-sanitized-write", "fullscreen"].includes(permission)));
+    session.defaultSession.setPermissionRequestHandler((contents, permission, answer) => answer(["clipboard-sanitized-write", "fullscreen", "notifications"].includes(permission)));
     menu();
     return open();
   });

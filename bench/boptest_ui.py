@@ -43,6 +43,7 @@ class BoptestJobs:
         self.data_dir = data_dir
         self.jobs = {}
         self.active = None
+        self.on_done = None                    # called with every job that ended
         self.lock = threading.Lock()
 
     def _client(self, timeout=10):
@@ -132,7 +133,7 @@ class BoptestJobs:
     def stop(self):
         return self._read(lambda client: client.tool("boptest_stop", {}, timeout=30))
 
-    def start(self, raw):
+    def start(self, raw, name=""):
         if not isinstance(raw, dict):
             raise BoptestUIError("body must be a JSON object")
         try:
@@ -140,7 +141,7 @@ class BoptestJobs:
         except (ToolError, ValueError, TypeError, KeyError) as exc:
             raise BoptestUIError(str(exc), 400) from None
         arguments = {key: config[key] for key in BOPTEST_ARGUMENT_KEYS if config[key] is not None}
-        return self._start("boptest_run", arguments)
+        return self._start("boptest_run", arguments, name)
 
     def start_sweep(self, raw):
         if not isinstance(raw, dict):
@@ -156,7 +157,7 @@ class BoptestJobs:
         }
         return self._start("boptest_sweep", arguments)
 
-    def _start(self, tool, arguments):
+    def _start(self, tool, arguments, name=""):
         with self.lock:
             if self.active is not None:
                 raise BoptestUIError("another BOPTEST UI job is already running", 409)
@@ -164,7 +165,7 @@ class BoptestJobs:
             job = {
                 "job_id": job_id, "status": "running", "run_id": None, "run_ids": None,
                 "comparison": None, "error": None, "created_at": datetime.now(timezone.utc).isoformat(),
-                "config": arguments,
+                "config": arguments, "name": name,
             }
             self.jobs[job_id] = job
             self.active = job_id
@@ -208,3 +209,6 @@ class BoptestJobs:
             while len(self.jobs) > 20:
                 oldest = next(iter(self.jobs))
                 del self.jobs[oldest]
+            ended = copy.deepcopy(job)
+        if self.on_done:
+            self.on_done(ended)

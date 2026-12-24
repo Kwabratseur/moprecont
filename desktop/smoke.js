@@ -49,6 +49,14 @@ async function run(win, picture, say) {
   try {
     await ask(`(() => { LAB.connect(); document.getElementById("ha-url").value = "http://127.0.0.1:${ha.address().port}"; document.getElementById("ha-token").value = "smoke"; document.getElementById("ha-ok").click(); return true; })()`);
     await until("a real house shows its own rooms", `LAB.source === "ha" && ${rooms} === ${JSON.stringify(first)}`, 60);
+    await until("and says that it is live", `document.body.dataset.bron === "live"`, 20);
   } finally { ha.close(); ha.closeAllConnections(); }
+  const library = "LAB.frames.library.contentWindow.document";
+  await ask(`LAB.open("library") || true`);
+  await until("the library opens", `!!${library}.querySelector("#lijst") && document.body.dataset.bron === "saved"`, 30);
+  await ask(`fetch("/api/restart?days=0.125&step_s=3600&workers=2", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }).then(() => LAB.activity()).then(() => true)`);
+  await until("a finished test is reported", `!!document.querySelector(".bericht .primary")`, 60);
+  await ask(`document.querySelector(".bericht .primary").click() || true`);
+  await until("and shown with its curves", `${library}.querySelectorAll("figure svg path").length > 2`, 30);
   say("ok");
 }

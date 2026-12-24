@@ -212,6 +212,13 @@ Home Assistant steers it.
 - **Research** is the replay page above, with the BOPTEST panel. The BOPTEST server starts with the app. All nine
   buildings can run a short experiment, or an official test: the two weeks with the highest or with an ordinary heat
   demand, at one of BOPTEST's three price scenarios. The page shows which day is being simulated and has a stop button.
+- **Library** keeps every BOPTEST test, replay and period of the twin, with its settings and the version that made it.
+  Give a test a name and a note, search, throw away through a trash, run it again, or make a copy with one change. Up to
+  six tests go into a comparison: curves over each other, what differs in the settings, and a verdict that says so when
+  the amounts cannot be compared fairly (another building, period or weather, or plan figures instead of real costs).
+- A bar on every page shows which test is running, how far it is and how long it still takes; a message tells when it is
+  done, or why it failed. The label at the top says what you are looking at: live (with the age of the data), a
+  simulation (with its own clock) or saved tests.
 - **Connect Home Assistant** shows the plan of your own house instead. This is read-only: the app contains no code
   that sends anything to Home Assistant. The address and the (optional) token stay in one file on your computer.
 

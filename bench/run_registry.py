@@ -456,7 +456,7 @@ class RunRegistry:
             return {}
         manifest = _read_json(path, MAX_MANIFEST_BYTES, "run manifest")
         if (manifest.get("manifest_version") != 1 or manifest.get("run_id") != run_id
-                or manifest.get("status") not in {"running", "complete", "failed"}):
+                or manifest.get("status") not in {"running", "complete", "stopped", "failed"}):
             raise RegistryError("invalid run manifest")
         case_key = manifest.get("case_key")
         if case_key is not None and (not isinstance(case_key, str) or not CASE_KEY_RE.fullmatch(case_key)):
@@ -464,7 +464,7 @@ class RunRegistry:
         case_sha256 = manifest.get("case_sha256")
         if case_sha256 is not None and (not isinstance(case_sha256, str) or not CASE_KEY_RE.fullmatch(case_sha256)):
             raise RegistryError("invalid manifest case_sha256")
-        for key in ("kind", "case_name", "engine_version", "created_at", "completed_at", "error_type"):
+        for key in ("kind", "case_name", "engine_version", "created_at", "completed_at", "error_type", "error"):
             if manifest.get(key) is not None and not isinstance(manifest[key], str):
                 raise RegistryError(f"invalid manifest {key}")
         if manifest.get("config") is not None and not isinstance(manifest["config"], dict):
@@ -498,9 +498,10 @@ class RunRegistry:
             "completed_at": manifest.get("completed_at"),
             "files": files,
         }
-        if base["status"] in {"running", "failed"}:
-            if manifest.get("error_type"):
-                base["error_type"] = manifest["error_type"]
+        if base["status"] in {"running", "failed"} or base["status"] == "stopped" and "contract" not in files:
+            for key in ("error_type", "error"):
+                if manifest.get(key):
+                    base[key] = manifest[key]
             return base
         contract = self._artifact(run_id, "contract", required=True)
         contract_summary, page = inspect_contract(contract, offset=offset, limit=limit)
