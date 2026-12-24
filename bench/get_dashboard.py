@@ -14,8 +14,8 @@ import sys
 from pathlib import Path
 from urllib.request import urlopen
 
-VERSION = "v1.18.0"
-SHA256 = "a320e5f7c5d16513c2f3ca1d555e1b99f5dbb2f361d8a576271fd4511ead3c69"
+VERSION = "v1.19.0"
+SHA256 = "e4257f1a446eafe72101670d982717f58c8147a8187c5822aaf0886c99216db1"
 URL = "https://raw.githubusercontent.com/Kwabratseur/heatmind-dashboard/{version}/heatmind-dashboard.js"
 NAME = "heatmind-dashboard.js"
 TARGET = Path(__file__).resolve().parent / "web" / NAME
