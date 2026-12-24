@@ -22,7 +22,7 @@ VARIANT = {
         "insulation": {"type": "integer", "minimum": 1, "maximum": 4, "description": "1 poor, 2 moderate, 3 good, 4 very good"},
         "profile": {"type": "string", "enum": list(PROFILES), "description": "How HeatMind weighs comfort against costs"},
         "wish_k": {"type": "number", "minimum": -5, "maximum": 5, "description": "Every room this much warmer (or cooler, when negative)"},
-        "contract": {"type": "string", "enum": list(CONTRACTS), "description": "Energy contract: market prices, one price, or a day and a night price"},
+        "contract": {"type": "string", "enum": list(CONTRACTS), "description": "Energy contract: market prices, one price, or a day and a night price. The house in the app has market prices as it is"},
         **{k: {"type": "number", "minimum": -1, "maximum": 2, "description": what + ", in euro per kWh, for a fixed or day_night contract"}
            for k, what in (("buy", "Price of buying"), ("low", "Night price"), ("sell", "Price for delivering back"))}}}
 TOOLS = [

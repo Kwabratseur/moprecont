@@ -356,13 +356,15 @@ def test_the_examples_of_the_app_ask_what_exists():
     with open(os.path.join(ROOT, "bench", "app.html"), encoding="utf-8") as fh:
         page = fh.read()
     part = page[page.index("const EXAMPLES = ["):page.index("const takes =")]
-    fields = set(re.findall(r"[{,] (\w+): (?:\[|known|h\.)", part.replace("({", "{")))
+    fields = set(re.findall(r"[{,] (\w+): (?:\[|known|real|h\.)", part.replace("({", "{")))
     assert fields == {"battery_kwh", "contract", "pv_kwp", "insulation", "wish_k", "profile", "engine"}
     with open(os.path.join(ROOT, "bench", "whatif.html"), encoding="utf-8") as fh:
         form = fh.read()
     for key in fields:
         assert f'key: "{key}"' in form
-    for kind in re.findall(r"contract: \[(.*?)\]", part)[0].replace('"', "").split(", "):
+    kinds = [k.replace('"', "").split(", ") for k in re.findall(r"contract: real\(\) \? \[(.*?)\] : \[(.*?)\]", part)[0]]
+    assert "dynamic" not in kinds[1]                                     # the house in the app has market prices already
+    for kind in kinds[0] + kinds[1]:
         assert kind in W.CONTRACTS
     for name in re.findall(r"profile: \[(.*?)\]", part)[0].replace('"', "").split(", "):
         assert name in lh.CONTROLS["select.mpc_heating_profiel"][1]["options"]
