@@ -113,6 +113,16 @@ def _num(state):
     return None if state is None else _numv(state.state)
 
 
+def _told(attrs, grid):
+    """Which steps a price entity's own forecast covers (the shapes forecast.price_to_series reads)."""
+    grid, rows = np.asarray(grid, float), attrs.get("forecast")
+    if isinstance(rows, list) and rows:
+        ts = [price_mod._ts(f.get("start", f.get("datetime", f.get("time")))) for f in rows if isinstance(f, dict)]
+        ts = [t for t in ts if t is not None]
+        return (grid < max(ts) + 3600.0) if ts else np.zeros(len(grid), bool)
+    return grid < grid[0] + 3600.0 * len(attrs.get("prices") or [])
+
+
 def ev_outlook_series(evx, week, grid):
     """EV power (W) per grid step for the 7-day outlook.
 
@@ -1478,15 +1488,29 @@ class EngineCore:
         return 1.0, len(tr)
 
     def _sell_series(self, cfg, grid, buy=None):
-        """Sell price per step, using published market prices where a market entity provides them.
-        A feed-in entity with only a current price follows the plan's own buy forecast ``buy`` from its
-        current value; without ``buy`` the price entity's forecast; else the fixed price."""
+        """Sell price per step. A feed-in entity with a forecast of its own is used as it is. With only a
+        current price it tells how far the sell price is from the market now (nothing, a fee, or all taxes
+        where feed-in is set off against use), and the published market prices of a market entity move
+        with that; beyond those it follows the plan's own buy forecast ``buy`` from its current value,
+        without ``buy`` the price entity's forecast. Without a feed-in entity: the market, else the fixed
+        price."""
         now = self._sell_now(cfg)
         market_entity = (cfg.get("price_model") or {}).get("market")
         mst = self._st(market_entity) if market_entity else None
         market_values, market_known, _pts = price_mod.market_series(
             (getattr(mst, "attributes", {}) or {}).get("prices") or [], grid
         ) if mst is not None else (None, None, [])
+        e = cfg.get("feed_in_entity")
+        st = self._st(e) if e else None
+        if market_known is not None and np.any(market_known) and e:
+            sells, market_now = _num(st), _num(mst)
+            if market_now is None:
+                market_now = float(market_values[np.flatnonzero(market_known)[0]])
+            if sells is not None:
+                self._track["sell_offset"] = [e, market_entity, float(sells) - float(market_now)]
+            kept = self._track.get("sell_offset")           # the entity is away for a moment: what it said before
+            if kept and list(kept[:2]) == [e, market_entity]:
+                market_values = market_values + kept[2]
 
         def with_market(out):
             if market_known is None:
@@ -1498,11 +1522,10 @@ class EngineCore:
             self._sell_info = info
             return np.where(market_known, market_values, fallback)
 
-        e = cfg.get("feed_in_entity")
-        st = self._st(e) if e else None
         if st is not None and self._has_price_forecast(getattr(st, "attributes", None)):
             try:
-                return with_market(fc.price_to_series(st.attributes, grid, default=0.0 if now is None else now))
+                own = np.asarray(fc.price_to_series(st.attributes, grid, default=0.0 if now is None else now), float)
+                return np.where(_told(st.attributes, grid), own, with_market(own))
             except Exception:   # noqa: BLE001
                 pass
         if st is not None and now is not None:
@@ -1517,6 +1540,8 @@ class EngineCore:
                 if b is not None and np.isfinite(b).any():
                     ref = float(b[np.isfinite(b)][0])
                     a, n = self._sell_slope(ref, now)
+                    if e == cfg.get("price"):       # one price for buying and selling
+                        a = 1.0
                     out = float(now) + a * (b - ref)
                     flat = float(np.nanmax(b) - np.nanmin(b)) < 1e-6
                     self._sell_info = {"derived": True, "slope": round(a, 3), "pairs": n, "flat_buy": flat}
