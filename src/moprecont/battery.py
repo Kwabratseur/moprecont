@@ -134,11 +134,12 @@ def backup_floor(s, load_p90_w, dt_h=1.0):
 
 def floors(s, H, ev_h=None, flex_h=None, snap_strength=0.0, backup=None):
     """Lowest planned charge per hour (kWh): the safety floor (up to +50 % of the gap to full on a
-    cold snap), plus the EV reserve until its next charging hour and the flex reserve until the next
-    hour a flexible load runs (the reserve is released in those hours)."""
+    cold snap or storm: ``snap_strength`` 0-1, one value or one per hour), plus the EV reserve until its
+    next charging hour and the flex reserve until the next hour a flexible load runs (the reserve is
+    released in those hours)."""
     cap = s["cap"]
-    safety = s["safety_kwh"] + max(0.0, min(1.0, snap_strength)) * 0.5 * max(0.0, cap - s["safety_kwh"])
-    fl = np.full(H, safety)
+    snap = np.clip(np.resize(np.asarray(snap_strength, float), H), 0.0, 1.0)
+    fl = s["safety_kwh"] + snap * 0.5 * max(0.0, cap - s["safety_kwh"])
     if backup is not None and len(backup):
         fl = np.maximum(fl, np.resize(np.asarray(backup, float), H))
     for res, use in ((s["ev_kwh"], ev_h), (s["flex_kwh"], flex_h)):

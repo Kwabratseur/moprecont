@@ -300,8 +300,9 @@ def boptest_now():
 
 def activity():
     running = []
-    if CTL.proc is not None and CTL.proc.poll() is None and CTL.test:
-        rec, test = last_record(LIVE), CTL.test
+    proc, test = CTL.proc, CTL.test                                 # another request can end the test meanwhile
+    if proc is not None and proc.poll() is None and test:
+        rec = last_record(LIVE)
         part = (rec["k"] + 1) / rec["n"] if rec.get("n") else 0.0
         spent = time.monotonic() - test["began"]
         running.append({"kind": "replay", "id": None, "name": test["name"], "part": round(part, 4), "paused": CTL.paused,

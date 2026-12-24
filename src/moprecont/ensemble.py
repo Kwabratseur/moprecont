@@ -529,9 +529,17 @@ def run(mc, ctx, members=40, seed=None, attr_members=6):
         sell_h = hr(np.resize(np.asarray(sell, float), N)) if sell is not None else np.zeros(H)
         # forecast margin per hour: how much worse the net load can be (load p90 - p50, solar p50 - p10)
         margin_h = np.maximum(Lq90 - Lq50, 0) + (np.maximum(pv_h - hr(S10), 0) if pv_on else 0.0)
+        # more in reserve for a storm (all week) and for cold (only from the user's anticipation time before it)
+        storm = float(ctx.get("snap_strength") or 0.0)
+        from .outlook import cold_ahead
+        cold = cold_ahead(toq[0], ctx.get("t_out_now"), ctx.get("t_out_past"), float(ctx.get("cold_hours") or 0.0), cfg)
         bat = bat_mod.optimise(price_h, sell_h, np.maximum(Lq50, 0), pv_h, bs, soc_k,
-                               ev_h=hr(ev), flex_h=hr(dhw_P), snap_strength=float(ctx.get("snap_strength") or 0.0),
+                               ev_h=hr(ev), flex_h=hr(dhw_P), snap_strength=np.maximum(storm, cold),
                                load_p90=np.maximum(Lq90, 0), margin_w=margin_h)
+        extra = np.flatnonzero(cold > storm)
+        if len(extra):
+            bat["cold"] = {"from_t": int(grid[0] + 3600 * extra[0]), "to_t": int(grid[0] + 3600 * (extra[-1] + 1)),
+                           "kwh": round(float((cold - storm).max()) * 0.5 * max(0.0, cap - bs["safety_kwh"]), 1)}
         bat["margin_h"] = _r1(margin_h, 0)
         bat["sell_h"] = _r1(sell_h, 3)
         bat["buy_h"] = _r1(price_h, 3)

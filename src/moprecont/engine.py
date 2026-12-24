@@ -86,9 +86,9 @@ def migrate_act(act, house=None):
 
 
 def _ant_entities():
-    from .const import ENT_ANT_COLD, ENT_ANT_HEAT, ENT_PRECOOL, ENT_PREHEAT
+    from .const import ENT_ANT_COLD, ENT_ANT_HEAT, ENT_ANT_HOURS, ENT_PRECOOL, ENT_PREHEAT
     return {"preheat": ENT_PREHEAT, "precool": ENT_PRECOOL,
-            "anticipate_cold_snap": ENT_ANT_COLD, "anticipate_heatwave": ENT_ANT_HEAT}
+            "anticipate_cold_snap": ENT_ANT_COLD, "anticipate_heatwave": ENT_ANT_HEAT, "hours": ENT_ANT_HOURS}
 
 
 def _numv(v):
@@ -1493,7 +1493,7 @@ class EngineCore:
         where feed-in is set off against use), and the published market prices of a market entity move
         with that; beyond those it follows the plan's own buy forecast ``buy`` from its current value,
         without ``buy`` the price entity's forecast. Without a feed-in entity: the market, else the fixed
-        price."""
+        price. The same entity for buying and selling: the same price, so ``buy`` itself."""
         now = self._sell_now(cfg)
         market_entity = (cfg.get("price_model") or {}).get("market")
         mst = self._st(market_entity) if market_entity else None
@@ -1502,6 +1502,11 @@ class EngineCore:
         ) if mst is not None else (None, None, [])
         e = cfg.get("feed_in_entity")
         st = self._st(e) if e else None
+        if e and e == cfg.get("price") and buy is not None and len(buy) == len(grid):
+            b = np.asarray(buy, float)
+            self._sell_info = {"derived": True, "slope": 1.0, "pairs": 0,
+                               "flat_buy": float(np.nanmax(b) - np.nanmin(b)) < 1e-6}
+            return b.copy()
         if market_known is not None and np.any(market_known) and e:
             sells, market_now = _num(st), _num(mst)
             if market_now is None:
@@ -1538,7 +1543,10 @@ class EngineCore:
                     if pst is not None and self._has_price_forecast(pst.attributes):
                         b = np.asarray(fc.price_to_series(pst.attributes, grid, default=float("nan")), float)
                 if b is not None and np.isfinite(b).any():
-                    ref = float(b[np.isfinite(b)][0])
+                    # what buying costs in the same reading: some price sensors (EnergyZero) pass on the
+                    # new hour minutes late, and the first hour of ``b`` is then not what ``now`` goes with
+                    ref = _num(self._st(cfg.get("price"))) if cfg.get("price") else None
+                    ref = float(b[np.isfinite(b)][0]) if ref is None else float(ref)
                     a, n = self._sell_slope(ref, now)
                     if e == cfg.get("price"):       # one price for buying and selling
                         a = 1.0
@@ -2209,9 +2217,11 @@ class EngineCore:
         When the 7-day outlook sees a cold snap (p10 drops snap_delta_k below now within 24-120 h),
         the plan looks further ahead (snap_horizon_h, max 96 h) and values heat left in the house at
         the end of the horizon higher (1 + snap_boost x strength, max 3), so it pre-heats in cheap
-        hours before the cold arrives. Otherwise: PLAN_H and 1.0.
+        hours before the cold arrives. Otherwise: PLAN_H and 1.0. It looks no further than the
+        anticipation time the user set (and never less than PLAN_H).
         """
-        ev = dict((getattr(self, "_act", None) or {}).get("outlook") or {})
+        out = (getattr(self, "_act", None) or {}).get("outlook") or {}
+        ev = dict(out.get("acts_on") or out)          # only what comes within the anticipation time
         sw = self._anticipation()
         if not sw["anticipate_cold_snap"]:
             ev.pop("cold_snap", None)
@@ -2219,6 +2229,7 @@ class EngineCore:
             ev.pop("heatwave", None)
         ocfg = {**outlook_mod.OUTLOOK_DEFAULTS, **{k: v for k, v in (cfg or {}).items() if v is not None}}
         h, scale, precool = outlook_mod.plan_effect(ev, ocfg, PLAN_H)
+        h = min(h, max(PLAN_H, int(self._ahead_h())))
         if not sw["preheat"]:
             scale = min(scale, 1.0)        # no extra value for heat stored ahead
         self._precool_k = precool if sw["precool"] else 0.0
@@ -2232,6 +2243,15 @@ class EngineCore:
             return {k: self._state(e) != "off" for k, e in ents.items()}
         except Exception:       # noqa: BLE001 - no HA (bench/tests)
             return {k: True for k in ents}
+    def _ahead_h(self):
+        """How many hours before it comes the house reacts to what the 7-day outlook sees (the slider);
+        without the entity as far as the outlook looks for it."""
+        from .const import ENT_ANT_HOURS
+        try:
+            v = _num(self._st(ENT_ANT_HOURS))
+        except Exception:       # noqa: BLE001 - no HA (bench/tests)
+            v = None
+        return outlook_mod.AHEAD_MAX_H if v is None else min(max(float(v), 0.0), outlook_mod.AHEAD_MAX_H)
     def _pv_policy(self, cfg):
         from .const import ENT_PV_POLICY
         try:
@@ -2551,7 +2571,7 @@ class EngineCore:
                         "alpha": _numv(self._state(ENT_W_PRICE)),
                         "w_iaq": _numv(self._state(ENT_W_AIR))},
             "trm": trm, "atg": atg, "co2_target": co2_target, "co2_max": 1400,
-            "anticipation": self._anticipation(),
+            "anticipation": dict(self._anticipation(), hours=self._ahead_h()),
             "battery_entities": {"mode": "select.mpc_heating_battery_mode", "safety": "number.mpc_heating_battery_safety",
                                  "reserve_ev": "number.mpc_heating_battery_reserve_ev",
                                  "reserve_flex": "number.mpc_heating_battery_reserve_flex",
@@ -2788,6 +2808,8 @@ class EngineCore:
         # an outlook made before the measured week was loaded (a restart) is redone once it is there:
         # its calibration and fitted inputs were missing
         early = bool(prev) and prev.get("week_loaded") is False and getattr(self, "_week", None) is not None
+        # another anticipation time: what to react to is decided again
+        early = early or prev.get("ahead_h", self._ahead_h()) != self._ahead_h()
         if now - float(self._act.get("outlook_t") or 0.0) < 3600 and prev and not prev.get("error") and not early:
             summary["outlook"] = self._act["outlook"]
             return
@@ -2908,6 +2930,7 @@ class EngineCore:
         sd_b = ens_mod.disturbance_spread([ring.get(f"{nm}|d") for nm in names], mc.NZ, now)
         ocfg = {**outlook_mod.OUTLOOK_DEFAULTS, **{k: v for k, v in cfg.items() if v is not None}}
         st = self._track.setdefault("outlook_state", {})
+        ahead, switches, t_out_now = self._ahead_h(), self._anticipation(), _numv(self._snum(cfg.get("t_out")))
         ctx = {"grid": grid, "n_plan": len(lp["sp_plan"]), "sp_plan": lp["sp_plan"], "sup_plan": lp["sup_plan"],
                "sp_base": np.asarray(lp["sp_base"], float)[0], "sup_base": float(np.asarray(lp["sup_base"])[-1]),
                "T_o": np.asarray(inp7["T_o"], float), "no_fc": no_fc,
@@ -2925,8 +2948,9 @@ class EngineCore:
                "battery_soc": _numv(self._snum(cfg.get("battery_soc"))),
                "battery": self._battery_settings(cfg), "sell": self._sell_series(cfg, grid, buy=np.asarray(inp7["price"], float)),
                "battery_tradeoff": self._fresh_tradeoff(prev_out, now, cfg),
-               "snap_strength": max(float(((self._act.get("outlook") or {}).get("cold_snap") or {}).get("strength") or 0.0),
-                                    self._storm_strength(cfg))}
+               "snap_strength": self._storm_strength(cfg), "t_out_now": t_out_now,
+               "t_out_past": [ring_mod.value_at(ring.get("To") or [], now - 3600.0 * (24 - k)) for k in range(24)],
+               "cold_hours": ahead if switches["anticipate_cold_snap"] else 0.0}
         t_start = time.time()
         ens = ens_mod.run(mc, ctx, members=int(float(cfg.get("outlook_members") or 40)), seed=self.outlook_seed)
         ens["seconds"] = round(time.time() - t_start, 1)
@@ -2950,18 +2974,24 @@ class EngineCore:
         out["profiles"] = [{"profile": r.get("profile"), "active": bool(r.get("active")),
                             "week_kwh": r.get("kwh"), "week_cost": r.get("energie"), "daily": [],
                             "horizon_h": PLAN_H} for r in prow or []] or None
-        out["cold_snap"] = outlook_mod.cold_snap(_numv(self._snum(cfg.get("t_out"))), list(ens["T_o"]["p10"]), cfg)
-        out["heatwave"] = outlook_mod.heatwave(list(ens["T_o"]["p50"]), ocfg)
-        out["price_stress"] = outlook_mod.price_stress(list(ens["price"]["p50"]), ocfg)
-        out["mild"] = outlook_mod.mild_ahead(list(ens["T_o"]["p50"]), ocfg)
-        prev_ev = st.get("events_on") or {}
-        on = {}
+        series = (t_out_now, list(ens["T_o"]["p10"]), list(ens["T_o"]["p50"]), list(ens["price"]["p50"]))
+        coming = outlook_mod.events(*series, ocfg)
+        acts_on = outlook_mod.events(*series, outlook_mod.within(ocfg, ahead))
+        for k, switch in (("cold_snap", "anticipate_cold_snap"), ("heatwave", "anticipate_heatwave")):
+            if not switches[switch]:
+                acts_on[k] = {"strength": 0.0}
+        out.update(coming, ahead_h=ahead, acts_on=acts_on)
+        prev_ev, prev_act, on, acts = st.get("events_on") or {}, st.get("events_act") or {}, {}, {}
         for k, label in (("cold_snap", "koufront"), ("heatwave", "hittegolf"), ("price_stress", "dure periode"),
                          ("mild", "zachte periode")):
-            on[k] = bool((out.get(k) or {}).get("strength"))
-            if on[k] and not prev_ev.get(k):
-                self.event(f"Vooruitblik: {label} op komst (sterkte {out[k]['strength']}); het plan kijkt verder vooruit")
-        st["events_on"] = on
+            on[k], acts[k] = bool(coming[k].get("strength")), bool(acts_on[k].get("strength"))
+            if on[k]:
+                coming[k]["reacts"] = acts[k]
+            if on[k] and not prev_ev.get(k) or acts[k] and not prev_act.get(k, prev_ev.get(k)):
+                self.event(f"Vooruitblik: {label} op komst (sterkte {coming[k]['strength']}); "
+                           + ("het plan kijkt verder vooruit" if acts[k] else
+                              f"HeatMind reageert vanaf {ahead:.0f} uur van tevoren"))
+        st["events_on"], st["events_act"] = on, acts
         self._dirty = True
         return out
     def _zone_setpoints(self):

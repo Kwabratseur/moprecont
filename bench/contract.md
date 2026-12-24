@@ -276,7 +276,7 @@ Parte updates mergen met de actuele case. Het canonieke formaat is:
 {"schema_version": 1, "case_id": "synthetic-replay", "scenario": null,
  "goals": {"setpoints": {"Living room": 21.0, "kitchen": 21.0, "bedroom": 21.0, "study": 20.8},
            "presence": "home", "away_k": 2.0, "away_hours": 8,
-           "preheat": false, "precool": false, "hp_supply": 35},
+           "preheat": false, "precool": false, "anticipation_h": 120, "hp_supply": 35},
  "devices": {"battery": {"profile": "generic_power", "enabled": true,
               "capacity_kwh": 10.0, "mode": "bill", "safety_pct": 10.0,
               "reserve_ev_kwh": 0.0, "reserve_flex_kwh": 0.0, "backup_hours": 0.0,

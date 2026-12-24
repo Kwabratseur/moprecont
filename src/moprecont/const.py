@@ -146,6 +146,7 @@ ENT_PREHEAT = "switch.mpc_heating_preheat"                 # store heat ahead of
 ENT_PRECOOL = "switch.mpc_heating_precool"                 # cool ahead of a heatwave
 ENT_ANT_COLD = "switch.mpc_heating_anticipate_cold_snap"   # react to a cold snap in the outlook
 ENT_ANT_HEAT = "switch.mpc_heating_anticipate_heatwave"    # react to a heatwave in the outlook
+ENT_ANT_HOURS = "number.mpc_heating_anticipation_hours"    # how many hours before it comes (0-120)
 ENT_PV_POLICY = "select.mpc_heating_pv_policy"             # solar surplus policy (overrides the option)
 # home battery (Electric goals)
 ENT_BAT_MODE = "select.mpc_heating_battery_mode"              # own_use | bill | arbitrage

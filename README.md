@@ -29,7 +29,7 @@ pip install moprecont
 | `moprecont.health`, `moprecont.cycles`, `moprecont.ring`, `moprecont.forecast`, `moprecont.house` | Health checks, compressor cycles, past ring buffer, forecast parsing, house description |
 | `moprecont.engine` | **`EngineCore`**: the whole cycle (read states → estimate → plan → decide fan/blinds/cooling/DHW/EV), outlook, fit bookkeeping, trust, presence, learning. A host subclasses it and supplies the I/O (see below) |
 | `moprecont.series`, `moprecont.week` | History rows → grid series; the 8-day measured dataset |
-| `moprecont.battery` | Home battery: 7-day optimised schedule (own use / lower bill / arbitrage) on buy and sell price, safety floor (raised on a cold snap), EV and flexible-load reserves, a reason per hour, and the value of the stored energy (cost basis by source, worth sold now, worth at the next peak) |
+| `moprecont.battery` | Home battery: 7-day optimised schedule (own use / lower bill / arbitrage) on buy and sell price, safety floor (raised for cold that comes within the anticipation time, and for a storm), EV and flexible-load reserves, a reason per hour, and the value of the stored energy (cost basis by source, worth sold now, worth at the next peak) |
 | `moprecont.sources`, `moprecont.storage` | Heat source per end-use (heat pump, gas boiler, electric, district) with its price and efficiency; water storage for space heating (buffer, system water, combi tank with tap water, solar collector) as a model state the optimiser can charge |
 | `moprecont.companions`, `moprecont.const` | HAEO/HAFO links and suggestions; shared constants (control entity ids, data-format version) |
 
@@ -362,7 +362,7 @@ battery_max_w: 5000             # AC inverter charge limit; battery_max_discharg
 battery_eta: 0.95               # one-way AC/DC efficiency
 battery_wear_eur_kwh: 0.02
 battery_trading: 0.5            # 0 own use .. 0.5 lower bill .. 1 arbitrage (continuous)
-battery_safety_pct: 20          # kept for power cuts, raised before a cold snap
+battery_safety_pct: 20          # kept for power cuts, raised before a cold snap (from number.mpc_heating_anticipation_hours before it)
 battery_backup_hours: 24        # >0: keep this many hours of the house's p90 use instead
 battery_reserve_ev_kwh: 5       # kept until the EV charges
 battery_reserve_flex_kwh: 2     # kept until hot water / flexible loads run
@@ -504,6 +504,13 @@ too: the flows of that moment, and the same samples feed today's kWh and the his
 starts between two cycles shows at once. The planned charge in the history is where the quarter-hour
 battery plan of the previous cycle expected the charge to be (the plan that drives the battery), not
 the hourly outlook with its wider reserves.
+
+Since 1.26 `number.mpc_heating_anticipation_hours` (0-120, default 120) sets how long before it comes the
+house reacts to what the 7-day outlook sees. The outlook still reports everything (`cold_snap`, `heatwave`,
+`price_stress`, `mild`, each with `reacts`); `acts_on` holds what comes within those hours, and only that
+lengthens the plan or changes what stored heat is worth. The battery keeps extra charge from those hours
+before the first cold hour until the last (`battery.cold`: `from_t`, `to_t`, `kwh`), instead of the whole
+week. An hour is cold when it is `snap_delta_k` below now and below the same hour of the past day.
 
 Since 1.12.1 an outlook made before the measured week is loaded (right after a restart) keeps the
 last band calibration and is redone as soon as the week is there.

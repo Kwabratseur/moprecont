@@ -179,6 +179,7 @@
     <div class="qcard"><span>Comfort</span><div class="seg"><button type="button" id="mb-eco">Eco −1°</button><button type="button" id="mb-comfort">Comfort</button><button type="button" id="mb-boost">Boost +0.5°</button></div></div>
     <div class="qcard"><label class="switch"><input id="g-preheat" type="checkbox">Pre-heat</label></div>
     <div class="qcard"><label class="switch"><input id="g-precool" type="checkbox">Pre-cool</label></div>
+    <div class="qcard" title="How many hours before it comes the house reacts to the cold, heat and expensive days the 7-day outlook sees. The plan itself always looks 36 hours ahead. Needs “7-day outlook” (New run)."><label for="g-anticipation_h">Anticipate <output id="g-anticipation_h-out" for="g-anticipation_h">120 h</output></label><input id="g-anticipation_h" type="range" min="0" max="120" step="6" value="120"></div>
     <span id="goalstat" class="note" role="status" style="align-self:center"></span>
   </div>
 
@@ -690,7 +691,9 @@ function markPresence(value) {
 }
 $("pb-home").onclick = () => { markPresence("home"); goalsChanged(true); };
 $("pb-away").onclick = () => { markPresence("away"); goalsChanged(true); };
-["g-preheat", "g-precool"].forEach(id => { $(id).onchange = () => goalsChanged(true); });
+["g-preheat", "g-precool", "g-anticipation_h"].forEach(id => { $(id).onchange = () => goalsChanged(true); });
+const showAhead = () => { $("g-anticipation_h-out").textContent = `${$("g-anticipation_h").value} h`; };
+$("g-anticipation_h").oninput = showAhead;
 $("btn-revert").onclick = () => { goalsDirty = false; $("savebar").hidden = true; loadGoals(); };
 let currentCase = null;
 function updateSlotLimit() {
@@ -767,8 +770,9 @@ async function loadGoals() {
   ["ev_target", "ev_min", "ev_ready", "ev_mode", "ev_opportunistic", "ev_cheap_price",
    "battery_profile", "battery_mode", "battery_safety", "battery_reserve_ev", "battery_reserve_flex",
    "battery_backup_hours", "battery_grid_cap_w", "battery_max_w", "battery_max_discharge_w",
-   "battery_slot_count", "hp_supply", "away_k"]
+   "battery_slot_count", "hp_supply", "away_k", "anticipation_h"]
     .forEach(k => { const el = $("g-" + k); if (el && g[k] != null) el.value = g[k]; });
+  showAhead();
   $("g-ev_price_cap").value = g.ev_price_cap ?? "";
   ["preheat", "precool", "ev_enabled", "ev_connected", "battery_enabled", "battery_ev_from_battery", "battery_charge_positive"]
     .forEach(k => { const el = $("g-" + k); if (el && g[k] != null) el.checked = !!g[k]; });
@@ -785,6 +789,7 @@ async function applyGoals() {
   const goals = { ...currentCase.goals, mode: currentMode, setpoints: {},
               presence: $("g-presence").value, away_k: +$("g-away_k").value,
               preheat: $("g-preheat").checked, precool: $("g-precool").checked,
+              anticipation_h: +$("g-anticipation_h").value,
               hp_supply: +$("g-hp_supply").value };
   Object.keys(MODE_BASE).forEach(r => { const inp = $("g-" + r); goals.setpoints[r] = inp ? +inp.value : currentCase.goals.setpoints?.[r] ?? MODE_BASE[r]; });
   const battery = { ...currentCase.devices.battery,
@@ -1723,7 +1728,10 @@ function renderOutlookDetails(o) {
   const risks = $("outlook-risks"); risks.textContent = "";
   if (o) {
     const line = text => risks.append(el("div", "", text));
-    line(cold ? `cold snap · strength ${num(cold.strength, 2)} · coldest (p10) ${num(cold.min_p10, 1)} °C in ${num(cold.at_h, 0)} h · drop ${num(cold.drop_k, 1)} K` : "cold snap · no data");
+    line(!cold ? "cold snap · no data" : `cold snap · strength ${num(cold.strength, 2)} · coldest (p10) ${num(cold.min_p10, 1)} °C in ${num(cold.at_h, 0)} h · drop ${num(cold.drop_k, 1)} K`
+      + (cold.strength > 0 && cold.reacts === false && o.ahead_h != null ? ` · the plan reacts from ${num(o.ahead_h, 0)} h before it` : ""));
+    const back = o.battery?.cold;
+    if (back) line(`battery · keeps up to ${num(back.kwh, 1)} kWh more for the cold, from ${fmtDT(back.from_t)} to ${fmtDT(back.to_t)}`);
     if (autonomy) line(`autonomy now · house stays above ${num(autonomy.t_min, 0)} °C for ${num(autonomy.coast_h, 1)} h without heating · battery ${num(autonomy.hours, 1)} h with heating, ${num(autonomy.hours_noheat, 1)} h without`);
     const perRoom = new Map();
     alerts.forEach(a => { const name = a.name ?? a.zone ?? "?"; perRoom.set(name, [...(perRoom.get(name) || []), a]); });
@@ -2004,7 +2012,7 @@ function render() {
   // ---- active modes (house goals + engine flags, as of the selected cycle)
   { const g = last.goals || {}, flag = v => v == null || v === "" || (Array.isArray(v) && !v.length) ? "none" : String(v);
     $("modes").textContent = [
-      `cycle ${last.k + 1}: ${g.mode ?? "comfort"}, ${g.presence ?? "home"} (away lowers ${g.away_k ?? 2} K) · pre-heat ${g.preheat ? "on" : "off"} · pre-cool ${g.precool ? "on" : "off"}`,
+      `cycle ${last.k + 1}: ${g.mode ?? "comfort"}, ${g.presence ?? "home"} (away lowers ${g.away_k ?? 2} K) · pre-heat ${g.preheat ? "on" : "off"} · pre-cool ${g.precool ? "on" : "off"} · anticipates ${g.anticipation_h ?? 120} h`,
       `wanted: ${Object.entries(g.setpoints || {}).map(([r, v]) => `${r} ${v}°`).join(" · ") || "–"}`,
       `EV to ${g.ev_target ?? "–"} % (at least ${g.ev_min ?? "–"} %) by ${g.ev_ready ?? "–"} · battery ${g.battery_mode ?? "–"}, keeps ${g.battery_safety ?? "–"} %`,
       `engine: gate veto ${flag(last.gate_veto)} · rooms without reading ${flag(last.no_reading)} · heat pump offline ${last.hp_off ? "yes" : "no"} · incidents ${last.incidents ?? 0} · planned supply ${num(last.sup_plan, 1)} °C`,

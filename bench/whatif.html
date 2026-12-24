@@ -60,6 +60,7 @@
   const INSUL = { 1: T("Poor", "Slecht"), 2: T("Moderate", "Matig"), 3: T("Good", "Goed"), 4: T("Very good", "Zeer goed") };
   const DEAL = { same: T("As it is", "Zoals nu"), net: T("Net metering", "Salderen"), dynamic: T("Dynamic", "Dynamisch"), fixed: T("Fixed", "Vast"), day_night: T("Day and night", "Dag en nacht") };
   const control = name => o => { const v = (o.controls || {})["select.mpc_heating_" + name]; return v === "Eigen" ? null : v; };
+  const AHEAD = "number.mpc_heating_anticipation_hours";
   const FIELDS = [
     { key: "battery_kwh", name: T("Battery", "Accu"), unit: "kWh", lo: 0, hi: 200, hint: "0 10 20", now: o => o.house.battery_kwh, put: (c, v) => { c.house.battery_kwh = v; } },
     { key: "pv_kwp", name: T("Solar panels", "Zonnepanelen"), unit: "kWp", lo: 0, hi: 60, hint: "4 8", now: o => o.house.pv_kwp, put: (c, v) => { c.house.pv_kwp = v; } },
@@ -69,6 +70,7 @@
     { key: "contract", name: T("Contract", "Contract"), options: DEAL, now: () => "same", put: (c, v) => { c.contract = v === "net" ? { kind: "same", net: true } : v === "same" || v === "dynamic" ? { kind: v } : { kind: v, buy: P.buy, sell: P.sell, ...(v === "day_night" ? { low: P.low } : {}) }; } },
     { key: "profile", name: T("Profile", "Profiel"), options: PROFILE, now: control("profiel"), put: (c, v) => { c.controls["select.mpc_heating_profiel"] = v; } },
     { key: "battery_mode", name: T("Battery is for", "Accu is voor"), options: BATTERY, now: control("battery_mode"), only: o => o.house.battery_kwh > 0 || (V.battery_kwh || []).some(v => v > 0), put: (c, v) => { c.controls["select.mpc_heating_battery_mode"] = v; } }];
+  FIELDS.push({ key: "ahead", name: T("Anticipates", "Vooruitzien"), unit: T("hours", "uur"), lo: 0, hi: 120, hint: "12 24 120", now: o => Number((o.controls || {})[AHEAD] ?? 120), put: (c, v) => { c.controls[AHEAD] = v; }, help: T("how long before it comes HeatMind reacts to cold, heat and expensive days", "hoe lang van tevoren HeatMind reageert op kou, hitte en dure dagen") });
   const ENGINES = {};                                        // versions of the controller: only looked up when somebody asks
   FIELDS.push({ key: "engine", name: T("Controller", "Regelversie"), options: ENGINES, now: () => S.version, put: (c, v) => { c.engine = v; }, help: T("another version of HeatMind's controller, in the same simulation", "een andere versie van de regeling van HeatMind, in dezelfde simulatie") });
   async function versions() {
@@ -189,7 +191,7 @@
     box.scrollTop = top;
   }
   const axis = c => { const out = { ...(c.house || {}) }; for (const [k, v] of Object.entries(c.controls || {})) out[k] = v; if (c.wish_k) out.wish_k = c.wish_k; if (c.engine) out.engine = c.engine; if (c.contract && (c.contract.kind !== "same" || c.contract.net)) out.contract = c.contract.net ? "net" : c.contract.kind; return out; };
-  const fieldOf = k => FIELDS.find(f => f.key === k || k.endsWith("_profiel") && f.key === "profile" || k.endsWith("_battery_mode") && f.key === "battery_mode");
+  const fieldOf = k => FIELDS.find(f => f.key === k || k.endsWith("_profiel") && f.key === "profile" || k.endsWith("_battery_mode") && f.key === "battery_mode" || k === AHEAD && f.key === "ahead");
   function grid(g, others, diff, scale, best) {              // exactly two things vary: a table with one along each side
     const seen = new Map(); for (const r of others) for (const [k, v] of Object.entries(axis(r.change || {}))) { if (!seen.has(k)) seen.set(k, new Set()); seen.get(k).add(v); }
     if (seen.size !== 2 || others.length < 3 || others.some(r => r.job && r.state !== "queued" && r.state !== "running")) return null;

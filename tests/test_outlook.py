@@ -133,6 +133,40 @@ def test_heatwave_price_stress_and_mild_events():
     assert md["strength"] == 1.0
 
 
+def test_only_what_comes_within_the_anticipation_time_counts():
+    cfg = dict(ol.OUTLOOK_DEFAULTS)
+    cold, price = [10.0] * 60 + [2.0] * 108, [0.2] * 36 + [0.4] * 132
+    mild = [2.0] * 24 + [8.0] * 144
+
+    def acts(hours):
+        c = ol.within(cfg, hours)
+        return (ol.cold_snap(10.0, cold, c)["strength"], ol.price_stress(price, c)["strength"], ol.mild_ahead(mild, c)["strength"])
+    assert ol.within(cfg, 120) == cfg and acts(120) == (1.0, 1.0, 1.0)
+    assert acts(72) == (1.0, 1.0, 1.0)
+    assert acts(60) == (0.0, 1.0, 1.0)
+    assert acts(48) == (0.0, 0.0, 1.0)
+    assert acts(24) == acts(12) == acts(0) == (0.0, 0.0, 0.0)
+    # an average over an evening alone says nothing: the price and mild windows hold whole days
+    assert [ol.within(cfg, h)["stress_window_h"][1] for h in (42, 60, 83, 84, 119)] == [36, 60, 60, 84, 108]
+    assert set(ol.events(10.0, cold, mild, price, cfg)) == {"cold_snap", "heatwave", "price_stress", "mild"}
+
+
+def test_the_battery_keeps_back_for_cold_from_the_anticipation_time_on():
+    past, p10 = [10.0] * 24, [9.0] * 60 + [2.0] * 24 + [8.0] * 84
+    on = lambda hours, **k: np.flatnonzero(ol.cold_ahead(p10, 10.0, k.get("past", past), hours, {}))
+    assert (on(12)[0], on(12)[-1]) == (48, 83)          # 12 hours before it, until it is over
+    assert (on(24)[0], on(120)[0]) == (36, 0) and not len(on(0))
+    assert ol.cold_ahead(p10, 10.0, past, 12, {}).max() == 1.0
+    # it gets as cold as every night: no cold snap, also seen from a warm afternoon
+    night = [12.0 if 8 <= h % 24 < 20 else 4.0 for h in range(168)]
+    assert not ol.cold_ahead(night, 12.0, night[:24], 24, {}).any()
+    assert ol.cold_ahead(night, 12.0, None, 24, {}).any()          # nothing measured yet: only now to compare with
+    assert ol.cold_ahead(night, 12.0, [None] * 24, 24, {}).any()
+    # holes in the forecast, no outdoor sensor
+    assert ol.cold_ahead([None, 2.0, float("nan")], 10.0, None, 6, {}).tolist() == [1.0, 1.0, 0.0]
+    assert not ol.cold_ahead(p10, None, past, 24, {}).any()
+
+
 def test_plan_effect_combines_events():
     cfg = dict(ol.OUTLOOK_DEFAULTS)
     assert ol.plan_effect({}, cfg) == (36, 1.0, 0.0)

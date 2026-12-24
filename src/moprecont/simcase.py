@@ -21,7 +21,7 @@ CASE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 DEFAULT_GOALS = {
     "setpoints": {"Living room": 21.0, "kitchen": 21.0, "bedroom": 21.0, "study": 20.8},
     "presence": "home", "away_k": 2.0, "away_hours": 8,
-    "preheat": False, "precool": False,
+    "preheat": False, "precool": False, "anticipation_h": 120,
     "ev_enabled": True, "ev_mode": "cheapest", "ev_target": 90, "ev_min": 35,
     "ev_ready": "07:30:00", "ev_days": [True] * 7, "ev_opportunistic": 70,
     "ev_cheap_price": 0.16, "ev_price_cap": None, "ev_connected": True,
@@ -350,6 +350,8 @@ def _validate(case):
         raise ValueError("goals must be an object")
     if not isinstance(case["goals"].get("setpoints", {}), dict):
         raise ValueError("goals.setpoints must be an object")
+    if "anticipation_h" in case["goals"] and not 0 <= _number(case["goals"]["anticipation_h"], "anticipation_h", "goals") <= 120:
+        raise ValueError("goals.anticipation_h is outside 0-120")
     devices = case.get("devices")
     if not isinstance(devices, dict) or set(devices) != set(DEVICE_DEFAULTS):
         raise ValueError("devices must contain only battery, ev, dhw, ventilation, cooling and blinds in schema v1")
