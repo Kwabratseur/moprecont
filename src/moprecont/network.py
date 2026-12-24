@@ -11,6 +11,8 @@ the current house).
 """
 import numpy as np
 
+from . import heating_water as cv_mod
+
 DT = 900
 
 
@@ -66,7 +68,7 @@ def performance(mc, p, plant, cfg, week=None, val=None):
 
 
 def build_network(mc, p, plant, est, inp0, rooms, Q0=None, measured=None, cfg=None, week=None,
-                  history=None, flow_hist=None, val=None):
+                  history=None, flow_hist=None, val=None, water=0.0):
     """The mpc.json 'network' block (AppDaemon network_json shape).
 
     Args:
@@ -80,6 +82,8 @@ def build_network(mc, p, plant, est, inp0, rooms, Q0=None, measured=None, cfg=No
         week: the 8-day dataset (mean ventilation for the key figures).
         history: parameter history (param_summary per fit).
         flow_hist: per edge the flows of the last 24 h (lists), or None.
+        water: heat from the heating water (W) that the filter was not told about; it is part of what
+            the filter finds as "storing (Kalman)", and is listed as "verwarmingswater" instead (the sum stays).
     """
     if est is None or getattr(est, "x", None) is None:
         return None
@@ -102,6 +106,7 @@ def build_network(mc, p, plant, est, inp0, rooms, Q0=None, measured=None, cfg=No
         q = np.asarray(Q0, float).ravel()
         rad[:min(len(q), mc.NZ)] = q[:mc.NZ]
     d = np.asarray(getattr(est, "d", np.zeros(mc.NZ)), float)
+    from_water = cv_mod.per_room(d[:mc.NZ], water)
     lvl = mc.FLOOR_LEVELS
     measured = measured or {}
     nodes = []
@@ -121,7 +126,9 @@ def build_network(mc, p, plant, est, inp0, rooms, Q0=None, measured=None, cfg=No
                             "intern": round(float(p["kI"][0] * mc.INT_SHARE[i] * I)),
                             "ventilatie": round(float(hv * (T_o - T[i]))),
                             "constant (b)": round(float(p["b"][i])),
-                            "storing (Kalman)": round(float(d[i])) if i < len(d) else 0}
+                            "storing (Kalman)": round(float(d[i]) - from_water[i]) if i < len(d) else 0}
+            if i < len(from_water) and from_water[i] >= 0.5:
+                nd["inputs"]["verwarmingswater"] = round(from_water[i])
             if i >= mc.NC:
                 nd["inputs"].pop("radiator")
                 m = measured.get(r.get("name"))

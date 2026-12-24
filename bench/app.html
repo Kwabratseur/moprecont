@@ -32,6 +32,7 @@
   #herkomst{display:inline-flex;align-items:center;gap:8px;white-space:nowrap;font-variant-numeric:tabular-nums} #herkomst i{width:9px;height:9px;border-radius:50%;background:var(--bron)} #herkomst b{font-weight:600} #herkomst span{color:var(--dim)} #herkomst span:empty{display:none}
   #kop{box-shadow:inset 0 3px var(--bron)} [data-bron=live]{--bron:var(--live)} [data-bron=sim]{--bron:var(--sim)} [data-bron=saved]{--bron:var(--saved)}
   .bezig{display:grid;grid-template-columns:minmax(120px,auto) minmax(80px,1fr) auto auto auto;gap:4px 14px;align-items:center;padding:6px 16px;border-top:1px solid var(--line)} .bezig .btn{min-height:30px}
+  #wachtrij{border-top:1px solid var(--line);padding:6px 16px;color:var(--dim)} #wachtrij summary{cursor:pointer} #wachtrij ul{margin:6px 0;padding:0 0 0 18px;max-height:26vh;overflow-y:auto} #wachtrij li{padding:3px 0} #wachtrij .link{background:none;border:0;padding:0;color:var(--accent);cursor:pointer;font:inherit}
   .bezig b{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:44ch} .bezig span{color:var(--dim);font-variant-numeric:tabular-nums} .bezig progress{width:100%;height:6px;accent-color:var(--sim)}
   #berichten{position:absolute;right:16px;bottom:14px;z-index:4;display:grid;gap:8px;max-width:min(460px,calc(100% - 32px))}
   .bericht{display:flex;gap:6px 14px;align-items:center;flex-wrap:wrap;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 12px 10px 16px;box-shadow:0 6px 24px rgba(8,14,20,.45)} .bericht p{margin:0;flex:1 1 200px;overflow-wrap:anywhere} .bericht .btn{min-height:32px} .bericht .poor{color:var(--bad)} .bericht .good{color:var(--ok)}
@@ -78,7 +79,7 @@
 </main>
 <footer>
 <p id="fout" role="alert" hidden></p>
-<div id="lopend"></div>
+<div><div id="lopend"></div><div id="wachtrij" hidden></div></div>
 <div id="balk">
   <button class="btn" id="speel"></button>
   <span id="klok"></span>
@@ -259,6 +260,15 @@
     }
     for (const [kind, row] of rows) if (!seen.has(kind)) { row.remove(); rows.delete(kind); }
   }
+  let queued = "";
+  function waiting(list) {                                    // what starts by itself after that
+    const key = JSON.stringify(list), box = $("wachtrij"); if (key === queued) return; queued = key; box.hidden = !list.length;
+    const name = w => w.name || (w.kind === "boptest" ? "BOPTEST " + String(w.what).replaceAll("_", " ") : testName({ kind: "replay", days: w.what })), drop = async id => { try { await post("/api/queue/remove", id ? { id } : {}); } catch (err) { fault(err.message); } activity(); };
+    const head = document.createElement("summary"), items = document.createElement("ul"); head.textContent = T(`${list.length} ${list.length === 1 ? "test waits" : "tests wait"}: `, `${list.length} ${list.length === 1 ? "proef wacht" : "proeven wachten"}: `) + list.slice(0, 2).map(name).join(", ") + (list.length > 2 ? ", …" : "");
+    for (const w of list) { const li = document.createElement("li"); li.append(name(w) + " ", knop(T("Remove", "Haal weg"), () => drop(w.id), "link")); items.append(li); }
+    if (list.length > 1) { const li = document.createElement("li"); li.append(knop(T("Remove all", "Haal alles weg"), () => drop(null), "link")); items.append(li); }
+    const d = box.firstElementChild || document.createElement("details"); d.replaceChildren(head, items); if (!d.parentNode) box.append(d);
+  }
   function tell(e) {                                          // one test ended: say how, here and outside the window
     if (e.kind === "whatif") return message(e, `${testName(e)}: ${e.status === "failed" ? T("failed", "mislukt") + (e.error ? ": " + e.error : "") : (e.status === "stopped" ? T("stopped, ", "gestopt, ") : "") + T(`${e.count} calculated`, `${e.count} doorgerekend`)}`, () => whatIf(e.group));
     const r = e.run || { kind: e.kind, name: e.name, days: 0 }, m = r.metrics, was = m && m.base.cost - (m.base.kept || 0), p = m && was > .005 && m.mpc.cost != null ? 100 * (m.mpc.cost - (m.mpc.kept != null ? m.mpc.kept : m.stored || 0) - was) / was : null, name = r.name || e.name || (e.run ? testName(r) : e.kind === "boptest" ? "BOPTEST" : "Replay");
@@ -275,7 +285,7 @@
   async function activity() {
     clearTimeout(askTimer);
     try {
-      const a = await json("/api/activity"); running(a.running); busy = a.running.length;
+      const a = await json("/api/activity"); running(a.running); waiting(a.waiting || []); busy = a.running.length + (a.waiting || []).length;
       if (seq !== null) { const fresh = a.ended.filter(e => e.seq > seq); fresh.forEach(tell); if (fresh.length && frames.library) try { frames.library.contentWindow.BIEB.refresh(); } catch (e) { /* still loading */ } }
       seq = a.seq;
     } catch (e) { /* the next time */ }

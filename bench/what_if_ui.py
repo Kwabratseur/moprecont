@@ -11,10 +11,11 @@ import threading
 import time
 import uuid
 
-from bench import houses, real_house
+from bench import engines, houses, real_house
 from bench.library import _tail, reason
 from bench.runtime import new_group, what_if_command
 from bench.what_if import WhatIfError, changed_house, check
+from moprecont import __version__
 
 MAX_VARIANTS, MAX_WAITING = 24, 96
 
@@ -42,6 +43,7 @@ class WhatIfs:
         self.start_path = os.path.join(self.dir, "start.json")
         self.env = {**(env or os.environ), "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"}
         self.slots = slots or max(1, min(12, (os.cpu_count() or 2) - 1))
+        self.engines = engines.Engines(data_dir)
         self.lock, self.jobs, self.making, self.closed = threading.RLock(), [], None, False
         self.summary, self.pace = None, 40.0                   # seconds for a simulated day on one core
         os.makedirs(self.dir, exist_ok=True)
@@ -122,9 +124,13 @@ class WhatIfs:
         group, name, items = uuid.uuid4().hex[:8], text(raw.get("name"), 80), []
         for v in [{"label": "", "change": {}}, *variants]:
             spec = check({**common, "change": v.get("change") or {}})
+            if spec["change"].get("engine") == __version__:
+                del spec["change"]["engine"]                       # that is the one in this app
             if items and spec["change"] == items[0]["spec"]["change"]:
                 continue                                       # nothing changes: that is the reference already
             check_house(house, spec["change"]["house"])
+            if spec["change"].get("engine"):
+                self.engines.folder(spec["change"]["engine"])        # fetched now, so that a problem is told now
             items.append({"id": uuid.uuid4().hex[:12], "group": group, "group_name": name, "label": text(v.get("label"), 80), "reference": not items,
                           "spec": spec, "state": "queued", "part": 0.0, "left_s": None, "run_id": None, "error": None, "proc": None, "at": time.time()})
         with self.lock:
@@ -154,11 +160,20 @@ class WhatIfs:
                 continue
             folder = os.path.join(self.dir, job["id"])
             with open(os.path.join(folder, "run.log"), "w") as log:
-                job["proc"] = subprocess.Popen(what_if_command(["--spec", os.path.join(folder, "order.json"), "--out", folder, "--with-parent"]), env=self.env,
+                job["proc"] = subprocess.Popen(what_if_command(["--spec", os.path.join(folder, "order.json"), "--out", folder, "--with-parent"]), env=self._env(job),
                                                cwd=folder, stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT, **new_group())
             job["state"], job["began"] = "running", time.monotonic()
             busy += 1
             threading.Thread(target=self._watch, args=(job,), daemon=True).start()
+
+    @staticmethod
+    def _name(chosen, version):
+        """What the library calls it: 1.22.0, or "mine (1.24.0)" for a version of somebody's own."""
+        return chosen if chosen == version else f"{chosen} ({version})"
+
+    def _env(self, job):
+        version = job["spec"]["change"].get("engine")
+        return {**self.env, engines.VARIABLE: self.engines.folder(version)} if version else self.env
 
     def _watch(self, job):
         code = job["proc"].wait()
@@ -174,7 +189,8 @@ class WhatIfs:
                         order = load(os.path.join(folder, "order.json"))
                         start = (load(order["start"]) or {}).get("id") if order.get("start") else None
                         run_id = self.library.keep_twin(result["twin"], result["status"], result["house"], result["controls"], what_if={
-                            **about, "way": spec["way"], "change": spec["change"], "start": start}, measured=result.get("measured"))
+                            **about, "way": spec["way"], "change": spec["change"], "start": start}, measured=result.get("measured"),
+                            engine=spec["change"].get("engine") and self._name(spec["change"]["engine"], result.get("engine")))
                         job.update(state="complete", part=1.0, left_s=None, run_id=run_id)
                         self.pace = round(.5 * self.pace + .5 * (time.monotonic() - job["began"]) / job["spec"]["days"], 1)
                     except (OSError, ValueError) as exc:

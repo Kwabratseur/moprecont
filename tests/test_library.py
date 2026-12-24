@@ -251,7 +251,7 @@ def until(look, seconds=60):
 
 def test_a_replay_is_followed_kept_and_repeated_with_a_change(server):
     api = server + "/api/library"
-    assert get(api)["runs"] == [] and get(server + "/api/activity") == {"running": [], "ended": [], "seq": 0}
+    assert get(api)["runs"] == [] and get(server + "/api/activity") == {"running": [], "waiting": [], "ended": [], "seq": 0}
     assert b"window.BIEB" in call(server + "/app/library")[1]
     get(server + "/api/restart?days=0.125&step_s=3600&workers=1", {})
     until(lambda: get(server + "/api/activity")["running"] or get(server + "/api/activity")["ended"])

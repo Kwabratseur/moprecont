@@ -23,6 +23,7 @@ from . import ev as ev_mod
 from . import fan as fan_mod
 from . import forecast as fc
 from . import health as health_mod
+from . import heating_water as cv_mod
 from . import series as hist
 from . import learn as learn_mod
 from . import live as live_mod
@@ -153,6 +154,7 @@ class EngineCore:
         self._est = None
         self._last_plan = None          # plan pieces of the last cycle, for the hourly pareto
         self.last_fit = None
+        self._cv_memory, self._cv_heat = [], None      # the last minutes of the heating water; what it gives (time, W)
         self._track = {"rmse_1h": [], "rmse_1h_n": 0, "holds": {}, "probes": {}, "fitted": False}
         self._weather_daily = {}       # weather.* entity -> (ts, daily forecast list), for the 7-day outlook
         self._weather_fc = {}          # weather.* entity -> (ts, hourly forecast list); HA 2026+ heeft geen 'forecast' attribuut meer
@@ -356,7 +358,16 @@ class EngineCore:
         # heat is UA_z · (T_water − T_z) per zone whose valve is open; the difference with the heat
         # pump output is what goes into (or comes out of) the CV water.
         hp_q = 0.0 if dhw else q
-        delivered = self._emitter_heat(get, temps, out_t)
+        # A thermostat that says "idle" and a pump that runs in bursts hide that heat; the cooling of the water shows
+        # it, so once that is learned (heating_water.py) it goes before the valves.
+        now, t_room = time.time(), float(np.mean(list(temps.values()))) if temps else None
+        water = self._track.setdefault("heating_water", {})
+        t_mean = None if out_t is None else out_t - (2.5 if hp_q > 500.0 else 0.0)   # it comes back about 5 K cooler
+        cv_mod.sample(water, self._cv_memory, now, t_mean, hp_q, t_room, tap=bool(dhw))
+        delivered = cv_mod.heat(water, now, t_mean, t_room, tap=bool(dhw))
+        self._cv_heat = None if delivered is None else (now, delivered)
+        if delivered is None:
+            delivered = self._emitter_heat(get, temps, out_t)
         heating = hp_q if delivered is None else delivered
         el = sum((f(e) or 0.0) for e in entity_list(cfg.get("internal_gains")))
         el = fitdata_mod.cap_internal(el, fitdata_mod.internal_max(cfg))
@@ -376,13 +387,15 @@ class EngineCore:
             Tm = None
         res = hf_mod.compute(mc, self._p, self.house.get("rooms", []), temps, t_out, t_att, Tm,
                              qv=f(cfg.get("ventilation")) or 0.0,
-                             gains={"heating": heating, "dhw": q if dhw else 0.0, "electric": el,
+                             gains={"heating": heating, "water": max(heating - hp_q, 0.0), "dhw": q if dhw else 0.0, "electric": el,
                                     "solar": solar, "people": people},
                              sources=self._temp_sources)
         if res is not None:
             res["hp_out"] = round(hp_q, 1)
             res["emitters"] = None if delivered is None else round(delivered, 1)
             res["cv_buffer"] = None if delivered is None else round(hp_q - delivered, 1)   # + charging, − discharging
+            known = cv_mod.learned(water)
+            res["cv_water"] = known and {"litres": known["litres"], "w_per_k": round(known["u"], 1), "tau_h": known["tau_h"]}
         return res
     def shower_room(self, cfg=None):
         cfg = cfg if cfg is not None else (self.cfg or {})
@@ -2313,10 +2326,13 @@ class EngineCore:
         grid = [now - 86400 + DT_S * (i + 1) for i in range(96)]
         flow_hist = [[ring_mod.value_at(ring.get(f"flow|{k}") or [], t) for t in grid] for k in range(len(flows))]
         sc = (self.last_fit or {}).get("score") or (self._track.get("fit_val") or {})
+        # heat out of the heating water the filter was not told about (valves idle, pump in bursts)
+        cv, told = self._cv_heat, self._act.get("kalman_in") or {}
+        water = cv[1] - (told.get("radiators") or 0.0) - (told.get("passive") or 0.0) if cv and now - cv[0] < 1200 else 0.0
         return net_mod.build_network(mc, self._p, self._plant, self._est, inp0, self.house.get("rooms", []),
                                      Q0=Q0, measured=summary.get("measured"), cfg=cfg, week=self._week,
                                      history=self._track.get("param_history"), flow_hist=flow_hist,
-                                     val=sc.get("rmse_all"))
+                                     val=sc.get("rmse_all"), water=water)
     def _model_block(self):
         """mpc.json 'model' block (AppDaemon write_json): fit time/reason/last attempt, validation
         errors per zone, plant parameters and the model's heat-loss coefficient."""

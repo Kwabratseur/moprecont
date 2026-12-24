@@ -85,7 +85,8 @@ def compute(mc, p, rooms, temps, t_out, t_att=None, Tm=None, qv=0.0, gains=None,
     """The heat balance (W) on the model's conductances. Keys match the house page contract.
 
     rooms: model order (id, name); temps: {room id: °C}; Tm: mass-node temperatures (estimator) or None.
-    gains: {"heating", "dhw", "electric", "solar", "people"} in W.
+    gains: {"heating", "water", "dhw", "electric", "solar", "people"} in W; "water" is the part of "heating" that
+    comes out of the heating water and not straight from the heat pump.
     """
     gains = dict(gains or {})
     ids = [r["id"] for r in rooms][:mc.NZ]
@@ -116,6 +117,7 @@ def compute(mc, p, rooms, temps, t_out, t_att=None, Tm=None, qv=0.0, gains=None,
     vent = RHO_C * float(qv or 0.0) * (t_in - t_out)
     losses = walls + roof + floor + vent
     g_heat = float(gains.get("heating") or 0.0)
+    g_water = min(float(gains.get("water") or 0.0), g_heat)
     g_el = float(gains.get("electric") or 0.0)
     g_sun = float(gains.get("solar") or 0.0)
     g_ppl = float(gains.get("people") or 0.0)
@@ -125,14 +127,14 @@ def compute(mc, p, rooms, temps, t_out, t_att=None, Tm=None, qv=0.0, gains=None,
             "gains": round(g_el + g_sun + g_ppl, 1), "losses": round(losses, 1),
             "storage": round(total - losses, 1),
             "gain_solar": round(g_sun, 1), "gain_electric": round(g_el, 1), "gain_people": round(g_ppl, 1),
-            "gain_heating": round(g_heat, 1), "dhw": round(float(gains.get("dhw") or 0.0), 1),
+            "gain_heating": round(g_heat, 1), "gain_water": round(g_water, 1), "dhw": round(float(gains.get("dhw") or 0.0), 1),
             "walls": round(walls, 1), "windows": 0.0, "roof": round(roof, 1), "floor": round(floor, 1),
             "vent": round(vent, 1), "infil": 0.0, "roofwin": 0.0,
             "dT": round(t_in - t_out, 2), "t_in": round(t_in, 2), "t_out": round(t_out, 2),
             "model_h": round(float(mc.model_h(p)), 1), "basis": "gefit RC-model",
             "t_sources": {k: v[0] for k, v in srcs.items()},
             "sources": [{"name": n, "w": round(max(v, 0.0), 1)} for n, v in
-                        (("Warmtepomp", g_heat), ("Elektriciteit binnen", g_el), ("Zon door ramen", g_sun),
+                        (("Warmtepomp", g_heat - g_water), ("Verwarmingswater", g_water), ("Elektriciteit binnen", g_el), ("Zon door ramen", g_sun),
                          ("Mensen", g_ppl))],
             "sinks": [{"name": n, "w": round(max(v, 0.0), 1)} for n, v in
                       (("Gevel en ramen", walls), ("Dak", roof), ("Vloer / kruipruimte", floor), ("Ventilatie", vent))]}

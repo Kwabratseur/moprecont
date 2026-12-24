@@ -133,15 +133,19 @@ class BoptestJobs:
     def stop(self):
         return self._read(lambda client: client.tool("boptest_stop", {}, timeout=30))
 
-    def start(self, raw, name=""):
+    @staticmethod
+    def check(raw):
+        """The complete arguments of one test, or BoptestUIError."""
         if not isinstance(raw, dict):
             raise BoptestUIError("body must be a JSON object")
         try:
             config = validate_boptest_args(raw)
         except (ToolError, ValueError, TypeError, KeyError) as exc:
             raise BoptestUIError(str(exc), 400) from None
-        arguments = {key: config[key] for key in BOPTEST_ARGUMENT_KEYS if config[key] is not None}
-        return self._start("boptest_run", arguments, name)
+        return {key: config[key] for key in BOPTEST_ARGUMENT_KEYS if config[key] is not None}
+
+    def start(self, raw, name=""):
+        return self._start("boptest_run", self.check(raw), name)
 
     def start_sweep(self, raw):
         if not isinstance(raw, dict):

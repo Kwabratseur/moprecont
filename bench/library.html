@@ -18,6 +18,7 @@
   input:not([type=checkbox]),select,textarea{background:var(--panel);border:1px solid var(--line);border-radius:8px;min-height:36px;padding:0 10px} input[type=checkbox]{width:17px;height:17px;margin:0;accent-color:var(--accent);flex:none}
   #links{border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
   #filter{padding:14px 14px 10px;display:flex;flex-wrap:wrap;gap:8px} #zoek{flex:1 1 160px;min-width:0}
+  #erbij{padding:10px 14px;border-top:1px solid var(--line)} #erbij:empty{display:none}
   #keuze{display:flex;gap:8px 14px;align-items:center;flex-wrap:wrap;padding:0 14px 10px;min-height:34px;color:var(--dim)} #keuze label{display:flex;gap:8px;align-items:center;cursor:pointer}
   #lijst{overflow-y:auto;flex:1;border-top:1px solid var(--line)} #lijst>p{color:var(--dim);padding:16px;margin:0}
   .proef{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:2px 11px;padding:10px 14px;border-bottom:1px solid var(--line);align-items:start}
@@ -42,7 +43,7 @@
 </style>
 </head>
 <body>
-<section id="links"><div id="filter"><input id="zoek" type="search" autocomplete="off"><select id="soort"></select><select id="stand"></select></div><div id="keuze"></div><div id="lijst"></div></section>
+<section id="links"><div id="filter"><input id="zoek" type="search" autocomplete="off"><select id="soort"></select><select id="stand"></select></div><div id="keuze"></div><div id="lijst"></div><div id="erbij"></div></section>
 <main id="rechts" tabindex="-1"></main>
 <footer id="mand"></footer>
 <dialog id="kopie" aria-labelledby="kopie-kop"><form method="dialog"></form></dialog>
@@ -70,9 +71,9 @@
   const scenario = s => { const m = /^boptest_(peak|typical)_heat_day_(.+)$/.exec(s || ""); if (!m) return PRICE[s] || (s || "").replaceAll("_", " ");
     return T(`official, ${m[1] === "peak" ? "coldest" : "ordinary"} weeks, ${{ constant: "fixed", dynamic: "dynamic", highly_dynamic: "highly dynamic" }[m[2]]} prices`, `officieel, ${m[1] === "peak" ? "koudste" : "gewone"} weken, ${{ constant: "vaste", dynamic: "dynamische", highly_dynamic: "sterk wisselende" }[m[2]]} prijzen`); };
   const span = d => d == null ? "" : d < 1 ? num(d * 24) + T(" hours", " uur") : num(d, d % 1 ? 1 : 0) + (d === 1 ? T(" day", " dag") : T(" days", " dagen"));
-  const auto = r => r.what_if ? [r.what_if.group_name, r.what_if.reference ? T("as it is", "zoals het is") : r.what_if.label || T("changed", "gewijzigd")].filter(Boolean).join(": ") : r.kind === "boptest" ? (BUILDING[r.case] ? BUILDING[r.case][0].toUpperCase() + BUILDING[r.case].slice(1) : r.case || "BOPTEST") : r.kind === "twin" ? T("Twin in ", "Tweeling in ") + (r.house || T("the example house", "het voorbeeldhuis")) : r.house || T("Four rooms of the replay", "Vier kamers van de replay");
+  const auto = r => r.what_if ? [...new Set([r.what_if.group_name, r.what_if.reference ? T("as it is", "zoals het is") : r.what_if.label || T("changed", "gewijzigd")])].filter(Boolean).join(": ") : r.kind === "boptest" ? (BUILDING[r.case] ? BUILDING[r.case][0].toUpperCase() + BUILDING[r.case].slice(1) : r.case || "BOPTEST") : r.kind === "twin" ? T("Twin in ", "Tweeling in ") + (r.house || T("the example house", "het voorbeeldhuis")) : r.house || T("Four rooms of the replay", "Vier kamers van de replay");
   const nameOf = r => r.name || auto(r);
-  const about = r => [r.name ? auto(r) : null, r.status === "stopped" && r.days_done != null ? T(`${num(r.days_done, r.days_done % 1 ? 1 : 0)} of ${span(r.days)}`, `${num(r.days_done, r.days_done % 1 ? 1 : 0)} van ${span(r.days)}`) : span(r.days), scenario(r.scenario) || (r.what_if && r.what_if.way !== "free" ? T("your real house", "je echte huis") : r.kind === "boptest" ? "" : T("Dutch market prices", "Nederlandse marktprijzen"))].filter(Boolean).join(" · ");
+  const about = r => [r.name ? auto(r) : null, r.status === "stopped" && r.days_done != null ? T(`${num(r.days_done, r.days_done % 1 ? 1 : 0)} of ${span(r.days)}`, `${num(r.days_done, r.days_done % 1 ? 1 : 0)} van ${span(r.days)}`) : span(r.days), scenario(r.scenario) || (r.what_if && r.what_if.way !== "free" ? r.shared ? T("a real house", "een echt huis") : T("your real house", "je echte huis") : r.kind === "boptest" ? "" : T("Dutch market prices", "Nederlandse marktprijzen"))].filter(Boolean).join(" · ");
   const STATUS = { running: [T("running", "bezig"), ""], stopped: [T("stopped", "gestopt"), "warn"], failed: [T("failed", "mislukt"), "poor"], complete: [T("done", "klaar"), "good"] };
   const net = r => r.metrics.mpc.cost - (r.metrics.mpc.kept != null ? r.metrics.mpc.kept : r.metrics.stored || 0);                 // what is still in battery and car counts too
   const pct = r => { const m = r.metrics, b = m && m.base.cost - (m.base.kept || 0); return m && b > .005 && m.mpc.cost != null ? 100 * (net(r) - b) / b : null; };
@@ -88,7 +89,7 @@
 
   const shown = () => { const q = $("zoek").value.trim().toLowerCase().split(/\s+/).filter(Boolean), kind = $("soort").value, state = $("stand").value;
     return runs.filter(r => (state === "trash") === r.trashed && (!kind || r.kind === kind) && (!["complete", "stopped", "failed"].includes(state) || r.status === state)
-      && q.every(w => [nameOf(r), r.note, about(r), r.case, r.scenario, r.version, KIND[r.kind], r.what_if ? T("what if", "wat als") : "", r.id].join(" ").toLowerCase().includes(w))); };
+      && q.every(w => [nameOf(r), r.note, about(r), r.case, r.scenario, r.version, KIND[r.kind], r.what_if ? T("what if", "wat als") : "", r.shared ? T("somebody else", "iemand anders") : "", r.id].join(" ").toLowerCase().includes(w))); };
   function put(id) {
     if (inBasket(id)) basket = basket.filter(b => b.id !== id);
     else if (basket.length >= 6) return say(T("The comparison holds at most six tests.", "In de vergelijking passen hoogstens zes proeven."), "warn");
@@ -103,7 +104,7 @@
       const result = r.status === "complete" || r.status === "stopped" ? [el("b", { className: p == null ? "dim" : p < -.05 ? "good" : p > .05 ? "poor" : "", textContent: p == null ? "–" : signed(p) + " %" }), el("span", { textContent: r.gate === false ? T("gate not met", "gate niet gehaald") : r.status === "stopped" ? st[0] : r.realized ? T("costs", "kosten") : T("planned costs", "plankosten") })]
         : [el("b", { className: st[1], textContent: st[0] })];
       return el("div", { className: "proef" + (open === r.id && view === "run" ? " open" : "") }, pick,
-        el("button", { type: "button", className: "naam", onclick: () => show(r.id) }, el("b", { textContent: nameOf(r) }), el("span", { textContent: about(r) }), el("span", { textContent: `${r.what_if ? T("What if", "Wat als") : KIND[r.kind]} · ${when(r.created_at)}${r.version ? " · " + r.version : ""}` })),
+        el("button", { type: "button", className: "naam", onclick: () => show(r.id) }, el("b", { textContent: nameOf(r) }), el("span", { textContent: about(r) }), el("span", { textContent: `${r.shared ? T("From somebody else", "Van iemand anders") + " · " : ""}${r.what_if ? T("What if", "Wat als") : KIND[r.kind]} · ${when(r.created_at)}${r.version ? " · " + r.version : ""}` })),
         el("div", { className: "uitslag" }, ...result, r.contract && !trash ? el("div", {}, btn(inBasket(r.id) ? T("In comparison", "In vergelijking") : T("+ Compare", "+ Vergelijk"), () => put(r.id), "btn", { aria: { pressed: inBasket(r.id) } })) : null));
     }) : [el("p", { textContent: trash ? T("The trash is empty.", "De prullenbak is leeg.") : runs.some(r => !r.trashed) ? T("No test matches this search.", "Geen proef past bij deze zoekopdracht.") : T("Nothing here yet. Every BOPTEST test, replay and stored period of the twin comes here by itself.", "Nog niets. Elke BOPTEST-proef, replay en bewaarde periode van de tweeling komt hier vanzelf.") })]));
     bar(); drawBasket();
@@ -112,7 +113,7 @@
     const list = shown(), n = chosen.size, trash = $("stand").value === "trash", all = el("input", { type: "checkbox", checked: n > 0 && n === list.length, indeterminate: n > 0 && n < list.length, disabled: !list.length, onchange: e => { chosen = new Set(e.target.checked ? list.map(r => r.id) : []); draw(); } });
     const ids = [...chosen], free = ids.filter(id => !inBasket(id) && runs.find(r => r.id === id).contract);
     $("keuze").replaceChildren(el("label", {}, all, n ? T(`${n} selected`, `${n} gekozen`) : T(`${list.length} tests, ${num(size / 1e6)} MB in all`, `${list.length} proeven, samen ${num(size / 1e6)} MB`)),
-      ...(n && !trash ? [...(free.length ? [btn(T("Compare", "Vergelijk"), () => { free.slice(0, 6 - basket.length).forEach(put); compare(); }, "link")] : []), btn(T("Delete", "Verwijder"), () => away(ids), "link")] : []),
+      ...(n && !trash ? [...(free.length ? [btn(T("Compare", "Vergelijk"), () => { free.slice(0, 6 - basket.length).forEach(put); compare(); }, "link")] : []), ...(ids.length <= 24 && ids.every(id => { const r = runs.find(x => x.id === id); return r.contract && /complete|stopped/.test(r.status); }) ? [btn(T("Share", "Deel"), () => shareTests(ids), "link")] : []), btn(T("Delete", "Verwijder"), () => away(ids), "link")] : []),
       ...(n && trash ? [btn(T("Put back", "Zet terug"), () => act("restore", { ids }), "link"), btn(T("Delete for good", "Definitief verwijderen"), e => sure(e.target, () => act("delete", { ids }, () => { if (ids.includes(open)) none(); })), "link")] : []));
   }
   function sure(b, yes) { if (b.dataset.sure) return yes(); b.dataset.sure = 1; b.textContent = T("Really? This cannot be undone", "Zeker? Dit kan niet terug"); setTimeout(() => { if (b.isConnected) bar(); }, 5000); }
@@ -173,7 +174,7 @@
       r.contract ? btn(inBasket(id) ? T("Remove from comparison", "Haal uit vergelijking") : T("Add to comparison", "Voeg toe aan vergelijking"), () => { put(id); show(id); }, "btn primary") : null,
       r.what_if && app ? btn(T("All variants", "Alle varianten"), () => app.whatIf(r.what_if.group)) : null,
       r.status !== "running" && !r.what_if ? btn(T("Copy with a change…", "Kopie met wijziging…"), () => copyDialog(d)) : null, r.status !== "running" && !r.what_if ? btn(T("Run again", "Opnieuw draaien"), () => again(r, {}, r.name)) : null,
-      r.feed ? btn(T("Play it back", "Terugkijken"), () => { const to = "/bench/replay_live.html?test=" + id; app ? app.replay(id) : window.open(to, "_blank"); }) : null, r.status !== "running" ? btn(T("Delete", "Verwijder"), () => away([id])) : null]));
+      r.feed ? btn(T("Play it back", "Terugkijken"), () => { const to = "/bench/replay_live.html?test=" + id; app ? app.replay(id) : window.open(to, "_blank"); }) : null, r.contract && /complete|stopped/.test(r.status) ? btn(T("Share", "Deel"), () => shareTests([id])) : null, r.status !== "running" ? btn(T("Delete", "Verwijder"), () => away([id])) : null]));
     if (m) {
       const p = pct(r), dE = m.base.energy ?? m.base.kwh, eE = m.mpc.energy ?? m.mpc.kwh;
       parts.push(el("div", { className: "cijfers" }, r.realized ? [fact(eur(m.base.cost), T("without HeatMind", "zonder HeatMind")), fact(eur(m.mpc.cost), T("with HeatMind", "met HeatMind"))] : null,
@@ -232,6 +233,17 @@
   }
   // a file leaves this computer more easily than the page: no name of the house and nothing per room in it
   const shareable = (d, s) => ({ runs: d.runs.map(({ house, ...r }) => r), differs: d.differs.filter(x => LABEL[x.key] && x.key !== "house.name"), unfair: d.unfair, series: s.series });
+  async function shareTests(ids) {                                       // one file for somebody else, without the names of rooms and houses
+    try { const d = await json(`/api/library/share?lang=${lang}&ids=${ids.join(",")}`); el("a", { href: URL.createObjectURL(new Blob([JSON.stringify(d)], { type: "application/json" })), download: `heatmind-${T("test", "proef")}-${new Date().toISOString().slice(0, 10)}.json` }).click();
+      say(T("Saved as a file to share. Rooms are numbered; the name of the house, your note and the log are not in it. The name you gave the test, its costs and its energy use are.", "Bewaard als bestand om te delen. Ruimtes zijn genummerd; de naam van het huis, je notitie en het logboek zitten er niet in. De naam die je de proef gaf, de kosten en het verbruik wel."), "good"); } catch (e) { say(e.message, "poor"); }
+  }
+  async function openFile(file) {
+    if (!file) return; if (file.size > 32e6) return say(T("This file is too large to be a test.", "Dit bestand is te groot voor een proef."), "poor");
+    let raw; try { raw = JSON.parse(await file.text()); } catch (e) { return say(T("This is not a file with tests.", "Dit is geen bestand met proeven."), "poor"); }
+    try { const { ids } = await json("/api/library/import", raw); await load(); if (ids.length === 1) show(ids[0]); say(ids.length === 1 ? T("The test is in your library.", "De proef staat in je bibliotheek.") : T(`${ids.length} tests are in your library.`, `${ids.length} proeven staan in je bibliotheek.`), "good"); } catch (e) { say(e.message, "poor"); }
+  }
+  const chosenFile = el("input", { type: "file", accept: ".json,application/json", hidden: true, onchange: e => { openFile(e.target.files[0]); e.target.value = ""; } });
+  $("erbij").append(chosenFile, btn(T("Open a test from somebody else…", "Proef van iemand anders openen…"), () => chosenFile.click(), "link"));
   function save(ext, href) { el("a", { href, download: `heatmind-${T("comparison", "vergelijking")}-${new Date().toISOString().slice(0, 10)}.${ext}` }).click(); if (href.startsWith("blob:")) setTimeout(() => URL.revokeObjectURL(href), 5000); }
   async function picture(d, rows) {                                          // the figures and curves on one sheet
     const css = getComputedStyle(document.documentElement), C = n => css.getPropertyValue(n).trim(), W = 1600, svgs = [...document.querySelectorAll(".grafieken figure")], H = 170 + rows.length * 34 + d.runs.length * 30 + Math.ceil(svgs.length / 2) * 260;
@@ -248,7 +260,7 @@
 
   // ---------- run again, with or without a change
   async function again(r, changes, name) {
-    try { await json("/api/library/again", { id: r.id, changes, name }); if (app) app.activity(); say(r.kind === "twin" ? T("The simulated house starts over with these settings.", "Het gesimuleerde huis begint opnieuw met deze instellingen.") : T("Started. It appears here when it is done.", "Gestart. De proef verschijnt hier zodra hij klaar is."), "good"); setTimeout(load, 1500); return true; }
+    try { const done = await json("/api/library/again", { id: r.id, changes, name }); if (app) app.activity(); say(done.queued ? T("In the queue: it starts when the running test is done.", "In de wachtrij: hij begint zodra de lopende proef klaar is.") : r.kind === "twin" ? T("The simulated house starts over with these settings.", "Het gesimuleerde huis begint opnieuw met deze instellingen.") : T("Started. It appears here when it is done.", "Gestart. De proef verschijnt hier zodra hij klaar is."), "good"); setTimeout(load, 1500); return true; }
     catch (e) { say(e.message, "poor"); return e.message; }
   }
   async function copyDialog(d) {
