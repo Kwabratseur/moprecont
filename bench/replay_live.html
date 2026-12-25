@@ -804,7 +804,7 @@ function buildControls(table) {
     const box = el("div", "control-group"), fields = el("div", "fields"); box.append(el("h3", "", title), fields);
     mine.forEach(([entity, what]) => {
       const kind = entity.split(".")[0], label = el("label", kind === "switch" ? "switch" : ""), name = what.name + (what.unit ? ` (${what.unit})` : "");
-      const input = el(kind === "select" ? "select" : "input"); input.id = "c-" + entity; input.title = entity;
+      const input = el(kind === "select" ? "select" : "input"); input.id = "c-" + entity; input.title = entity; label.dataset.e = entity;
       const words = el("span", "mark", name);
       if (kind === "switch") { input.type = "checkbox"; label.append(input, words); } else {
         if (kind === "number") { input.type = "number"; input.min = what.min; input.max = what.max; input.step = what.step; }

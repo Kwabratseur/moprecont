@@ -13,6 +13,7 @@ What HeatMind Lab (the app) and its research page get, in the order they are bui
 | 6 | HeatMind's own pages and controls everywhere, also for the real house | in 1.27.0 |
 | 7 | Devices that answer, in every season | in 1.28.0 |
 | 8 | The same devices in the simulated house of the app | in 1.29.0 |
+| 9 | Every field explains itself | in 1.30.0 |
 
 ## Step 0: your own house, or another one
 
@@ -100,6 +101,14 @@ What HeatMind Lab (the app) and its research page get, in the order they are bui
   with and without HeatMind. A replay in that house has the same devices switched on.
 - **Another month**: the house begins in the month you choose, or in a July with a heatwave or a February with a cold
   snap, two days after its start. The same choice is there in What if and when a kept period is run again.
+
+## Step 9: every field explains itself
+
+- Behind Guide: *Explain every field*. Point at anything on any tab, in Dutch or English, and read what it is, what it
+  changes and what a good value is. The controls that Research shares with Home Assistant have the same explanation as there.
+- A word typed there finds a setting on any tab and opens it.
+- The explanations are in `bench/help.js`. `tests/test_explain_lab.py` walks through the whole app and fails when a field,
+  button or label has none, so a new field needs an explanation too.
 
 ## Agreements
 

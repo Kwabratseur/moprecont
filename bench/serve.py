@@ -918,6 +918,7 @@ class H(BaseHTTPRequestHandler):
             "/app/settings": (SETTINGS_UI, "text/html; charset=utf-8"),
             "/app/moments": (MOMENTS_UI, "text/html; charset=utf-8"),
             "/app/answers.js": (os.path.join(BENCH, "answers.js"), "text/javascript; charset=utf-8"),
+            "/app/help.js": (os.path.join(BENCH, "help.js"), "text/javascript; charset=utf-8"),
             "/app/heatmind-dashboard.js": (dashboard(), "text/javascript; charset=utf-8"),
             "/bench/replay_live.html": (UI, "text/html; charset=utf-8"),
             "/bench/live.jsonl": (LIVE, "application/x-ndjson"),

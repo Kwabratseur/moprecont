@@ -110,6 +110,7 @@
   <div class="rij"><button class="btn" type="button" id="aan-nee"></button><button class="btn primary" type="button" id="aan-ja"></button></div>
 </dialog>
 <script src="/app/heatmind-dashboard.js"></script>
+<script src="/app/help.js"></script>
 <script src="/app/answers.js"></script>
 <script>
 "use strict";
@@ -496,11 +497,30 @@
       ...EXAMPLES.map(x => [x.q, [x.what(h), pace(x)].filter(Boolean).join("; "), () => ask(x)]),
       /Linux/.test(navigator.platform) && [T("How does HeatMind do on an official test building?", "Hoe doet HeatMind het op een officieel testgebouw?"), T("a BOPTEST house with a heat pump, a cold week with three tariffs; less than a minute, plus the download the first time", "een BOPTEST-huis met warmtepomp, een koude week met drie tarieven; nog geen minuut, plus de eerste keer het ophalen"), official]].filter(Boolean)]];
   }
+  // "Explain every field": the app and the page in it as one, with the texts of help.js and those the HeatMind pages bring
+  const WHAT = { "/app/houses": "lab-house", "/app/library": "lab-library", "/app/whatif": "lab-whatif", "/app/settings": "lab-settings", "/bench/replay_live.html": "lab-research", "/app/moments": "lab-moments" };
+  const SELF = { help: "lab", mark: () => $("gids"), view: id => () => open(TABS.find(t => t.id === id)) }, INNER = { "lab-research": id => d => d.getElementById("tab-" + id).click() };
+  function shown(d, out = []) {      // every page you see now, also a page inside a page
+    for (const f of d.querySelectorAll("iframe")) { let q = null; try { q = f.contentDocument; } catch (e) { /* not ours */ } if (!q || !q.body || !q.body.childElementCount || f.classList.contains("uit") || !f.getClientRects().length) continue;
+      const page = WHAT[q.location.pathname], own = !page && HM_TOUR.PAGES[q.getElementById("doek") ? "diorama" : "mpc"]; if (!page && !own) continue; q.hmLang = lang; q.hmPlain = page === "lab-research" || page === "lab-library";      // there a control has the value of a test, not of the house
+      out.push([q, own || { help: page, view: INNER[page] }]); shown(q, out); }
+    return out;
+  }
+  let watch = 0;
+  function explainAll(found) {      // found: the row you looked up, told at once
+    let list = [[document, SELF], ...shown(document)]; if (found) { const i = list.findIndex(([, def]) => def.help === found.page); if (i < 0) return null; list = [[...list[i], { row: found.row }], ...list.filter((_, n) => n !== i)]; }
+    const me = HM_TOUR.together(list); clearInterval(watch);
+    watch = setInterval(() => { const on = HM_TOUR.open(document); if (!on || !on.explain) return clearInterval(watch); for (const [d, def] of shown(document)) { const q = HM_TOUR.open(d); if (!q || !q.explain) HM_TOUR.join(on, d, def); } }, 500);      // a tab or page that opens while it is on takes part
+    return me;
+  }
+  const place = page => TABS.find(t => t.page === page || (t.url && WHAT[t.url.split("?")[0]] === page));
+  function reveal(found, n = 40) { const t = place(found.page); if (t && t !== tab) open(t); if (t && !shown(document).some(([, def]) => def.help === found.page)) return n && setTimeout(() => reveal(found, n - 1), 150); explainAll(found); }
+  const lookup = v => HM_HELP.find(document, ["mpc", "diorama", "lab", "lab-house", "lab-whatif", "lab-research", "lab-settings", "lab-library"].filter(p => p === "lab" || PAGES || !place(p).page), v).map(f => [lang === "nl" ? f.row.t[0] : f.row.t[1], lang === "nl" ? f.row.x[0] : f.row.x[1], () => reveal(f)]);
   const onTab = (id, t, x, more) => ({ at: "#t-" + id, if: () => !$("t-" + id).hidden, run: () => open(TABS.find(q => q.id === id)), t, x, ...more });
   let before = null;
   const GUIDE = { wide: 470, title: ["Langs alle tabbladen, in drie minuten", "Along every tab, in three minutes"], invite: ["In drie minuten zie je wat elk tabblad doet. Achter de knop ‘Uitleg’ staan ook voorbeelden die je met één klik start.", "In three minutes you see what every tab does. The button ‘Guide’ also has examples that start with one click."],
     place: (d, { w, h, W, H, card }) => W > 900 && card.step && String(card.step.at).startsWith("#t-") ? [W - w - 16, H - h - 128] : null,      // beside the page it is about
-    start: () => { before = tab; }, end: () => { if (before && before !== tab) open(before); before = null; }, lists,
+    ...(window.HM_HELP && HM_HELP.borrow ? { find: lookup, explain: () => explainAll() } : {}), start: () => { before = tab; }, end: () => { if (before && before !== tab) open(before); before = null; }, lists,
     tour: [
       { at: "#balk", if: () => source === "sim", run: () => open(TABS[0]), t: ["Een huis op je eigen computer", "A house on your own computer"], x: ["HeatMind bestuurt hier een gesimuleerd huis. Hieronder stop en start je de tijd, kies je hoe snel hij loopt en welke stroomprijzen gelden. Je kunt niets stukmaken.", "HeatMind controls a simulated house here. Below you stop and start time, choose how fast it runs and which power prices apply. You cannot break anything."] },
       onTab("diorama", ["Diorama: zien wat er gebeurt", "Diorama: see what happens"], ["Draai het huis, schuif door de tijd en kies een beeld. Het vraagteken op die pagina heeft een eigen rondleiding.", "Turn the house, slide through time and pick a view. The question mark on that page has a tour of its own."]),
@@ -519,7 +539,7 @@
   $("gids").textContent = T("Guide", "Uitleg"); $("gids").hidden = !window.HM_TOUR; $("gids").onclick = guide;
   if (window.HM_TOUR) { const wait = setInterval(() => { if (!ready()) return; clearInterval(wait); HM_TOUR.invite(document, GUIDE, "#gids"); }, 1000); }
 
-  window.LAB = { guide, get status() { return S; }, get source() { return source; }, open: id => open(TABS.find(t => t.id === id)), connect: () => dialog(), connected, control,
+  window.LAB = { guide, explain: explainAll, shown, get status() { return S; }, get source() { return source; }, open: id => open(TABS.find(t => t.id === id)), connect: () => dialog(), connected, control,
     replay: id => research(id), library, compare, whatIf, activity,
     simulate: () => { if (source !== "sim") pick("sim"); open(TABS[0]); }, frames };
   label(); tabs(); bar(); activity();

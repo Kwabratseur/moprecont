@@ -230,6 +230,9 @@ Home Assistant steers it.
   insulation first?*, *What does one degree cooler save?*, this version against the previous one, and an official BOPTEST
   building. An example fills in the page What if and starts it, so you see how to ask your own question. The question mark
   on the pages Diorama and Control opens a tour of that page.
+- **Explain every field**, behind the same button Guide: point at any field, button or chart, on any tab, and read what it
+  is, what it changes and what a good value is. Buttons do nothing meanwhile. Type a word there to find a setting: a result
+  opens its tab and points at it.
 - **Diorama** and **Control** are the pages of [heatmind-dashboard](https://github.com/Kwabratseur/heatmind-dashboard),
   on the simulated house. Every control works: the engine plans again and the house follows.
 - **Twin** shows the same house twice, with the same weather, people and prices: with HeatMind and with the normal
