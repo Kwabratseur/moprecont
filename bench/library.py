@@ -19,7 +19,7 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 
-from bench import houses
+from bench import houses, run_pages
 from bench.boptest_data import OFFICIAL_RUNS
 from bench.replay_to_contract import convert as convert_replay
 from bench.run_registry import RUN_ID_RE, RegistryError, RunRegistry, hash_live_case_sequence, inspect_contract, make_case_key
@@ -117,6 +117,10 @@ class Library:
         except (OSError, ValueError):
             return {}
         return value if isinstance(value, dict) else {}
+
+    def pages(self, run_id):
+        """The folder with the moments of a test for HeatMind's own pages; there may be none in it."""
+        return os.path.join(self._dir(run_id), "pages")
 
     def feed(self, run_id):
         """Path of the replay feed of a test, or None when it has none."""
@@ -272,6 +276,7 @@ class Library:
                 manifest["files"]["live"] = f"runs/{run_id}/live.jsonl"
                 contract = os.path.join(folder, "contract.jsonl")
                 convert_replay(feed, contract, case=run_id)
+                run_pages.copy(live + ".pages", os.path.join(folder, "pages"))
                 report = _load(out) if status == "complete" else None
                 report = report or _partial_report(last, settings)
                 write_json(os.path.join(folder, "report.json"), report)

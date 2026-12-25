@@ -115,6 +115,7 @@ PROFILES = ["Comfort", "Balans", "Zuinig", "Goedkoop", "Gezonde lucht", "Zon", "
 CV_MODES = ["Auto", "Verwarmen", "Koelen", "Uit"]
 AIR_MODES = ["Ruim", "Normaal", "Zuinig"]
 COMFORT_CLASSES = ["I", "II", "III"]
+PV_POLICIES = ["auto", "self_consume", "export_first"]
 
 ENT_PROFIEL = "select.mpc_heating_profiel"
 ENT_CV_MODUS = "select.mpc_heating_cv_modus"

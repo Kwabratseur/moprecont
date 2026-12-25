@@ -45,9 +45,10 @@ from contextlib import contextmanager
 
 import numpy as np
 
-from bench import houses
+from bench import houses, run_pages
+from bench.house_memory import Learner
 from bench.thermal_replay import ThermalReplay
-from moprecont import simcase
+from moprecont import controls, simcase
 from moprecont.core import mpc_core as mc
 from moprecont.engine import EngineCore
 from moprecont.house import StatesView, effective_config
@@ -79,7 +80,7 @@ DATA = {
                "neighbours": nb} for n, f, e, env, em, nb in ROOMS],
     "house": {"floor_envelope": 2.9, "calibration": 1.0},
     "t_out": "sensor.garden_temperature",
-    "weather_forecast": "weather.forecast_home",
+    "weather": "weather.forecast_home",
     "price": "sensor.price_with_forecast",
     "hp_power": "sensor.heat_pump_power",
     "hp_capacity_kw": "sensor.heat_pump_capacity",
@@ -297,6 +298,9 @@ def synthetic_year(days, step_s, seed=20261213, price_profile=None, house=None):
             "co2": co2, "rh_delta": rh_delta, "indoor_temp": indoor_temp, "indoor_rh": indoor_rh}
 
 
+SOURCE = "moprecont (replay)"
+
+
 class ReplayEngine(EngineCore):
     scout = False       # run cycles without the plan search: the same state for a fraction of the time
 
@@ -309,7 +313,7 @@ class ReplayEngine(EngineCore):
         if house is not None:
             houses.apply_model(self, house)
             self.bat_w, self.fuse_w = house["battery_kw"] * 1000.0, house["fuse_a"] * house["phases"] * 230.0
-        self.table = {}
+        self.table, self.past = {}, {}
         self.outlook = outlook
         self.set_states(self.table)
 
@@ -535,7 +539,9 @@ def states_at(eng, now, Y, i, step_s, goals, case=None):
     pf = [{"time": h, "value": round(float(Y["price"][j]), 4)} for j, h in zip(at, hours)]
     wf = [{"datetime": h, "temperature": round(float(Y["t_out"][j]), 2), "wind_speed": 12} for j, h in zip(at, hours)]
     hp_off = bool(Y["hp_off"][i])
-    sp = goals["setpoints"]
+    local = time.localtime(now)
+    sp = {room: simcase.scheduled(case, room, wish, local.tm_wday, local.tm_hour * 60 + local.tm_min)
+          for room, wish in {**({r["name"]: r["wish"] for r in home["rooms"] if r["heated"]} if home else {}), **goals["setpoints"]}.items()}
     indoor = float(Y["indoor_temp"][i]) if case["devices"]["cooling"]["enabled"] else 21.0
     current = {"Living room": indoor, "kitchen": indoor - 0.5,
                "bedroom": indoor - 0.2, "study": indoor - 0.8}
@@ -556,7 +562,7 @@ def states_at(eng, now, Y, i, step_s, goals, case=None):
         "sensor.heat_pump_capacity": S("sensor.heat_pump_capacity", "unavailable" if hp_off else str(home["heat_pump_kw"] if home else 4.3)),
         "sensor.heat_pump_outlet_temperature": S("sensor.heat_pump_outlet_temperature", "unavailable" if hp_off else f"{Y['hp_out'][i]:.1f}"),
         "number.heat_pump_supply_setpoint": S("number.heat_pump_supply_setpoint", str(goals["hp_supply"]), min=20, max=55),
-        "sensor.boiler_setpoint": S("sensor.boiler_setpoint", "36.5"),
+        "sensor.boiler_setpoint": S("sensor.boiler_setpoint", str(simcase.curve_supply(case, float(Y["t_out"][i])) or 36.5)),
         "sensor.heat_pump_tank_temperature": S("sensor.heat_pump_tank_temperature", "50"),
         "binary_sensor.heat_pump_producing_hot_water": S("binary_sensor.heat_pump_producing_hot_water", "off"),
         "sensor.ventilation_rate": S("sensor.ventilation_rate", f"{home['vent_m3h']:.0f}" if home else "120"),
@@ -595,6 +601,7 @@ def states_at(eng, now, Y, i, step_s, goals, case=None):
         "number.mpc_heating_ev_cheap_price": S("number.mpc_heating_ev_cheap_price", str(ev["cheap_price"])),
         **{f"switch.mpc_heating_ev_day_{d}": S(f"switch.mpc_heating_ev_day_{d}", "on" if enabled else "off")
            for d, enabled in zip(("mon", "tue", "wed", "thu", "fri", "sat", "sun"), ev["days"])},
+        **{e: S(e, str(value), **controls.attributes(e)) for e, value in (goals.get("controls") or {}).items()},
         **device_states_at(case, Y, i),
     }
     if home is not None:
@@ -628,23 +635,35 @@ def next_prediction(T, n_zones, step_s):
     return T[:n_zones, min(ahead, T.shape[1] - 1)].copy()
 
 
-def run_one(eng, clk, Y, k, step_s, case, thermal=None):
+def run_one(eng, clk, Y, k, step_s, case, thermal=None, learner=None):
     """One engine cycle on replay time; returns (output, realized) with ``realized`` in thermal mode."""
     now = START + k * step_s
     clk["t"] = now
     states_at(eng, now, Y, k, step_s, simcase.legacy_goals(case), case)
     if thermal is not None:
         thermal.update_states(Y, k)
+    learning = learner is not None and bool(case["goals"].get("learn_days"))
+    if learning:                                # HeatMind is in charge here, so it may also try things to learn from
+        eng.table["switch.mpc_heating_active"] = S("switch.mpc_heating_active", "on")
+    if learner is not None:
+        learner.before(now, case["goals"].get("learn_days"))
     out = eng.run_cycle()
-    if thermal is None or "error" in out:
+    if "error" in out:
+        return out, None
+    run_pages.remember(eng, None if learning else eng.past)
+    if thermal is None:
         return out, None
     try:
-        return out, thermal.step(out, Y, k, float(Y["price"][k]))
+        began = dict(zip(thermal.room_names, map(float, thermal.x["mpc"])))
+        realized = thermal.step(out, Y, k, float(Y["price"][k]))
+        if learner is not None:
+            learner.after(now, realized, began, Y, k)
+        return out, realized
     except Exception as err:
         return {"error": f"thermal replay: {err}"}, None
 
 
-def cycle_result(eng, out, realized, Y, k, step_s, case, live=True):
+def cycle_result(eng, out, realized, Y, k, step_s, case, live=True, learner=None):
     """What one cycle leaves behind, as far as it follows from that cycle alone: the feed row, the
     plan for the dashboard, the predicted temperatures, the KPIs and the failed invariants. Running
     totals need the cycles before it and are added in order by the Publisher."""
@@ -655,6 +674,9 @@ def cycle_result(eng, out, realized, Y, k, step_s, case, live=True):
     if not live:
         return result
     n = Y["n"]
+    if run_pages.moment(k, n):
+        result["pages"] = run_pages.pack(run_pages.files(
+            eng, out, True, now, step_s, SOURCE, None if case["goals"].get("learn_days") and learner else eng.past))
     zone_names = [z["name"] for z in eng.house.get("zones", [])]
     s = out.get("series") or {}
     zsum = out.get("zones") or {}
@@ -726,6 +748,8 @@ def cycle_result(eng, out, realized, Y, k, step_s, case, live=True):
                                        + float(Y["ev"][k]) - float(Y["solar"][k]), 0)
     except Exception:
         pass
+    if learner is not None and case["goals"].get("learn_days"):
+        row["learning"] = {"every_days": case["goals"]["learn_days"], "fits": len(learner.fits), "last": learner.fits[-1] if learner.fits else None}
     if realized is not None:
         row.update({
             "thermal_mode": "independent",
@@ -806,6 +830,8 @@ class Publisher:
                     plan = r.get("plan") or plan
                 for name in r["bad"]:
                     self.violations[name].append(r["k"])
+            if "pages" in r and self.live:
+                run_pages.keep(self.live + ".pages", r["k"], round(START + r["k"] * self.step_s), r["pages"])
             self.published = r["k"] + 1
             if r["k"] % 24 == 0:
                 print(f"cycle {r['k']}/{self.n}: cost_plan so far {self.total['cost_plan']:.2f} EUR vs base "
@@ -834,7 +860,7 @@ class Publisher:
         return {"res": res, "rmse": [round(float(v), 3) for v in np.sqrt(self._squares / self._n_res)],
                 "rmse_all": round(float(np.sqrt(self._squares.sum() / (self._n_res * len(res)))), 3)}
 
-    def finish(self, args, scenario, workers, incidents, thermal=None):
+    def finish(self, args, scenario, workers, incidents, thermal=None, learner=None):
         """Write the report and the closing line of the feed; returns the report."""
         self.violations["backup"] = [x for x in incidents if x.get("kind") in ("power_cut", "doubt")]
         cost_plan, cost_base = self.total["cost_plan"], self.total["cost_base"]
@@ -852,6 +878,8 @@ class Publisher:
         }
         if thermal is not None:
             report.update(thermal.report())
+            if learner is not None and learner.fits:
+                report["fits"] = learner.fits
             report["thermal"] = thermal.metadata()
             report["plan_horizon_kpi"] = {
                 "cost_plan": round(self.plan_kpi["cost_plan"], 2),
@@ -986,23 +1014,24 @@ def main():
     Y = synthetic_year(args.days, args.step_s, args.seed, price_profile=prof, house=args.house)
     workers = max(1, min(args.workers, int((os.cpu_count() or 4) * 0.75), Y["n"]))
     publisher = Publisher(args.live, Y["n"], args.step_s)
-    thermal, incidents = None, []
+    thermal, learner, incidents = None, None, []
     if args.thermal:                      # each cycle needs the temperatures the previous plan led to
         eng = ReplayEngine(outlook=args.outlook, house=args.house)
         eng.t0 = START
         thermal = eng.thermal_replay = ThermalReplay(eng, args.step_s)
+        learner = Learner(eng, thermal, args.step_s)
         with sim_clock() as clk:
             for k in range(Y["n"]):
                 case = load_case()
-                out, realized = run_one(eng, clk, Y, k, args.step_s, case, thermal)
-                publisher.add([cycle_result(eng, out, realized, Y, k, args.step_s, case, bool(args.live))])
+                out, realized = run_one(eng, clk, Y, k, args.step_s, case, thermal, learner)
+                publisher.add([cycle_result(eng, out, realized, Y, k, args.step_s, case, bool(args.live), learner)])
         incidents = eng._act.get("incidents") or []
     else:
         try:
             incidents = replay_days(args, Y, workers, publisher.add)
         except BrokenExecutor as err:     # a worker was killed (memory?): report what there is, and that it failed
             publisher.violations["errors"].append((publisher.published, f"worker process died: {err}"))
-    report = publisher.finish(args, sc_name, workers, incidents, thermal)
+    report = publisher.finish(args, sc_name, workers, incidents, thermal, learner)
     print(json.dumps(report, indent=1))
     raise SystemExit(0 if report["ok"] else 1)
 

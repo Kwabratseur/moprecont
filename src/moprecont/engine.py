@@ -2889,7 +2889,8 @@ class EngineCore:
         prev_out = self._act.get("outlook") or {}
         prev_par = prev_out.get("pareto") if isinstance(prev_out.get("pareto"), dict) else None
         reuse = pareto_mod.reuse_rows(prev_par, (lp or {}).get("profile"), (lp or {}).get("terms"), now,
-                                      max_age_s=float(cfg.get("pareto_every_h", 4.0)) * 3600.0)
+                                      max_age_s=float(cfg.get("pareto_every_h", 4.0)) * 3600.0,
+                                      horizon_h=pareto_mod.horizon(lp["sp_base"]) if lp else None)
         if reuse is not None:
             out["pareto"] = reuse        # the other profiles move slowly: re-optimised every few hours
         elif lp and self._est is not None:
@@ -2973,7 +2974,7 @@ class EngineCore:
         prow = (out.get("pareto") or {}).get("rows") if isinstance(out.get("pareto"), dict) else None
         out["profiles"] = [{"profile": r.get("profile"), "active": bool(r.get("active")),
                             "week_kwh": r.get("kwh"), "week_cost": r.get("energie"), "daily": [],
-                            "horizon_h": PLAN_H} for r in prow or []] or None
+                            "horizon_h": out["pareto"].get("horizon_h") or PLAN_H} for r in prow or []] or None
         series = (t_out_now, list(ens["T_o"]["p10"]), list(ens["T_o"]["p50"]), list(ens["price"]["p50"]))
         coming = outlook_mod.events(*series, ocfg)
         acts_on = outlook_mod.events(*series, outlook_mod.within(ocfg, ahead))
@@ -3629,6 +3630,35 @@ class EngineCore:
                     info["sp_now"] = round(sps[i] + (info["sp_now"] - sps[i]) * a, 2)
         # never call hass.async_create_task from here: run_cycle runs in an executor thread
         self._dirty = True
+    def _restore_apply(self):
+        """Back to the model before the last accepted fit; a second time undoes the first. False without one."""
+        mc = plan_mod.mc
+        prev = getattr(self, "_prev_model", None)
+        if not prev or not prev.get("params"):
+            self.event("Herstel: geen vorig model bewaard")
+            return False
+        cur = {"params": mc.params_to_json(self._p), "plant": fitpipe_mod.plant_to_json(self._plant), "fit": self.last_fit}
+        self._p = mc.params_from_json(prev["params"])
+        self._plant = fitpipe_mod.plant_from_json(prev.get("plant"), mc.DEFAULT_PLANT, mc.NC) or self._plant
+        self.last_fit, self._prev_model, self._est = prev.get("fit"), cur, None
+        self.event("Vorig model hersteld")
+        return True
+    def _learn_session(self, cmd, days=None):
+        """The dashboard's learn_on / learn_off. False when there was no session to stop."""
+        now = time.time()
+        if cmd == "learn_on":
+            self._track["learn"] = learn_mod.start_session(days, now)
+            self.event(f"Leermodus gestart voor {self._track['learn']['days']:g} dagen" + ("" if self._mpc_active() else
+                       " (werkt pas als MPC stuurt; in schaduwmodus wordt niets gevarieerd)"))
+        else:
+            rec = learn_mod.finish_session(self._track, "handmatig gestopt", now)
+            if rec is None:
+                return False
+            self.event(f"Leermodus klaar (handmatig gestopt): {rec.get('steps') or 0} kwartieren gevarieerd, "
+                       f"leerkosten € {rec.get('cost_eur') or 0:.2f}. Er volgt een fit.")
+            self._refit_pending = "na leermodus"
+        self._track["last_command"] = {"cmd": cmd, "t": int(now)}
+        return True
     def _fit_apply(self, res, stamp):
         """Second half of the fit, on the event loop: keep or reject the new model, record the attempt."""
         mc = plan_mod.mc

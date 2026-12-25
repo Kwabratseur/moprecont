@@ -33,12 +33,17 @@ import time
 
 import numpy as np
 
-from bench import houses, replay as R
+from bench import houses, replay as R, run_pages
+from bench.house_memory import Fitter, Memory
+from bench.run_pages import clean
 from bench.thermal_replay import ThermalReplay
-from moprecont import publish, simcase
+from moprecont import controls, simcase
 
 STEP_S = 900
 HISTORY = 192                 # two days before the start, so the pages open with a past
+LEAD = 6 * 96                 # and six more before those, on the normal schedule: enough for HeatMind to learn from
+WEEK_EVERY = 24               # quarters after which the engine gets a fresh week of history, as in Home Assistant
+FIT_AT, FIT_TAKES = (3, 15), 3          # the nightly fit starts at 03:15 and counts from three quarters later
 DAYS = 120                    # winter to spring; after that the house starts over
 SOURCE = "moprecont (simulated house)"
 MAX_SPEED = 3600.0
@@ -46,70 +51,33 @@ BAT_ETA, BAT_MIN = 0.95, 0.10
 REAL_TIME = time.time         # sim_clock replaces time.time while the house runs
 
 
-def _number(value, lo, hi, step, unit=None):
-    return [value, {"min": lo, "max": hi, "step": step, **({"unit_of_measurement": unit} if unit else {})}]
-
-
-def _select(value, *options):
-    return [value, {"options": list(options)}]
-
-
-# What HeatMind creates in Home Assistant, with the values it starts with.
-CONTROLS = {
-    "switch.mpc_heating_active": ["on", {}],
-    "select.mpc_heating_profiel": _select("Balans", "Comfort", "Balans", "Zuinig", "Goedkoop", "Gezonde lucht", "Zon", "Eigen"),
-    "select.mpc_heating_cv_modus": _select("Auto", "Auto", "Verwarmen", "Koelen", "Uit"),
-    "select.mpc_heating_lucht": _select("Normaal", "Ruim", "Normaal", "Zuinig"),
-    "select.mpc_heating_comfortklasse": _select("II", "I", "II", "III"),
-    "switch.mpc_heating_nachtverlaging": ["on", {}],
-    "switch.mpc_heating_presence_override": ["on", {}],
-    "switch.mpc_heating_lowest_supply": ["on", {}],
-    "switch.mpc_heating_leermodus_auto": ["off", {}],
-    "switch.mpc_heating_preheat": ["off", {}],
-    "switch.mpc_heating_precool": ["off", {}],
-    "switch.mpc_heating_anticipate_cold_snap": ["on", {}],
-    "switch.mpc_heating_anticipate_heatwave": ["on", {}],
-    "number.mpc_heating_anticipation_hours": _number(120, 0, 120, 6, "h"),
-    "time.mpc_heating_nacht_start": ["23:00:00", {}],
-    "time.mpc_heating_nacht_end": ["07:00:00", {}],
-    "number.mpc_heating_nacht_min": _number(18.5, 15, 22, .5, "°C"),
-    "number.mpc_heating_offset": _number(0, -2, 2, .5),
-    "number.mpc_heating_bezoekers": _number(0, 0, 20, 1),
-    "number.mpc_heating_away_k": _number(2, 0, 10, .5),
-    "number.mpc_heating_away_hours": _number(8, .5, 720, .5),
-    "number.mpc_heating_band": _number(1, 0, 3, .25),
-    "number.mpc_heating_w_comfort": _number(6, 0, 20, .5),
-    "number.mpc_heating_w_air": _number(.05, 0, 1, .05),
-    "number.mpc_heating_w_price": _number(.7, 0, 1, .05),
-    "number.mpc_heating_w_calm": _number(.02, 0, .2, .01),
-    "number.mpc_heating_w_sun": _number(0, 0, 1, .05),
-    "number.mpc_heating_felt_weight": _number(.5, 0, 1, .1),
-    "switch.mpc_heating_battery_control": ["on", {}],
-    "select.mpc_heating_battery_mode": _select("bill", "own_use", "bill", "arbitrage"),
-    "number.mpc_heating_battery_trading": _number(.5, 0, 1, .05),
-    "number.mpc_heating_battery_safety": _number(20, 0, 100, 5, "%"),
-    "number.mpc_heating_battery_backup_hours": _number(0, 0, 72, 1, "h"),
-    "number.mpc_heating_battery_reserve_ev": _number(0, 0, 100, .5, "kWh"),
-    "number.mpc_heating_battery_reserve_flex": _number(0, 0, 100, .5, "kWh"),
-    "switch.mpc_heating_ev_control": ["on", {}],
-    "select.mpc_heating_ev_mode": _select("cheapest", "cheapest", "solar", "now", "off"),
-    "number.mpc_heating_ev_target": _number(80, 20, 100, 5, "%"),
-    "number.mpc_heating_ev_min": _number(30, 0, 100, 5, "%"),
-    "number.mpc_heating_ev_opportunistic": _number(70, 0, 100, 5, "%"),
-    "number.mpc_heating_ev_cheap_price": _number(.16, -.5, 1, .01, "€/kWh"),
-    "time.mpc_heating_ev_ready": ["07:30:00", {}],
-    **{f"switch.mpc_heating_ev_day_{d}": ["on" if d not in ("sat", "sun") else "off", {}]
-       for d in ("mon", "tue", "wed", "thu", "fri", "sat", "sun")},
-}
-PREF = "number.mpc_heating_voorkeur_"
+# What HeatMind creates in Home Assistant, with the values this house starts with. The hot-water tank and the export
+# limit of an inverter are not in this house.
+STARTS = {"switch.mpc_heating_active": "on", "switch.mpc_heating_nachtverlaging": "on", "switch.mpc_heating_presence_override": "on",
+          "switch.mpc_heating_leermodus_auto": "off", "switch.mpc_heating_preheat": "off", "switch.mpc_heating_precool": "off",
+          "number.mpc_heating_nacht_min": 18.5, "number.mpc_heating_felt_weight": .5, "switch.mpc_heating_battery_control": "on",
+          "switch.mpc_heating_ev_control": "on", "number.mpc_heating_ev_target": 80.0}
+CONTROLS = {entity: [STARTS.get(entity, what["default"]), controls.attributes(entity)] for entity, what in controls.ALL.items()
+            if what["group"] != "hot_water" and entity != "switch.mpc_heating_export_cap"}
+PREF, PREF_ATTRS = controls.ZONE_PREF, controls.attributes(controls.ZONE_PREF + "room")
 
 
 class CallError(ValueError):
     """A control that does not exist or a value it cannot have."""
 
 
-def apply_call(controls, domain, service, data):
-    """Change ``controls`` the way Home Assistant would; returns the entities that changed."""
+def _finite(value, name):
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        value = math.nan
+    if not math.isfinite(value):
+        raise CallError(f"{name} needs a number")
+    return value
+
+
+def apply_call(state, domain, service, data):
+    """Change ``state`` ({entity: [value, attributes]}) the way Home Assistant would; returns the entities that changed."""
     if domain == "mpc_heating":
         return []                       # "plan again": the caller does that anyway
     if not isinstance(data, dict):
@@ -121,48 +89,22 @@ def apply_call(controls, domain, service, data):
     changed = []
     for entity in ids:
         kind = entity.split(".")[0] if isinstance(entity, str) else ""
-        if entity not in controls or domain not in (kind, "homeassistant") and (kind, domain) != ("switch", "input_boolean"):
+        if entity not in state or domain not in (kind, "homeassistant") and (kind, domain) != ("switch", "input_boolean"):
             raise CallError(f"{entity} is not a {domain} of this house")
-        old, attrs = controls[entity]
-        if kind == "select" and service == "select_option":
-            new = data.get("option")
-            if new not in attrs["options"]:
-                raise CallError(f"{entity} has no option {new!r}")
-        elif kind == "number" and service == "set_value":
-            try:
-                new = float(data.get("value"))
-            except (TypeError, ValueError):
-                raise CallError(f"{entity} needs a number") from None
-            if not attrs["min"] <= new <= attrs["max"]:
-                raise CallError(f"{entity} must be between {attrs['min']} and {attrs['max']}")
+        old, attrs = state[entity]
+        given = {"select": ("select_option", "option"), "number": ("set_value", "value"), "time": ("set_value", "time")}.get(kind)
+        if given and service == given[0]:
+            new = data.get(given[1])
         elif kind == "switch" and service in ("turn_on", "turn_off", "toggle"):
             new = {"turn_on": "on", "turn_off": "off"}.get(service, "off" if old == "on" else "on")
-        elif kind == "time" and service == "set_value":
-            new = str(data.get("time"))
-            try:
-                time.strptime(new, "%H:%M:%S" if new.count(":") == 2 else "%H:%M")
-            except ValueError:
-                raise CallError(f"{entity} needs a time like 07:30") from None
         else:
             raise CallError(f"{domain}.{service} is not possible here")
-        controls[entity] = [new, attrs]
+        try:
+            state[entity] = [controls.check(entity, new), attrs]
+        except controls.ControlError as err:
+            raise CallError(str(err)) from None
         changed.append(entity)
     return changed
-
-
-def clean(o):
-    """NaN and infinity are not JSON: a page gets null instead."""
-    if isinstance(o, float):
-        return o if math.isfinite(o) else None
-    if isinstance(o, np.generic):
-        return clean(o.item())
-    if isinstance(o, np.ndarray):
-        return clean(o.tolist())
-    if isinstance(o, dict):
-        return {str(k): clean(v) for k, v in o.items()}
-    if isinstance(o, (list, tuple)):
-        return [clean(v) for v in o]
-    return o
 
 
 def world(days, seed, scenario=None, house=None):
@@ -254,7 +196,7 @@ class Meter:
 
 class LocalHouse:
     def __init__(self, seed=20261213, scenario=None, lang="en", days=DAYS, history=HISTORY, controls=None, house=None,
-                 start=None, Y=None, building=House):
+                 start=None, Y=None, building=House, learns=False):
         self.house = house = house or houses.example(lang)
         # midnight on 1 January where the user is, so that noon in the simulation is noon on the clock
         self.start = time.mktime((2026, 1, 1, 0, 0, 0, 0, 0, -1)) if start is None else float(start)
@@ -270,6 +212,8 @@ class LocalHouse:
             sensors.pop("solcast_now")
         self.eng = R.ReplayEngine(sensors, outlook=True, house=house)
         self.eng.t0 = self.start
+        if house["battery_kwh"]:
+            self.eng.cfg["extras"] = {**self.eng.cfg.get("extras", {}), "battery": {"power": "number.battery_charge_power", "actual": "sensor.battery_power"}}
         self.thermal = building(self.eng, STEP_S)
         # The model HeatMind starts with is this house a few percent off, as after a nightly fit. Without
         # this mark the engine would (rightly) refuse to steer on a model that was never fitted.
@@ -279,10 +223,13 @@ class LocalHouse:
         self.controls = {e: v for e, v in copy.deepcopy({**CONTROLS, **(controls or {})}).items() if not (
             e.startswith(PREF) or "_battery_" in e and not house["battery_kwh"] or "_ev_" in e and not house["car_kwh"])}
         for zone in self.eng.house["zones"]:
-            self.controls[PREF + zone["id"]] = (controls or {}).get(PREF + zone["id"]) or _number(0, 0, 25, .5, "°C")   # 0 = no preference
+            self.controls[PREF + zone["id"]] = (controls or {}).get(PREF + zone["id"]) or [0.0, dict(PREF_ATTRS)]   # 0 = no preference
         self.phases = houses.car_wiring(house)[0]
         self.mpc, self.base = Meter(house), Meter(house)
         self.k, self.out, self.history, self.cycle_s = 0, None, history, 0.0
+        # HeatMind learns here as in a real house: from what the sensors measured, every night
+        self.memory = Memory(self.eng) if learns else None
+        self.fitter, self.fit_due, self.asleep = Fitter(self.eng, self.memory) if learns else None, None, False
         self.zero = {kind: dict(self.thermal.cumulative[kind]) for kind in ("base", "mpc")}
         self.realized, self.again, self.log = None, 0, []
 
@@ -321,16 +268,35 @@ class LocalHouse:
             table["sensor.pv_power"] = R.S("sensor.pv_power", f"{pv:.0f}", unit_of_measurement="W")
         if self.house["battery_kwh"]:
             table["sensor.battery_power"] = R.S("sensor.battery_power", f"{m.bat_w:.0f}", unit_of_measurement="W")
+            table["number.battery_charge_power"] = R.S("number.battery_charge_power", f"{m.bat_w:.0f}", unit_of_measurement="W")
             table["sensor.battery_soc"] = R.S("sensor.battery_soc", f"{m.soc * 100:.1f}", unit_of_measurement="%")
         if self.house["car_kwh"]:
             table["sensor.ev_soc"] = R.S("sensor.ev_soc", f"{m.ev * 100:.1f}", unit_of_measurement="%")
             table["sensor.ev_charger_power"] = R.S("sensor.ev_charger_power", f"{m.ev_w if home else 0:.0f}", unit_of_measurement="W")
             table["binary_sensor.ev_connected"] = R.S("binary_sensor.ev_connected", "on" if home else "off")
         if self.realized:
+            for zone in self.eng.house["zones"]:
+                table[zone["climate"]].attributes["hvac_action"] = "heating" if self.thermal.calling.get(zone["name"]) else "idle"
             table["sensor.heat_pump_capacity"].state = f"{max(self.realized['mpc']['q'], 0.0) / 1000:.2f}"      # kW it gives now
             grid = self.realized["mpc"]["hp_el_w"] + float(Y["base"][k]) + (m.ev_w if home else 0.0) + m.bat_w - pv
             table["sensor.grid_import_power"].state = f"{grid:.0f}"
         self.eng.set_states(table)
+        if k % 4 == 0 or not self.eng._weather_daily:
+            self.eng._weather_daily = {"weather.forecast_home": (self.now(), self.days_ahead())}
+
+    def days_ahead(self, days=8):
+        """The weather of the coming days, warmest and coldest hour. Like a real forecast it knows less of a day
+        further away and then leans on what is usual for the time of year."""
+        t, T = self._local(), self.Y["t_out"]
+        first, out = self.k - (t.tm_hour * 4 + t.tm_min // 15), []
+        usual = float(np.mean(T[max(0, self.k - 5 * 96):self.k + 6 * 96]))
+        for d in range(days):
+            a = min(max(first + d * 96, 0), self.Y["n"] - 96)
+            day, sure = T[a:a + 96], math.exp(-d / 6.0)
+            lean = (1 - sure) * (usual - float(day.mean()))
+            out.append({"datetime": time.strftime("%Y-%m-%dT12:00:00+00:00", time.gmtime(self.start + (a + 48) * STEP_S)),
+                        "temperature": round(float(day.max()) + lean, 1), "templow": round(float(day.min()) + lean, 1)})
+        return out
 
     # ------------------------------------------------------------------ one quarter of an hour
     def plan(self):
@@ -350,9 +316,12 @@ class LocalHouse:
     def advance(self):
         """Carry the plan out for a quarter and let the house and its twin answer."""
         k, Y, out = self.k, self.Y, self.out
-        active, home, price = self._on("switch.mpc_heating_active"), self.car_home(), float(Y["price"][k])
+        active, home, price = self._on("switch.mpc_heating_active") and not self.asleep, self.car_home(), float(Y["price"][k])
         self.thermal.passive = not active                     # switched off: the normal schedule, as the twin has
+        was = dict(zip(self.thermal.room_names, map(float, self.thermal.x["mpc"])))
+        full = (self.mpc.soc, self.mpc.ev)
         self.realized = real = self.thermal.step(out, Y, k, price)
+        valves = self.thermal.valves()
         load, pv = float(Y["base"][k]), float(Y["solar"][k])
         for who, kind in ((self.base, "base"), (self.mpc, "mpc")):
             hp = real[kind]["hp_el_w"]
@@ -375,8 +344,92 @@ class LocalHouse:
         if self.house["car_kwh"]:
             trip = self.driven(k, home)
             self.mpc.ev, self.base.ev = (max(min(.05, w.ev), w.ev - trip) for w in (self.mpc, self.base))
+        if self.memory:
+            sensors = {"t_out": float(Y["t_out"][k]), "price": price, "internal_gains": load, "ventilation": self.house["vent_m3h"]}
+            sensors.update({"solcast_now": pv} if self.house["pv_kwp"] else {})
+            sensors.update({"battery_soc": full[0] * 100.0} if self.house["battery_kwh"] else {})
+            sensors.update({"ev_power": self.mpc.ev_w, "ev_soc": full[1] * 100.0} if self.house["car_kwh"] else {})
+            self.memory.note(self.now(), {**real["mpc"], "T": was}, valves, sensors)
         self.k, self.again = self.k + 1, 0
         self._log(price, float(Y["t_out"][k]))
+
+    # ------------------------------------------------------------------ what HeatMind learns here
+    def learn(self):
+        """Before every plan: a fresh week now and then, a fit every night. True when a fit was taken in."""
+        if not self.memory:
+            return False
+        if self.k % WEEK_EVERY == 0:
+            self.memory.refresh(self.now())
+        t = self._local()
+        if self._refit():
+            self.fitter.start(self._refit(take=True), self.now())
+        if (t.tm_hour, t.tm_min) == FIT_AT and self.fitter.start("nacht", self.now()):
+            self.fit_due = self.k + FIT_TAKES                # always the same moment, however fast this computer is
+        return self.fitted()
+
+    def _refit(self, take=False):
+        """The fit that the end of a learning period asks for."""
+        reason = getattr(self.eng, "_refit_pending", None)
+        if take:
+            self.eng._refit_pending = None
+        return None if self.fitter.busy else reason
+
+    def fitted(self):
+        """Take in a fit that is ready."""
+        if not self.fitter or self.fit_due is not None and self.k < self.fit_due:
+            return False
+        wait, self.fit_due = self.fit_due is not None, None
+        return self.fitter.done(wait)
+
+    def call(self, domain, service, data):
+        """A control, an action or a command from a page. Raises CallError when this house does not have it."""
+        if not isinstance(data, dict):
+            raise CallError("data must be an object")
+        act, now = self.eng._act, self.now()
+        what = data.get("cmd") if domain == "event" else service
+        if domain not in ("mpc_heating", "event"):
+            return apply_call(self.controls, domain, service, data)
+        if domain == "event" and service != "mpc_command":
+            raise CallError("this house has no appliances with a power meter of their own")
+        if what == "refresh":
+            pass
+        elif what == "outlook_now":
+            act["outlook_t"] = 0.0
+        elif what in ("fit_now", "refit"):
+            if not self.fitter:
+                raise CallError("this house does not learn")
+            if not self.fitter.start("handmatig" if what == "fit_now" else "dashboard", now):
+                raise CallError("a fit is already running")
+        elif what in ("restore", "restore_model"):
+            if not self.eng._restore_apply():
+                raise CallError("there is no earlier model yet")
+            self.eng._track["last_command"] = {"cmd": "restore", "t": int(now)}
+        elif what in ("learn_on", "learn_off"):
+            if what == "learn_on" and not .5 <= _finite(data.get("days", 3), "days") <= 14:
+                raise CallError("days must be between 0.5 and 14")
+            self.eng._learn_session(what, float(data.get("days", 3)))
+        elif what == "clear_override":
+            if data.get("zone"):
+                act.setdefault("overrides", {}).pop(data["zone"], None)
+            else:
+                act["overrides"] = {}
+        elif what == "presence_control":
+            if data.get("away"):
+                hours = _finite(data.get("away_hours", self.controls["number.mpc_heating_away_hours"][0]), "away_hours")
+                if not .5 <= hours <= 720:
+                    raise CallError("away_hours must be between 0.5 and 720")
+                act["presence_away_until"] = now + hours * 3600
+            elif data.get("away") is not None:
+                act.pop("presence_away_until", None)
+            if data.get("predict") is not None:
+                act["presence_predict"] = bool(data["predict"])
+            if data.get("away_k") is not None:
+                apply_call(self.controls, "number", "set_value", {"entity_id": "number.mpc_heating_away_k", "value": data["away_k"]})
+        elif what == "discover_house":
+            raise CallError("nothing to look for: this house is simulated, change its rooms on the House page")
+        else:
+            raise CallError(f"{domain}.{what} is not possible here")
+        return []
 
     def _log(self, price, t_out):
         """One row per quarter for the comparison, the last seven days."""
@@ -412,12 +465,23 @@ class LocalHouse:
     def warm_up(self, clk):
         """The two days before the start: the same house and engine, without searching for plans."""
         self.eng.scout = True
-        for _ in range(self.history):
+        day = {}                                              # the first days, planned once for every hour of the day
+        self.asleep = self.memory is not None
+        while self.asleep and self.k < self.history - HISTORY:
+            clk["t"], hour = self.now(), self._local().tm_hour
+            day[hour] = self.out = day.get(hour) or self.plan()
+            self.advance()
+        self.asleep = False
+        if self.memory:
+            self.eng.new_day()
+        for _ in range(self.history - self.k):
             clk["t"] = self.now()
             self.plan()
             self.record()
             self.advance()
         self.eng.scout = False
+        if self.memory:
+            self.memory.refresh(self.now())
         self.part()
 
     @property
@@ -428,21 +492,7 @@ class LocalHouse:
     def files(self, next_in_s=STEP_S):
         """{file name: contents} for this moment."""
         eng, out, active, at = self.eng, self.out, self._on("switch.mpc_heating_active"), self.now() + self.again
-        live = eng.build_live(active, next_cycle_in_s=next_in_s) or {}
-        measured = out.get("measured") or {}
-        sensor = {u["id"]: u.get("sensor") for u in eng.house.get("uncontrolled", [])}
-        layout = [{"id": r["id"], "name": r["name"], "floor": r["floor"], "controlled": r["controlled"],
-                   "temp": measured.get(r["name"]), "entity": r.get("climate") or sensor.get(r["id"])}
-                  for r in eng.house["rooms"]]
-        data = {"plan": out, "live": live, "layout": layout, "wrote": {"wrote": active}, "cycles": None}
-        mpc = publish.mpc_json_payload(data, eng.cfg, active, now=at, params=eng._p, track=eng._track,
-                                       ring=eng._act.get("past_ring"), events=eng._act.get("events"), source=SOURCE)
-        states = {e: {"entity_id": e, "state": s.state, "attributes": s.attributes} for e, s in eng.table.items()}
-        states["sensor.mpc_heating_status"] = {
-            "entity_id": "sensor.mpc_heating_status", "state": "active" if active else "shadow",
-            "attributes": {"api": mpc["api"], "health": out.get("health"), "layout": layout, "source": SOURCE}}
-        return {"mpc.json": clean(mpc), "live.json": clean(publish.live_json_payload(data, active, now=at, source=SOURCE)),
-                "states.json": clean(states), "twin.json": clean(self.twin_file())}
+        return {**run_pages.files(eng, out, active, at, next_in_s, SOURCE), "twin.json": clean(self.twin_file())}
 
     def twin(self):
         """With and without HeatMind since the start: the same weather, people and prices.
@@ -481,7 +531,7 @@ def write_json(path, obj):
     os.replace(tmp, path)
 
 
-def serve(out_dir, speed=900.0, lang="en", seed=20261213, scenario=None, stdin=sys.stdin, days=DAYS, history=HISTORY,
+def serve(out_dir, speed=900.0, lang="en", seed=20261213, scenario=None, stdin=sys.stdin, days=DAYS, history=LEAD + HISTORY,
           house_file=None):
     """Run the house until ``stdin`` closes."""
     os.makedirs(out_dir, exist_ok=True)
@@ -506,7 +556,7 @@ def serve(out_dir, speed=900.0, lang="en", seed=20261213, scenario=None, stdin=s
         write_json(os.path.join(out_dir, "status.json"), clean({
             "state": state, "rev": rev, "t": house.now() + house.again, "at": REAL_TIME(), "speed": speed, "step_s": STEP_S,
             "cycle_s": round(house.cycle_s, 2), "seed": house.seed, "scenario": house.scenario, "lang": lang,
-            "born": born, "twin": house.twin(), "error": error,
+            "born": born, "twin": house.twin(), "error": error, "fitting": house.fitter.busy,
             "house": {"id": house.house["id"], "name": house.house["name"], "source": house.house["source"],
                       "battery": bool(house.house["battery_kwh"]), "car": bool(house.house["car_kwh"])}}))
 
@@ -521,7 +571,7 @@ def serve(out_dir, speed=900.0, lang="en", seed=20261213, scenario=None, stdin=s
             nonlocal house, born
             born += 1
             chosen = houses.load(house_file) if house_file else None
-            house = LocalHouse(seed, scenario, lang, days, history, controls, chosen)
+            house = LocalHouse(seed, scenario, lang, days, history, controls, chosen, learns=True)
             write_json(os.path.join(out_dir, "house_now.json"), house.house)     # for the library: the chosen one can change meanwhile
             status("starting")
             house.warm_up(clk)
@@ -533,13 +583,20 @@ def serve(out_dir, speed=900.0, lang="en", seed=20261213, scenario=None, stdin=s
         due = time.monotonic() + (STEP_S / speed if speed else 0.0)
         while True:
             try:
-                msg = inbox.get(timeout=max(0.0, due - time.monotonic()) if speed else None)
+                rest = due - time.monotonic() if speed else math.inf
+                msg = inbox.get(timeout=max(0.0, min(rest, .3)) if house.fitter.busy else max(0.0, rest) if speed else None)
             except queue.Empty:
+                if not speed or time.monotonic() < due:              # waiting for a fit that somebody asked for
+                    if house.fitted():
+                        house.replan()
+                        publish_now()
+                    continue
                 house.record()
                 house.advance()
                 if house.over:
                     build(house.controls)
                 clk["t"] = house.now()
+                house.learn()
                 house.plan()
                 publish_now()
                 due = max(due + STEP_S / speed, time.monotonic())        # never pile up when planning is slower
@@ -551,7 +608,7 @@ def serve(out_dir, speed=900.0, lang="en", seed=20261213, scenario=None, stdin=s
                 error = None
                 if msg.get("cmd") == "call":
                     try:
-                        apply_call(house.controls, str(msg.get("domain")), str(msg.get("service")), msg.get("data") or {})
+                        house.call(str(msg.get("domain")), str(msg.get("service")), msg.get("data") or {})
                         replan = True
                     except CallError as err:
                         error = str(err)

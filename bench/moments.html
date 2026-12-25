@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HeatMind pages of a run</title>
+<!-- HeatMind's own pages at a moment of a replay: the same page as in Home Assistant, on the files the replay kept (bench/run_pages.py). -->
+<style>
+  :root{color-scheme:dark;--bg:#1c2630;--panel:#232f3b;--line:#33404d;--txt:#eef2f6;--dim:#9fb0c0;--accent:#ff8c42;--on-accent:#1c2630}
+  *{box-sizing:border-box} [hidden]{display:none!important} html,body{height:100%;margin:0}
+  body{display:grid;grid-template-rows:auto minmax(0,1fr);background:var(--bg);color:var(--txt);font:14px/1.45 Figtree,Roboto,"Segoe UI",system-ui,sans-serif;overflow:hidden}
+  button,input{font:inherit;color:inherit} :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  #balk{display:flex;align-items:center;gap:8px 14px;flex-wrap:wrap;padding:7px 16px;border-bottom:1px solid var(--line);background:var(--panel);min-height:52px}
+  #balk b{font-variant-numeric:tabular-nums;font-weight:600;min-width:17ch} #balk input{flex:1 1 220px;accent-color:var(--accent);min-height:36px}
+  .btn{background:transparent;border:1px solid var(--line);border-radius:18px;padding:0 12px;min-height:36px;min-width:38px;cursor:pointer} .btn:hover:not(:disabled){border-color:var(--accent)} .btn:disabled{opacity:.45;cursor:default}
+  .btn[aria-pressed=true]{background:var(--accent);border-color:var(--accent);color:var(--on-accent);font-weight:600}
+  #uitleg{color:var(--dim);flex-basis:100%;margin:0;font-size:13px}
+  #vak{position:relative;min-height:0;height:auto!important;padding:0!important} #vak>iframe{position:absolute;inset:0;width:100%!important;height:100%!important;border:0} #vak>.uit{visibility:hidden;pointer-events:none}
+  #leeg{position:absolute;inset:0;display:grid;place-content:center;text-align:center;padding:24px;color:var(--dim)} #leeg p{max-width:58ch;margin:0}
+</style>
+</head>
+<body>
+<home-assistant hidden></home-assistant>
+<div id="balk">
+  <span role="group" id="keuze"></span>
+  <button class="btn" type="button" id="terug">‹</button><input id="wanneer" type="range" min="0" max="0" step="1" value="0"><button class="btn" type="button" id="verder">›</button>
+  <b id="klok" role="status"></b>
+  <p id="uitleg"></p>
+</div>
+<div id="vak"><div id="leeg"><p id="waarom" role="status"></p></div></div>
+<script src="/app/heatmind-dashboard.js"></script>
+<script>
+"use strict";
+(() => {
+  const $ = id => document.getElementById(id), query = new URLSearchParams(location.search), test = /^[0-9a-f]{16}$/.exec(query.get("test") || "")?.[0] || "";
+  let kept = ""; try { kept = localStorage.getItem("heatmind_lang") || ""; } catch (e) { /* private mode */ }
+  const lang = (query.get("lang") || kept || navigator.language || "en").toLowerCase().startsWith("nl") ? "nl" : "en", T = (en, nl) => lang === "nl" ? nl : en;
+  document.documentElement.lang = lang;
+  const json = async path => { const r = await fetch(path, { cache: "no-store" }), j = await r.json(); if (!r.ok) throw new Error(j.error || "HTTP " + r.status); return j; };
+  const PAGES = window.__HEATMAMD_PAGES || null, clock = new Intl.DateTimeFormat(lang, { weekday: "short", day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  let list = [], at = -1, follow = true, page = "mpc", run = null, busy = false;
+  const el = document.querySelector("home-assistant"), refuse = async () => { throw new Error(T("This is a moment of a test: nothing changes here. Set goals and controls on the Goals tab", "Dit is een moment uit een proef: hier verandert niets. Doelen en bediening stel je in op het tabblad Goals")); };
+  const hass = states => ({ states, language: lang, locale: { language: lang }, config: { currency: "EUR" }, user: { name: "" }, callService: refuse, callWS: refuse });
+  el.hass = hass({});
+  const base = () => `/moments/${test || "now"}/${list[at].k}/`;
+  window.HM_NOW = () => at < 0 ? Date.now() : list[at].t * 1000;
+  window.HM_FILE = url => typeof url === "string" && at >= 0 ? url.replace(/^\/local\/house\//, base()) : url;
+  // the page runs on the clock of the moment, and what it asks of /local/house/ is what the replay kept of that moment
+  const HEAD = "<script>(()=>{const R=Date,n=()=>parent.HM_NOW();function D(...a){return new.target?Reflect.construct(R,a.length?a:[n()],new.target):new D().toString()}D.prototype=R.prototype;D.now=n;D.parse=R.parse;D.UTC=R.UTC;window.Date=D;const f=window.fetch;window.fetch=(u,o)=>f.call(window,parent.HM_FILE(u),o)})()<\/script>";
+  const frames = {};
+  function frame() {
+    if (!frames[page]) {
+      const f = document.createElement("iframe"); f.title = page === "mpc" ? T("Control", "Regeling") : "Diorama"; f.srcdoc = `<base href="/local/house/">` + PAGES[page].replace(/<head>/i, m => m + HEAD); $("vak").prepend(f); frames[page] = f;
+    } else { const w = frames[page].contentWindow; try { if (page === "mpc") w.load(); else w.HM_DIO.app.poll(); } catch (e) { /* the page is still starting */ } }
+    for (const name in frames) frames[name].classList.toggle("uit", name !== page);
+  }
+  async function show(i) {
+    if (!list[i]) return; const moment = list[i];
+    try { const states = await json(`/moments/${test || "now"}/${moment.k}/states.json`); if (list[i] !== moment) return; at = i; el.hass = hass(states); } catch (e) { say(e.message); return; }
+    $("wanneer").value = i; $("klok").textContent = clock.format(new Date(moment.t * 1000)); $("wanneer").setAttribute("aria-valuetext", $("klok").textContent);
+    $("terug").disabled = i === 0; $("verder").disabled = i === list.length - 1; frame();
+  }
+  function say(text) { $("leeg").hidden = !text; $("waarom").textContent = text || ""; for (const name in frames) if (text) frames[name].classList.add("uit"); }
+  async function look() {
+    if (busy) return; busy = true;
+    try {
+      const answer = await json("/api/moments" + (test ? "?test=" + test : ""));
+      if (answer.run !== run) { run = answer.run; at = -1; follow = true; for (const name in frames) { frames[name].remove(); delete frames[name]; } }
+      const grown = answer.moments.length !== list.length || at < 0; list = answer.moments;
+      $("wanneer").max = Math.max(0, list.length - 1); for (const id of ["wanneer", "terug", "verder"]) $(id).disabled = !list.length;
+      if (!PAGES) say(T("The HeatMind pages are missing. Get them once with: moprecont-app --get-pages", "De HeatMind-pagina's ontbreken. Haal ze eenmalig op met: moprecont-app --get-pages"));
+      else if (!list.length) say(test ? T("This test kept nothing for these pages. It was made with an older version, or it comes from someone else.", "Deze proef heeft voor deze pagina's niets bewaard. Hij is met een oudere versie gemaakt of komt van iemand anders.")
+        : answer.running ? T("The first moment is on its way.", "Het eerste moment komt eraan.") : T("There is no run yet. Start one with “New run”.", "Er is nog geen proef. Start er een met “New run”."));
+      else { say(""); if (grown) await show(follow || at < 0 ? list.length - 1 : at); }
+      if (!test) setTimeout(look, 4000);
+    } catch (e) { say(e.message); if (!test) setTimeout(look, 8000); }
+    busy = false;
+  }
+  const go = i => { follow = i === list.length - 1; return show(i); };
+  $("terug").onclick = () => go(at - 1); $("verder").onclick = () => go(at + 1); $("wanneer").oninput = e => go(Number(e.target.value));
+  $("terug").setAttribute("aria-label", T("Previous moment", "Vorig moment")); $("verder").setAttribute("aria-label", T("Next moment", "Volgend moment")); $("wanneer").setAttribute("aria-label", T("Moment of the run", "Moment van de proef"));
+  $("keuze").setAttribute("aria-label", T("Page", "Pagina"));
+  for (const [id, name] of [["mpc", T("Control", "Regeling")], ["diorama", "Diorama"]]) {
+    const b = document.createElement("button"); b.type = "button"; b.className = "btn"; b.textContent = name; b.setAttribute("aria-pressed", String(id === page));
+    b.onclick = () => { page = id; for (const other of $("keuze").children) other.setAttribute("aria-pressed", String(other === b)); if (at >= 0) frame(); }; $("keuze").append(b, " ");
+  }
+  $("uitleg").textContent = T("What HeatMind's own pages would show at that moment, on synthetic data. The plan looks ahead from there; what was really paid is on the Overview tab.", "Wat HeatMinds eigen pagina's op dat moment zouden tonen, met gesimuleerde gegevens. Het plan kijkt vanaf daar vooruit; wat er echt betaald is staat op het tabblad Overview.");
+  window.MOMENTS = { get at() { return at < 0 ? null : list[at]; }, get count() { return list.length; }, go };
+  look();
+})();
+</script>
+</body>
+</html>

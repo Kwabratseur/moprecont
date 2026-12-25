@@ -10,7 +10,7 @@ import json
 import math
 import re
 
-from . import drivers
+from . import controls, drivers
 from .battery import MODES
 from .const import AIR_MODES, CV_MODES
 from .evcharge import MODES as EV_MODES
@@ -338,6 +338,102 @@ def _validate_capability(name, cfg):
     return cfg
 
 
+# HeatMind controls that a case already has a field of its own for: one place per setting.
+OWN_FIELD = {
+    "switch.mpc_heating_preheat": "goals.preheat", "switch.mpc_heating_precool": "goals.precool",
+    "number.mpc_heating_anticipation_hours": "goals.anticipation_h", "switch.mpc_heating_presence_override": "goals.presence",
+    "number.mpc_heating_away_k": "goals.away_k", "number.mpc_heating_away_hours": "goals.away_hours",
+    "switch.mpc_heating_battery_control": "devices.battery.enabled", "select.mpc_heating_battery_mode": "devices.battery.mode",
+    "number.mpc_heating_battery_safety": "devices.battery.safety_pct",
+    "number.mpc_heating_battery_backup_hours": "devices.battery.backup_hours",
+    "number.mpc_heating_battery_reserve_ev": "devices.battery.reserve_ev_kwh",
+    "number.mpc_heating_battery_reserve_flex": "devices.battery.reserve_flex_kwh",
+    "switch.mpc_heating_active": "", "switch.mpc_heating_export_cap": "",       # a replay is a plan, nothing is switched
+}
+
+
+def case_controls():
+    """{entity: definition} of the controls that go into ``goals.controls``."""
+    return {e: what for e, what in controls.ALL.items() if e not in OWN_FIELD and what["group"] not in ("ev", "hot_water")}
+
+
+def _validate_controls(raw, devices):
+    if not isinstance(raw, dict):
+        raise ValueError("goals.controls must be an object")
+    known, out = case_controls(), {}
+    for entity, value in raw.items():
+        if entity not in known:
+            if controls.definition(entity) is None:
+                raise ValueError(f"goals.controls: {str(entity)[:80]} is not a control of HeatMind")
+            own = OWN_FIELD.get(entity) or {"ev": "devices.ev", "hot_water": "devices.dhw"}.get(controls.definition(entity)["group"])
+            where = "goals.setpoints" if entity.startswith(controls.ZONE_PREF) else own
+            raise ValueError(f"goals.controls: {entity} " + (f"belongs in {where}" if where else "does nothing in a replay"))
+        for name, taken in (("cooling", "select.mpc_heating_cv_modus"), ("ventilation", "select.mpc_heating_lucht")):
+            if entity == taken and devices[name]["enabled"]:
+                raise ValueError(f"goals.controls: {entity} belongs in devices.{name} while that device is on")
+        try:
+            out[entity] = controls.check(entity, value)
+        except controls.ControlError as err:
+            raise ValueError(f"goals.controls: {err}") from None
+    return out
+
+
+def _validate_schedules(raw):
+    """{room: [{days, from, until, setpoint}]}: what the thermostat of a room is set to at those times, as with a time
+    program in Home Assistant. Outside them it has the setpoint of the room; the last block that fits counts."""
+    if not isinstance(raw, dict) or len(raw) > 60:
+        raise ValueError("goals.schedules must be an object with a list per room")
+    out = {}
+    for room, blocks in raw.items():
+        if not isinstance(blocks, list) or len(blocks) > 14:
+            raise ValueError(f"goals.schedules.{room} must be a list of at most 14 blocks")
+        for block in blocks:
+            if not isinstance(block, dict) or set(block) != {"days", "from", "until", "setpoint"}:
+                raise ValueError(f"goals.schedules.{room}: a block has days, from, until and setpoint")
+            days = block["days"]
+            if not isinstance(days, list) or len(days) != 7 or any(type(day) is not bool for day in days):
+                raise ValueError(f"goals.schedules.{room}: days must contain seven booleans, Monday first")
+            for key in ("from", "until"):
+                _time(block[key], f"goals.schedules.{room}.{key}")
+            if not 5 <= _number(block["setpoint"], f"schedules.{room}.setpoint", "goals") <= 28:
+                raise ValueError(f"goals.schedules.{room}: the setpoint is outside 5-28")
+        if blocks:
+            out[room] = blocks
+    return out
+
+
+def _validate_curve(raw):
+    """The heating curve of the heat pump without HeatMind: the water temperature at -10 and at 15 degrees outside."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or set(raw) != {"at_minus_10", "at_15"}:
+        raise ValueError("goals.heating_curve must have at_minus_10 and at_15, or be null")
+    out = {key: _number(raw[key], f"heating_curve.{key}", "goals") for key in ("at_minus_10", "at_15")}
+    if not 20 <= out["at_15"] <= out["at_minus_10"] <= 65:
+        raise ValueError("goals.heating_curve: water between 20 and 65 degrees, and not colder at -10 than at 15")
+    return out
+
+
+def curve_supply(case, t_out):
+    """The water temperature of the heating curve at this outdoor temperature, None without one."""
+    curve = case["goals"].get("heating_curve")
+    if not curve:
+        return None
+    share = min(max((15.0 - t_out) / 25.0, 0.0), 1.0)
+    return round(curve["at_15"] + share * (curve["at_minus_10"] - curve["at_15"]), 1)
+
+
+def scheduled(case, room, setpoint, weekday, minute):
+    """What the thermostat of ``room`` is set to: ``setpoint``, or what its time program says now."""
+    for block in (case["goals"].get("schedules") or {}).get(room) or []:
+        begin, end = (int(block[key][:2]) * 60 + int(block[key][3:5]) for key in ("from", "until"))
+        inside = block["days"][weekday] and begin <= minute < end if begin < end else \
+            block["days"][weekday] and minute >= begin or block["days"][weekday - 1] and minute < end      # past midnight
+        if inside:
+            setpoint = block["setpoint"]
+    return setpoint
+
+
 def _validate(case):
     if type(case.get("schema_version")) is not int or case["schema_version"] != SCHEMA_VERSION:
         raise ValueError(f"schema_version must be {SCHEMA_VERSION}")
@@ -352,6 +448,13 @@ def _validate(case):
         raise ValueError("goals.setpoints must be an object")
     if "anticipation_h" in case["goals"] and not 0 <= _number(case["goals"]["anticipation_h"], "anticipation_h", "goals") <= 120:
         raise ValueError("goals.anticipation_h is outside 0-120")
+    if "schedules" in case["goals"]:
+        case["goals"]["schedules"] = _validate_schedules(case["goals"]["schedules"])
+    if "heating_curve" in case["goals"]:
+        case["goals"]["heating_curve"] = _validate_curve(case["goals"]["heating_curve"])
+    learn = case["goals"].get("learn_days", 0)
+    if type(learn) is not int or not 0 <= learn <= 30:
+        raise ValueError("goals.learn_days must be a whole number of days between 0 (never) and 30")
     devices = case.get("devices")
     if not isinstance(devices, dict) or set(devices) != set(DEVICE_DEFAULTS):
         raise ValueError("devices must contain only battery, ev, dhw, ventilation, cooling and blinds in schema v1")
@@ -424,6 +527,11 @@ def _validate(case):
             raise ValueError(f"ev.{key} is outside -10..10")
     for name in CAPABILITY_DEFAULTS:
         _validate_capability(name, devices[name])
+    if "controls" in case["goals"]:
+        case["goals"]["controls"] = _validate_controls(case["goals"]["controls"], devices)
+    for key in ("controls", "schedules", "heating_curve", "learn_days"):
+        if key in case["goals"] and not case["goals"][key]:
+            del case["goals"][key]                 # nothing set is the same case as before these existed
     return case
 
 

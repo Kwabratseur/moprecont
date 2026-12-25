@@ -102,7 +102,7 @@ def test_calls_change_controls_like_home_assistant():
     call("switch", "toggle", "switch.mpc_heating_preheat")
     call("time", "set_value", "time.mpc_heating_ev_ready", time="06:45")
     assert [c[e][0] for e in ("select.mpc_heating_profiel", "number.mpc_heating_offset", "switch.mpc_heating_preheat",
-                              "time.mpc_heating_ev_ready")] == ["Zuinig", -0.5, "on", "06:45"]
+                              "time.mpc_heating_ev_ready")] == ["Zuinig", -0.5, "on", "06:45:00"]
     assert lh.apply_call(c, "mpc_heating", "refresh", {}) == []
 
 
@@ -123,6 +123,105 @@ def test_a_wrong_call_changes_nothing(domain, service, data):
     with pytest.raises(lh.CallError):
         lh.apply_call(c, domain, service, data)
     assert c == lh.CONTROLS
+
+
+@pytest.fixture(scope="module")
+def learned():
+    """A house as the app starts it: eight days of memory, two of them planned by HeatMind."""
+    h = lh.LocalHouse(days=14, history=lh.LEAD + lh.HISTORY, learns=True)
+    with replay.sim_clock() as clk:
+        h.warm_up(clk)
+        clk["t"] = h.now()
+        h.plan()
+        yield h
+
+
+def test_a_fit_learns_the_building_from_its_sensors_and_can_be_undone(learned):
+    h, eng = learned, learned.eng
+    assert eng._week and "steps" not in (eng._track.get("fit_last") or {})
+    with pytest.raises(lh.CallError, match="no earlier model"):
+        h.call("mpc_heating", "restore_model", {})
+    before = json.dumps(lh.clean(eng._p), sort_keys=True)
+    h.call("mpc_heating", "fit_now", {})
+    with pytest.raises(lh.CallError, match="already running"):
+        h.call("event", "mpc_command", {"cmd": "refit"})
+    assert h.fitter.done(wait=True)
+    fit = eng._track["fit_last"]
+    assert fit["accepted"] and fit["val_new"] < fit["val_old"] and fit["reason"] == "handmatig" and fit["plant_info"]["usable"] > 400
+    after = json.dumps(lh.clean(eng._p), sort_keys=True)
+    assert after != before
+    h.call("event", "mpc_command", {"cmd": "restore"})
+    assert json.dumps(lh.clean(eng._p), sort_keys=True) == before and eng._track["last_command"]["cmd"] == "restore"
+    h.plan()
+    mpc = h.files()["mpc.json"]
+    assert mpc["model"] and mpc["network"]["nodes"] and mpc["learning"]["fits"]
+
+
+def test_a_learning_period_and_being_away(learned):
+    h, act = learned, learned.eng._act
+    h.call("mpc_heating", "learn_on", {"days": 3})
+    h.plan()                                                  # the process plans again after every change
+    assert h.files()["mpc.json"]["learning"]["active"]
+    h.call("event", "mpc_command", {"cmd": "learn_off"})
+    h.plan()
+    assert not h.files()["mpc.json"]["learning"]["active"]
+    h.call("mpc_heating", "presence_control", {"away": True, "away_hours": 8, "away_k": 3})
+    assert act["presence_away_until"] == h.now() + 8 * 3600 and h.controls["number.mpc_heating_away_k"][0] == 3
+    cool = h.plan()["setpoints"]
+    h.call("mpc_heating", "presence_control", {"away": False})
+    warm = h.plan()["setpoints"]
+    assert "presence_away_until" not in act and sum(cool.values()) < sum(warm.values())
+    act["overrides"] = {"z1": 1, "z2": 1}
+    h.call("mpc_heating", "clear_override", {"zone": "z1"})
+    assert act["overrides"] == {"z2": 1}
+    h.call("mpc_heating", "clear_override", {})
+    assert act["overrides"] == {}
+
+
+@pytest.mark.parametrize("domain,service,data,why", [
+    ("mpc_heating", "learn_on", {"days": 0}, "between 0.5 and 14"), ("mpc_heating", "learn_on", {"days": "x"}, "days"),
+    ("mpc_heating", "presence_control", {"away": True, "away_hours": 9999}, "away_hours"), ("mpc_heating", "discover_house", {}, "simulated"),
+    ("mpc_heating", "import_state", {}, "not possible"), ("event", "mpc_corr", {}, "no appliances"), ("mpc_heating", "refresh", [], "object")])
+def test_an_action_this_house_does_not_have_is_said(learned, domain, service, data, why):
+    with pytest.raises(lh.CallError, match=why):
+        learned.call(domain, service, data)
+
+
+def test_a_house_without_a_memory_does_not_learn(house):
+    with pytest.raises(lh.CallError, match="does not learn"):
+        house.call("mpc_heating", "fit_now", {})
+
+
+def test_the_memory_holds_what_sensors_see_and_forgets(learned):
+    from bench.house_memory import DAYS, Memory
+    kept = learned.memory.rows
+    climate = learned.eng.house["zones"][0]["climate"]
+    assert {row[2]["hvac_action"] for row in kept[climate]} == {"heating", "idle"}
+    short = Memory(learned.eng)
+    for quarter in range(20 * 96):
+        short._put(quarter * 900, "sensor.x", 1.0)
+    assert (DAYS + 1) * 96 <= len(short.rows["sensor.x"]) <= (DAYS + 2) * 96 + 1
+
+
+def test_thermostats_ask_for_as_much_time_as_the_heat_takes(learned):
+    """A room that gets a quarter of what its radiator can give shows an open valve a quarter of the time."""
+    import copy
+    t = copy.deepcopy(learned.thermal)
+    t.owed, share = {}, .25
+    full = [float(t.plant["UA"][i]) * max(float(t.last["mpc"]["Tw"].mean()) - float(t.x["mpc"][i]), 1.0) for i in range(len(t.zone_names))]
+    for i, most in enumerate(full):
+        t.last["mpc"]["Q"][:, i] = share * most
+    opened = [t.valves()[t.zone_names[0]] for _ in range(40)]
+    assert sum(opened) == 10
+
+
+def test_the_days_ahead_are_known_less_well_the_further_away(learned):
+    h, days = learned, learned.days_ahead()
+    assert len(days) == 8 and all(d["templow"] <= d["temperature"] for d in days)
+    t = h.Y["t_out"]
+    first = h.k - (h._local().tm_hour * 4 + h._local().tm_min // 15)
+    off = [abs(d["temperature"] - float(t[first + i * 96:first + (i + 1) * 96].max())) for i, d in enumerate(days) if first + (i + 1) * 96 <= h.Y["n"]]
+    assert off[0] < .06 and max(off) > 0.1
 
 
 def test_clean_leaves_only_json():

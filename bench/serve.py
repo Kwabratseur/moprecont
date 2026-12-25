@@ -27,7 +27,7 @@ from bench.house_ui import FILES as HOUSE_FILES, HouseBook, HouseRunner
 from bench.library import KEEP_S, Library, LibraryError, now, reason
 from bench.mcp_common import DEFAULT_DATA as MCP_DEFAULT_DATA
 from bench.runtime import replay_command
-from bench import share
+from bench import run_pages, share
 from bench.scenarios import list_scenarios
 from bench.waiting import QueueError, Waiting
 from bench.what_if_ui import WhatIfs
@@ -57,6 +57,7 @@ HOUSES_UI = os.path.join(BENCH, "houses.html")
 LIBRARY_UI = os.path.join(BENCH, "library.html")
 WHATIF_UI = os.path.join(BENCH, "whatif.html")
 SETTINGS_UI = os.path.join(BENCH, "settings.html")
+MOMENTS_UI = os.path.join(BENCH, "moments.html")
 
 
 def dashboard():
@@ -96,7 +97,7 @@ def write_case(case):
 
 def case_response(case):
     out = {"ok": True, "case": case, "goals": simcase.legacy_goals(case),
-           "profiles": simcase.profiles(), "scenarios": list_scenarios()}
+           "profiles": simcase.profiles(), "scenarios": list_scenarios(), "controls": simcase.case_controls()}
     if BOOK is not None and BOOK.chosen():         # without a chosen house the replay has its own four rooms
         house = BOOK.current()
         out["house"] = {"name": house["name"], "battery": bool(house["battery_kwh"]), "car": bool(house["car_kwh"]),
@@ -221,7 +222,7 @@ def what_if_ended(group, jobs, error):
 
 def settings_now():
     ha, slots = HA.status(), SETTINGS.program()["slots"]
-    return {"ha": ha, "ai": SETTINGS.assistants(MCP, BOPTEST.url if mcp_here() else None),
+    return {"ha": {**ha, "last": HA.last() if ha["connected"] else []}, "ai": SETTINGS.assistants(MCP, BOPTEST.url if mcp_here() else None),
             "program": {"slots": slots, "slots_now": WHATIF.slots, "cores": app_settings.cores(), "data": RUNTIME, "version": __version__, "pages": SETTINGS.pages_version(dashboard())}}
 
 
@@ -588,6 +589,7 @@ def start_replay(workers, house=None, name="", own_rooms=False):
             os.remove(path)
         except FileNotFoundError:
             pass
+    run_pages.clear(LIVE + ".pages")
     cmd = replay_command(["--days", str(CTL.days), "--step-s", str(CTL.step_s),
                           "--seed", str(CTL.seed), "--workers", str(workers),
                           "--live", LIVE, "--out", OUT])
@@ -771,6 +773,22 @@ class H(BaseHTTPRequestHandler):
             return self._json({"ok": False, "error": str(exc)}, exc.status)
         return self._json({"ok": True, **result}, code)
 
+    def _moment(self, parts):
+        if len(parts) != 3 or not re.fullmatch(r"\d{1,8}", parts[1]):
+            return self._json({"error": "unknown endpoint"}, 404)
+        try:
+            body = run_pages.read(LIVE + ".pages" if parts[0] == "now" else LIBRARY.pages(parts[0]), int(parts[1]), parts[2])
+        except LibraryError as exc:
+            return self._json({"error": str(exc)}, 404)
+        if body is None:
+            return self._json({"error": "this moment is not kept"}, 404)
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_GET(self):
         if not self._host_ok():
             return self._json({"error": "invalid host"}, 403)
@@ -812,6 +830,16 @@ class H(BaseHTTPRequestHandler):
                                "house": BOOK.current(parse_qs(parsed.query).get("lang", ["en"])[0])})
         if path == "/api/activity":
             return self._json(activity())
+        if path == "/api/moments":                                    # what there is to see on HeatMind's own pages
+            test = parse_qs(parsed.query).get("test", [""])[0]
+            try:
+                folder = LIBRARY.pages(test) if test else LIVE + ".pages"
+            except LibraryError as exc:
+                return self._json({"error": str(exc)}, 404)
+            return self._json({"run": test or CTL.run, "moments": [{"k": k, "t": t} for k, t in run_pages.kept(folder)],
+                               "running": not test and CTL.proc is not None and CTL.proc.poll() is None})
+        if path.startswith("/moments/"):                              # /moments/<now or a test>/<cycle>/mpc.json
+            return self._moment(path[9:].split("/"))
         if path == "/api/library/feed":
             try:
                 return self._file(LIBRARY.feed(parse_qs(parsed.query).get("id", [""])[0]) or "", "application/x-ndjson")
@@ -878,6 +906,7 @@ class H(BaseHTTPRequestHandler):
             "/app/library": (LIBRARY_UI, "text/html; charset=utf-8"),
             "/app/whatif": (WHATIF_UI, "text/html; charset=utf-8"),
             "/app/settings": (SETTINGS_UI, "text/html; charset=utf-8"),
+            "/app/moments": (MOMENTS_UI, "text/html; charset=utf-8"),
             "/app/heatmind-dashboard.js": (dashboard(), "text/javascript; charset=utf-8"),
             "/bench/replay_live.html": (UI, "text/html; charset=utf-8"),
             "/bench/live.jsonl": (LIVE, "application/x-ndjson"),
@@ -894,7 +923,7 @@ class H(BaseHTTPRequestHandler):
             return self._json({"error": "cross-origin or invalid host request"}, 403)
         parsed = urlparse(self.path)
         path = parsed.path
-        if path.startswith(("/api/house/", "/api/houses/", "/api/library/", "/api/whatif/", "/api/queue/", "/api/settings/")) or path in {"/api/ha/connect", "/api/ha/disconnect"}:
+        if path.startswith(("/api/house/", "/api/houses/", "/api/library/", "/api/whatif/", "/api/queue/", "/api/settings/")) or path in {"/api/ha/connect", "/api/ha/disconnect", "/api/ha/control", "/api/ha/call", "/api/ha/command"}:
             try:
                 length = int(self.headers.get("Content-Length") or 0)
                 if not 0 <= length <= (share.MAX_BYTES if path == "/api/library/import" else 65_536):
@@ -906,6 +935,13 @@ class H(BaseHTTPRequestHandler):
                     result = HA.disconnect()
                 elif not isinstance(raw, dict):
                     raise ValueError("JSON object required")
+                elif path == "/api/ha/control":                       # whether the pages may change the real house
+                    result = HA.allow(raw.get("on"))
+                    log_ctl("real_house_controls", on=result["control"])
+                elif path == "/api/ha/call":
+                    result = HA.call(raw.get("domain"), raw.get("service"), raw.get("data", {}))
+                elif path == "/api/ha/command":
+                    result = HA.command(raw.get("event"), raw.get("data", {}))
                 elif path.startswith("/api/houses/"):
                     result = houses_post(path[12:], raw)
                 elif path.startswith("/api/library/"):
