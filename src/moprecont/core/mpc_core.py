@@ -1502,6 +1502,7 @@ DEFAULT_WEIGHTS = dict(PROFILES["Balans"], w_move=0.01, w_move_fan=0.01, w_move_
 TAU_HEAVY_H = 100.0
 AIR_TARGETS = {"Ruim": (800, 1000), "Normaal": (1000, 1200), "Zuinig": (1200, 1400)}     # target, maximum ppm
 ATG_CLASSES = {"I": (2.0, 3.0), "II": (3.0, 4.0), "III": (4.0, 5.0)}                    # +upper, -lower (EN 16798-1)
+COOLED_LIMITS = {"I": 25.5, "II": 26.0, "III": 27.0}     # upper limit of a home that has cooling (EN 16798-1, table for living spaces)
 
 
 def running_mean_outdoor(daily_means):
@@ -1843,6 +1844,8 @@ def optimise(sys, p, plant, x0, d0, inp, sp_base, sup_base, ctx, *,
         out = {"sp": sp, "sup": su}
         if fan:
             f = fan["base"] if base else d["fan"][..., bi]
+            if fan.get("least") is not None:
+                f = np.maximum(f, fan["least"])
             out["fan"] = np.where(np.isnan(fan["fixed"]), f, fan["fixed"])
         if blind:
             b_ = blind["base"] if base else d["blind"][..., bi]

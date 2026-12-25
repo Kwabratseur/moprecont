@@ -2,6 +2,7 @@ import os
 import ssl
 import sys
 import urllib.error
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -126,3 +127,11 @@ def test_a_failed_download_says_what_and_where_from(monkeypatch, tmp_path):
     with pytest.raises(RuntimeError, match="the building bestest_air from raw.githubusercontent.com: certificate verify failed"):
         boptest_env.ensure_fmu("bestest_air", tmp_path)
     assert not [p for p in tmp_path.rglob("*") if p.is_file()]                                # nothing half-done stays behind
+
+
+def test_every_page_and_script_goes_into_the_packages():
+    """A file that is only in the checkout is missing in the installed app, and the page that asks for it stops half way."""
+    root = Path(__file__).resolve().parent.parent
+    build = (root / "tools" / "build_executable.py").read_text(encoding="utf-8")
+    files = [path.name for path in (root / "bench").iterdir() if path.suffix in (".html", ".js")]
+    assert "answers.js" in files and [name for name in files if f"'{name}'" not in build] == []

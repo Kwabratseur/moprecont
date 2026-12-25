@@ -1157,7 +1157,8 @@ class EngineCore:
             sup_base = self._demand_baseline(cfg, sup_base, sps, inp, n)
             ctx, cr = self._plan_ctx(cfg, grid, sps, inp, price)
             if ctx is not None:
-                ctx["term_scale"] = term_scale
+                # in summer nobody wants the heat that is left in the building: valued as in winter, it kept the blinds open
+                ctx["term_scale"] = 0.0 if self._act.get("cool_summer") else term_scale
             init = self._shift_decisions() if getattr(self, "_plan_h", PLAN_H) == plan_h else None
             self._plan_h = plan_h
             plant_run, inp = self._with_storage(cfg, inp, n, grid)
@@ -2134,7 +2135,9 @@ class EngineCore:
             ctx = crit_mod.build_ctx(mc, grid, sp_base, inp, price_s, cr, trm, nmin, band_zone=band_zone,
                                      pv=None if pv is None else np.asarray(pv, float)[:n],
                                      base_load=float(self._base_series(cfg, [time.time()])[0]),
-                                     export=float(cfg.get("export_price", 0.05)))
+                                     export=float(cfg.get("export_price", 0.05)),
+                                     cooled=bool(cool_mod.merge_cooling((cfg.get("extras") or {}).get("cooling"))
+                                                 or split_mod.merge_split((cfg.get("extras") or {}).get("split"))))
             if inp.get("price_gas") is not None:
                 ctx["price_gas"] = np.asarray(inp["price_gas"], float)[:n]
             # heat source per end-use (#27): gas, district heat or a resistive element price the
@@ -2180,7 +2183,8 @@ class EngineCore:
                     fixed_val, until = val, max(float(act.get("fan_guard_until") or 0), now + 1800)
             ctx["fan"] = fan_mod.fan_model(fcfg, grid, ctx["co2"], cr["co2_target"], cur=cur, fixed_val=fixed_val,
                                            fixed_until=until, writes=active and toggle_on,
-                                           fan_fit=self._track.get("fan_fit"))
+                                           fan_fit=self._track.get("fan_fit"), cooling=bool(act.get("cool_summer")))
+            act["fan_least"] = float(ctx["fan"]["base"][0])
         bcfg = blinds_mod.merge_blinds(ex.get("blinds"))
         if bcfg:
             ids = [r["id"] for r in self.house.get("rooms", [])]
@@ -3251,6 +3255,8 @@ class EngineCore:
             opt = getattr(self, "_opt_now", None) or {}
             if opt.get("fan") is not None and toggle_on and why not in ("handmatig gewijzigd",) and not (lvl == 100.0 and why):
                 lvl, why = float(np.asarray(opt["fan"], float)[0]), "MPC-plan (CO2-behoefte)"
+                if lvl > act.get("fan_least", lvl):
+                    why = "MPC-plan (koele buitenlucht)"
                 levels = sorted(float(v) for v in (fcfg.get("levels") or []))
                 if levels:   # the plan is continuous; the unit has fixed levels (ties go up: CO2 first)
                     lvl = min(levels, key=lambda v: (abs(v - lvl), -v))
@@ -3339,6 +3345,11 @@ class EngineCore:
             act["cool_summer"], act["cool_pending"] = summer, pending
             dp = cool_mod.dew_point(self._snum(ccfg.get("t_indoor")), self._snum(ccfg.get("rh_indoor")))
             ccfg["_summer"] = summer
+            # a heat pump that refuses water this warm would keep its old, colder setting: then its own limit counts
+            entity = self._st(ccfg.get("setpoint")) if ccfg.get("setpoint") else None
+            most = _numv((entity.attributes if entity is not None else {}).get("max"))
+            if most is not None:
+                ccfg["supply_max"] = min(float(ccfg["supply_max"]), most)
             ccfg["_zone_ids"] = zone_ids
             if bool(act.get("cool_summer_prev")) != bool(summer) and act.get("cool_summer_prev") is not None:
                 # the season really flipped: event + notification (AppDaemon _season_flipped)
@@ -3349,7 +3360,9 @@ class EngineCore:
                 act.setdefault("notify", []).append(["mpc_summer", "HeatMind: seizoen", txt])
             act["cool_summer_prev"] = bool(summer)
             from .const import ENT_CV_MODUS
-            cv_mode = self._sstate(ccfg.get("cv_modus")) or self._sstate(ENT_CV_MODUS) or "auto"
+            # HeatMind's own choice and a helper somebody made for it: the one that is not on Auto counts
+            chosen = [self._sstate(e) for e in (ccfg.get("cv_modus"), ENT_CV_MODUS)]
+            cv_mode = next((m for m in chosen if m and m.lower() not in ("auto", "unknown", "unavailable")), "Auto")
             sub_ok, fans_ok = cool_mod.sub_dew_allowed(
                 self._sstate(ccfg.get("sub_dew_helper")) == "on",
                 self._sstate(ccfg.get("fans")) if ccfg.get("fans") else False, ccfg.get("fans_min_w", 5.0))
@@ -3360,7 +3373,7 @@ class EngineCore:
                 valves=act.get("cool_valves"), running=bool(act.get("cool_running")),
                 on_t=act.get("cool_on_t", 0.0), off_t=act.get("cool_off_t", 0.0),
                 swaps=act.get("cool_swaps"), sp_base=list(sps),
-                cv_mode=self._sstate(ccfg.get("cv_modus")) or "auto")
+                cv_mode=cv_mode)
             act["cool_valves"] = dec["valves"]
             act["cool_running"] = dec["running"]
             act["cool_swaps"] = dec["swaps"]

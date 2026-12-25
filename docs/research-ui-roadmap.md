@@ -12,7 +12,7 @@ What HeatMind Lab (the app) and its research page get, in the order they are bui
 | 5 | Settings, and an AI assistant that works along | in 1.25.0 |
 | 6 | HeatMind's own pages and controls everywhere, also for the real house | in 1.27.0 |
 | 7 | Devices that answer, in every season | in 1.28.0 |
-| 8 | The same devices in the simulated house of the app | next |
+| 8 | The same devices in the simulated house of the app | in 1.29.0 |
 
 ## Step 0: your own house, or another one
 
@@ -95,8 +95,11 @@ What HeatMind Lab (the app) and its research page get, in the order they are bui
 
 ## Step 8: the same devices in the simulated house of the app
 
-- The house that Diorama, Control and Twin show has rooms, solar panels, a battery and a car. It gets a hot water tank,
-  ventilation, cooling and blinds as well, as things you choose on the page House.
+- The house that Diorama, Control and Twin show can have a hot water tank, a fan, cooling and blinds as well: ticks on
+  the page House. Its own controls for them appear in Diorama and Control, and Twin has one table with what they did
+  with and without HeatMind. A replay in that house has the same devices switched on.
+- **Another month**: the house begins in the month you choose, or in a July with a heatwave or a February with a cold
+  snap, two days after its start. The same choice is there in What if and when a kept period is run again.
 
 ## Agreements
 

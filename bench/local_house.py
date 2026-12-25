@@ -14,7 +14,7 @@ Everything a page needs is written to DIR: ``mpc.json`` and ``live.json`` (see
 
     {"cmd": "call", "domain": "select", "service": "select_option", "data": {...}}
     {"cmd": "speed", "x": 900}            simulated seconds per second, 0 = paused
-    {"cmd": "reset", "seed": 7, "scenario": "official_winter_peak"}
+    {"cmd": "reset", "seed": 7, "scenario": "official_winter_peak", "month": 7, "spell": "heat"}
 
 ``--house FILE`` names the house to live in (see ``bench.houses``); every new start reads that file again,
 and without the file it is the example house.
@@ -51,14 +51,18 @@ BAT_ETA, BAT_MIN = 0.95, 0.10
 REAL_TIME = time.time         # sim_clock replaces time.time while the house runs
 
 
-# What HeatMind creates in Home Assistant, with the values this house starts with. The hot-water tank and the export
-# limit of an inverter are not in this house.
+# What HeatMind creates in Home Assistant, with the values this house starts with. The export limit of an inverter is not
+# in this house, and hot water only when the house has a tank.
 STARTS = {"switch.mpc_heating_active": "on", "switch.mpc_heating_nachtverlaging": "on", "switch.mpc_heating_presence_override": "on",
           "switch.mpc_heating_leermodus_auto": "off", "switch.mpc_heating_preheat": "off", "switch.mpc_heating_precool": "off",
           "number.mpc_heating_nacht_min": 18.5, "number.mpc_heating_felt_weight": .5, "switch.mpc_heating_battery_control": "on",
           "switch.mpc_heating_ev_control": "on", "number.mpc_heating_ev_target": 80.0}
 CONTROLS = {entity: [STARTS.get(entity, what["default"]), controls.attributes(entity)] for entity, what in controls.ALL.items()
             if what["group"] != "hot_water" and entity != "switch.mpc_heating_export_cap"}
+STARTS_WATER = {"switch.mpc_heating_tapwater_plan": "on", "number.mpc_heating_tapwater_douches": 3.0, "number.mpc_heating_tapwater_minuten": 8.0}
+HOT_WATER = {entity: [STARTS_WATER.get(entity, what["default"]), controls.attributes(entity)] for entity, what in controls.ALL.items()
+             if what["group"] == "hot_water"}
+HOT_WATER_WISHES = {name: R.DEVICE_ENTITIES["dhw"][name] for name in ("ready_by", "until", "ready_by_weekend", "until_weekend", "showers", "minutes", "hp_max_c")}
 PREF, PREF_ATTRS = controls.ZONE_PREF, controls.attributes(controls.ZONE_PREF + "room")
 
 
@@ -107,13 +111,15 @@ def apply_call(state, domain, service, data):
     return changed
 
 
-def world(days, seed, scenario=None, house=None):
+def world(days, seed, scenario=None, house=None, month=1, spell=None, after=0.0):
     """The replay's synthetic series with weather that moves like weather and, without a scenario,
-    real Dutch market prices (bench/data, one week per season) plus tax and supplier costs."""
+    real Dutch market prices (bench/data, one week per season) plus tax and supplier costs. From the first of ``month`` on; a
+    ``spell`` of heat or cold comes two days after day ``after``."""
+    case = {"weather": {"month": month, "spell": None}} if month != 1 else None
     house = house or houses.example()
     profile, _ = R.scenario_settings(scenario)
-    Y = R.synthetic_year(days, STEP_S, seed, price_profile=profile, house=house)
-    air = weather.series(days, STEP_S, seed)
+    Y = R.synthetic_year(days, STEP_S, seed, price_profile=profile, house=house, case=case)
+    air = weather.series(days, STEP_S, seed, weather.first_day(case), spell, after)
     hour, Y["t_out"] = air["hour"], air["t_out"]
     Y["solar"], Y["window_sun"] = weather.sun(hour, air["cloud"], house)
     if profile is None:
@@ -122,7 +128,8 @@ def world(days, seed, scenario=None, house=None):
         at = hour.astype(int) % 168
         # the winter week in that file is one with extreme prices (the "price peak" scenario); the autumn
         # week is the more ordinary cold-season one
-        market = np.where(hour / 24.0 < 70, np.asarray(weeks["autumn"])[at], np.asarray(weeks["spring"])[at])
+        day = hour / 24.0 % 365.0
+        market = np.where((day < 70) | (day >= 300), np.asarray(weeks["autumn"])[at], np.asarray(weeks["spring"])[at])
         Y["price"] = (market + .11) * 1.21
     Y["sell"] = Y["price"] / 1.21 - .11                 # delivering back pays the bare market price, without the taxes
     return Y
@@ -133,7 +140,6 @@ class House(ThermalReplay):
 
     def __init__(self, eng, step_s):
         super().__init__(eng, step_s)
-        self.passive = False
 
     def _decisions(self, out):
         pref, base_sp, mpc_sp, base_sup, mpc_sup = super()._decisions(out)
@@ -184,15 +190,16 @@ class Meter:
 
 class LocalHouse:
     def __init__(self, seed=20261213, scenario=None, lang="en", days=DAYS, history=HISTORY, controls=None, house=None,
-                 start=None, Y=None, building=House, learns=False):
+                 start=None, Y=None, building=House, learns=False, month=1, spell=None):
         self.house = house = house or houses.example(lang)
-        # midnight on 1 January where the user is, so that noon in the simulation is noon on the clock
-        self.start = time.mktime((2026, 1, 1, 0, 0, 0, 0, 0, -1)) if start is None else float(start)
-        self.seed, self.scenario, self.lang = int(seed), scenario, lang
-        self.case = simcase.normalize_case({"scenario": scenario, "goals": {"setpoints": {
+        # midnight on the first of a month where the user is, so that noon in the simulation is noon on the clock
+        self.start = time.mktime((2026, month, 1, 0, 0, 0, 0, 0, -1)) if start is None else float(start)
+        self.seed, self.scenario, self.lang, self.month, self.spell = int(seed), scenario, lang, month, spell
+        self.case = simcase.normalize_case({"scenario": scenario, "devices": houses.devices(house), "goals": {"setpoints": {
             r["name"]: r["wish"] for r in house["rooms"] if r["heated"]}}})
+        self.has = {name for name, device in self.case["devices"].items() if device.get("enabled")} & set(houses.devices(house))
         self.goals = simcase.legacy_goals(self.case)
-        self.Y = world(days, self.seed, scenario, house) if Y is None else Y
+        self.Y = world(days, self.seed, scenario, house, month, spell, history * STEP_S / 86400.0) if Y is None else Y
         self.trips = np.random.default_rng(self.seed + 1).uniform(9.0, 19.0, self.Y["n"] * STEP_S // 86400 + 2)      # kWh per day out
         sensors = {**R.DATA, "feed_in_entity": "sensor.feed_in_price", **({"pv_actual": "sensor.pv_power"} if house["pv_kwp"] else {}),
                    **({"battery_actual": "sensor.battery_power"} if house["battery_kwh"] else {})}
@@ -208,8 +215,9 @@ class LocalHouse:
         self.eng._track["fitted"] = True
         self.eng.last_fit = {"time": time.strftime("%Y-%m-%d %H:%M", time.localtime(self.start)), "epoch": self.start,
                              "reason": "simulated house"}
-        self.controls = {e: v for e, v in copy.deepcopy({**CONTROLS, **(controls or {})}).items() if not (
-            e.startswith(PREF) or "_battery_" in e and not house["battery_kwh"] or "_ev_" in e and not house["car_kwh"])}
+        own = {**CONTROLS, **(HOT_WATER if "dhw" in self.has else {})}
+        self.controls = {e: v for e, v in copy.deepcopy({**own, **(controls or {})}).items() if not (
+            e not in own or "_battery_" in e and not house["battery_kwh"] or "_ev_" in e and not house["car_kwh"])}
         for zone in self.eng.house["zones"]:
             self.controls[PREF + zone["id"]] = (controls or {}).get(PREF + zone["id"]) or [0.0, dict(PREF_ATTRS)]   # 0 = no preference
         self.phases = houses.car_wiring(house)[0]
@@ -242,8 +250,10 @@ class LocalHouse:
 
     def _states(self):
         k, Y, m = self.k, self.Y, self.mpc
+        for name, entity in HOT_WATER_WISHES.items() if "dhw" in self.has else ():
+            self.case["devices"]["dhw"][name] = self.controls[entity][0]              # people shower when they say they will
         R.states_at(self.eng, self.now(), Y, k, STEP_S, self.goals, self.case)
-        self.thermal.update_states(Y, k)
+        self.thermal.update_states(Y, k, self.case if self.has else None, self.now())
         table = self.eng.table
         for entity, (value, attrs) in self.controls.items():
             table[entity] = R.S(entity, str(value), **attrs)
@@ -312,7 +322,7 @@ class LocalHouse:
         valves = self.thermal.valves()
         load, pv = float(Y["base"][k]), float(Y["solar"][k])
         for who, kind in ((self.base, "base"), (self.mpc, "mpc")):
-            hp = real[kind]["hp_el_w"]
+            hp = real[kind]["hp_el_w"] + real[kind].get("devices_w", 0.0)         # with hot water, the fan and cooling
             follow = active and kind == "mpc"
             ev = (out.get("extras") or {}).get("ev") or {}
             if not home:
@@ -337,7 +347,7 @@ class LocalHouse:
             sensors.update({"solcast_now": pv} if self.house["pv_kwp"] else {})
             sensors.update({"battery_soc": full[0] * 100.0} if self.house["battery_kwh"] else {})
             sensors.update({"ev_power": self.mpc.ev_w, "ev_soc": full[1] * 100.0} if self.house["car_kwh"] else {})
-            self.memory.note(self.now(), {**real["mpc"], "T": was}, valves, sensors)
+            self.memory.note(self.now(), {**real["mpc"], "T": was}, valves, sensors, self.thermal.devices.trace)
         self.k, self.again = self.k + 1, 0
         self._log(price, float(Y["t_out"][k]))
 
@@ -447,6 +457,7 @@ class LocalHouse:
         self.base = copy.copy(self.mpc)
         for what in (self.thermal.x, self.thermal.last):
             what["base"] = copy.deepcopy(what["mpc"])
+        self.thermal.devices.part()
         self.zero = {kind: dict(self.thermal.cumulative[kind]) for kind in ("base", "mpc")}
         self.log = []
 
@@ -493,7 +504,7 @@ class LocalHouse:
             r, cum = (self.realized or {}).get(kind) or {}, self.thermal.cumulative[kind]
             return {"cost": round(m.cost, 3), "kwh": round(m.kwh, 2), "kept": round(m.kept(price), 3), "sold_kwh": round(m.sold, 2), "soc_pct": round(m.soc * 100, 1),
                     "ev_pct": round(m.ev * 100, 1), "T": r.get("T"), "hp_w": r.get("hp_el_w"), "grid_w": round(m.grid_w),
-                    "battery_w": round(m.bat_w), "ev_w": round(m.ev_w),
+                    "battery_w": round(m.bat_w), "ev_w": round(m.ev_w), **({"devices": r["devices"]} if r.get("devices") else {}),
                     "hp_kwh": round(cum["hp_kwh"] - self.zero[kind]["hp_kwh"], 2),
                     "cold_kh": round(cum["kh_under"] - self.zero[kind]["kh_under"], 2)}
         stored = self.mpc.kept(price) - self.base.kept(price)
@@ -520,7 +531,7 @@ def write_json(path, obj):
 
 
 def serve(out_dir, speed=900.0, lang="en", seed=20261213, scenario=None, stdin=sys.stdin, days=DAYS, history=LEAD + HISTORY,
-          house_file=None):
+          house_file=None, month=1, spell=None):
     """Run the house until ``stdin`` closes."""
     os.makedirs(out_dir, exist_ok=True)
     inbox = queue.Queue()
@@ -543,7 +554,7 @@ def serve(out_dir, speed=900.0, lang="en", seed=20261213, scenario=None, stdin=s
         rev += 1
         write_json(os.path.join(out_dir, "status.json"), clean({
             "state": state, "rev": rev, "t": house.now() + house.again, "at": REAL_TIME(), "speed": speed, "step_s": STEP_S,
-            "cycle_s": round(house.cycle_s, 2), "seed": house.seed, "scenario": house.scenario, "lang": lang,
+            "cycle_s": round(house.cycle_s, 2), "seed": house.seed, "scenario": house.scenario, "month": house.month, "spell": house.spell, "lang": lang,
             "born": born, "twin": house.twin(), "error": error, "fitting": house.fitter.busy,
             "house": {"id": house.house["id"], "name": house.house["name"], "source": house.house["source"],
                       "battery": bool(house.house["battery_kwh"]), "car": bool(house.house["car_kwh"])}}))
@@ -559,7 +570,7 @@ def serve(out_dir, speed=900.0, lang="en", seed=20261213, scenario=None, stdin=s
             nonlocal house, born
             born += 1
             chosen = houses.load(house_file) if house_file else None
-            house = LocalHouse(seed, scenario, lang, days, history, controls, chosen, learns=True)
+            house = LocalHouse(seed, scenario, lang, days, history, controls, chosen, learns=True, month=month, spell=spell)
             write_json(os.path.join(out_dir, "house_now.json"), house.house)     # for the library: the chosen one can change meanwhile
             status("starting")
             house.warm_up(clk)
@@ -611,6 +622,8 @@ def serve(out_dir, speed=900.0, lang="en", seed=20261213, scenario=None, stdin=s
                     break
             if start is not None:
                 seed, scenario = int(start.get("seed", seed)), start.get("scenario", scenario)
+                if start.get("month"):
+                    month, spell = int(start["month"]), start.get("spell")
                 build()
                 due = time.monotonic() + (STEP_S / speed if speed else 0.0)
             elif replan:
@@ -628,10 +641,13 @@ def main(argv=None):
     ap.add_argument("--house", default=None, help="JSON file with the house; read again at every new start")
     ap.add_argument("--seed", type=int, default=20261213)
     ap.add_argument("--scenario", default=None)
+    ap.add_argument("--month", type=int, choices=range(1, 13), default=1, help="the month in which it begins")
+    ap.add_argument("--spell", choices=["heat", "cold"], default=None, help="a heatwave or a cold snap, two days later")
     args = ap.parse_args(argv)
     if not 0 <= args.speed <= MAX_SPEED:
         ap.error(f"--speed must be between 0 and {MAX_SPEED:.0f}")
-    serve(args.out, args.speed, args.lang, args.seed, args.scenario, house_file=args.house)
+    serve(args.out, args.speed, args.lang, args.seed, args.scenario, house_file=args.house, month=args.month,
+          spell=args.spell)
     return 0
 
 

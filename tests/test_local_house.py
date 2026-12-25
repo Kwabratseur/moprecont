@@ -271,3 +271,40 @@ def test_the_process_takes_commands_and_ends_with_its_input(tmp_path):
     assert seen["again"] == seen["start"] + 1                   # the same moment, and a page sees that the plan is new
     assert (seen["end"]["seed"], seen["end"]["scenario"], seen["end"]["error"]) == (5, "official_constant", None)
     assert seen["end"]["t"] < seen["start"] + 4000
+
+
+@pytest.fixture(scope="module")
+def equipped():
+    """A house with everything HeatMind can control, in July, with a heatwave two days later."""
+    chosen = houses.normalize({**houses.example(), "devices": {"hot_water": True, "ventilation": True, "cooling": True, "blinds": "Living room"}})
+    h = lh.LocalHouse(days=6, history=8, house=chosen, month=7, spell="heat", learns=True)
+    with replay.sim_clock() as clk:
+        h.warm_up(clk)
+        for _ in range(6):
+            clk["t"] = h.now()
+            h.plan()
+            h.record()
+            h.advance()
+        h.made = h.files()
+    return h
+
+
+def test_a_house_with_a_tank_a_fan_cooling_and_blinds(equipped):
+    assert equipped.has == {"dhw", "ventilation", "cooling", "blinds"} and time.localtime(equipped.start).tm_mon == 7
+    twin = equipped.twin()
+    assert set(twin["with"]["devices"]) == set(twin["without"]["devices"]) == equipped.has
+    states = equipped.made["states.json"]
+    assert "number.mpc_heating_tapwater_douches" in states and states["sensor.mpc_heating_tapwater"]["state"] > 30
+    day = lambda k: equipped.Y["t_out"][8 + 96 * k: 104 + 96 * k].mean()
+    assert max(day(k) for k in range(2, 6)) > day(0) + 4                                                  # there it comes
+    # a wish for the showers reaches the people of this house
+    equipped.call("number", "set_value", {"entity_id": "number.mpc_heating_tapwater_douches", "value": 1})
+    with replay.sim_clock() as clk:
+        clk["t"] = equipped.now()
+        equipped.plan()
+    assert equipped.case["devices"]["dhw"]["showers"] == 1
+
+
+def test_a_house_without_those_devices_has_no_controls_for_them(house):
+    assert house.has == set() and "devices" not in house.twin()["with"]
+    assert not any("tapwater" in entity for entity in house.made["states.json"])

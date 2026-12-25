@@ -253,6 +253,12 @@ def test_a_period_of_the_twin_counts_from_the_start_of_the_house(tmp_path):
     assert lib.get(run_id)["settings"]["controls.select.mpc_heating_profiel"] == "Zuinig"
     with pytest.raises(LibraryError):
         lib.keep_twin({"keys": keys, "rows": rows[:1]}, status, HOUSE)
+    # a house with a hot-water tank, in a July with a heatwave
+    warm = {**status, "month": 7, "spell": "heat", "twin": {**status["twin"], **{k: {**status["twin"][k], "devices": {"dhw": {"tank_c": 50.0}}} for k in ("with", "without")}}}
+    other = lib.keep_twin({"keys": keys, "rows": rows}, warm, houses.normalize({**HOUSE, "devices": {"hot_water": True}}))
+    kept = lib.get(other)
+    assert (kept["settings"]["weather.month"], kept["settings"]["weather.spell"], kept["settings"]["house.devices.hot_water"]) == (7, "heat", True)
+    assert {"weather", "devices"} <= set(lib.compare([run_id, other])["unfair"][1])
 
 
 # ------------------------------------------------------------------ through the server

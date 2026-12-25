@@ -25,7 +25,7 @@ from bench import engines
 if __name__ == "__main__" or os.environ.get(engines.VARIABLE):
     engines.from_environment()                # another version of the controller, before anything of it is loaded
 import moprecont  # noqa: E402
-from bench import houses, local_house as L, real_house, replay as R  # noqa: E402
+from bench import houses, local_house as L, real_house, replay as R, weather  # noqa: E402
 from bench.scenarios import list_scenarios  # noqa: E402
 from moprecont.core import mpc_core as mc  # noqa: E402
 
@@ -62,7 +62,7 @@ def check_change(raw):
         raise WhatIfError("this cannot change in a house")
     if not isinstance(controls, dict) or not isinstance(deal, dict) or deal.get("kind", "same") not in CONTRACTS:
         raise WhatIfError("unknown contract")
-    apply_settings(copy.deepcopy(L.CONTROLS), controls)
+    apply_settings(copy.deepcopy({**L.CONTROLS, **L.HOT_WATER}), controls)
     out = {"house": dict(fields), "controls": dict(controls), "wish_k": number(raw, "wish_k", -5, 5, 0.0), "contract": {"kind": deal.get("kind", "same")}}
     kind = out["contract"]["kind"]
     for key, needed in {"buy": kind in ("fixed", "day_night"), "low": kind == "day_night", "sell": kind in ("fixed", "day_night")}.items():
@@ -370,10 +370,10 @@ class Copy(L.LocalHouse):
 class Free(L.LocalHouse):
     """The simulated house of the app for a fixed number of days, with the same choices as a copy."""
 
-    def __init__(self, house, change, days, seed, scenario, lang="en", controls=None):
+    def __init__(self, house, change, days, seed, scenario, lang="en", controls=None, month=1, spell=None):
         house = changed_house(house, change["house"]) if change["house"] else house
         warm = L.HISTORY // 2
-        super().__init__(seed=seed, scenario=scenario, lang=lang, days=int(np.ceil(days)) + 4, history=warm, house=house)
+        super().__init__(seed=seed, scenario=scenario, lang=lang, days=int(np.ceil(days)) + 4, history=warm, house=house, month=month, spell=spell)
         apply_settings(self.controls, {k: v for k, v in {**(controls or {}), **change["controls"]}.items() if k in self.controls})
         t = self.start + STEP * np.arange(self.Y["n"], dtype=float)
         self.Y["price"], self.Y["sell"] = prices(t, self.Y["price"], self.Y["sell"], change["contract"])
@@ -397,6 +397,13 @@ def check(raw):
         raise WhatIfError("way must be ahead, back or free")
     out = {"way": way, "days": number(raw, "days", .25, MAX_DAYS[way], 2.0), "change": check_change({} if raw.get("change") is None else raw["change"]),
            "seed": int(number(raw, "seed", 0, 2**31 - 1, 1)), "scenario": raw.get("scenario") or None}
+    if raw.get("month") is not None:
+        out["month"] = int(number(raw, "month", 1, 12, 1))
+        out["spell"] = raw.get("spell") or None
+        if out["spell"] not in (None, *weather.SPELL_K):
+            raise WhatIfError("spell must be heat or cold")
+        if way != "free":
+            raise WhatIfError("the month of your real house is the month it is")
     if out["scenario"] is not None and (way != "free" or out["scenario"] not in list_scenarios()):
         raise WhatIfError("unknown scenario")
     return out
@@ -405,7 +412,7 @@ def check(raw):
 def prepare(spec, start=None, house=None, lang="en", controls=None):
     """The simulated house of an order, not started yet."""
     if spec["way"] == "free":
-        out = Free(house or houses.example(lang), spec["change"], spec["days"], spec["seed"], spec["scenario"], lang, controls)
+        out = Free(house or houses.example(lang), spec["change"], spec["days"], spec["seed"], spec["scenario"], lang, controls, spec.get("month", 1), spec.get("spell"))
     else:
         past = Past(real_house.check(start))
         begin = past.now if spec["way"] == "ahead" else past.now - int(round(spec["days"] * DAY))
@@ -446,7 +453,7 @@ def run(spec, out_dir, start=None, house=None, lang="en", controls=None):
             tell()
     twin = copy_.twin_file()
     twin["rows"] = rows
-    status = {"twin": copy_.twin(), "t": copy_.now(), "step_s": STEP, "seed": copy_.seed, "scenario": copy_.scenario}
+    status = {"twin": copy_.twin(), "t": copy_.now(), "step_s": STEP, "seed": copy_.seed, "scenario": copy_.scenario, "month": copy_.month, "spell": copy_.spell}
     result = {"twin": twin, "status": status, "house": getattr(copy_, "shown", copy_.house), "controls": {k: v[0] for k, v in copy_.controls.items()}, "measured": copy_.measured(),
               "engine": moprecont.__version__}
     L.write_json(os.path.join(out_dir, "result.json"), L.clean(result))

@@ -31,6 +31,8 @@ def _edge_resize(values, n, fallback):
 
 
 class ThermalReplay:
+    passive = False                 # nobody steers: the second house does the ordinary thing too
+
     def __init__(self, eng, step_s, seed=0):
         if not math.isfinite(step_s) or step_s <= 0:
             raise ValueError("thermal step_s must be finite and positive")
@@ -105,7 +107,7 @@ class ThermalReplay:
             self.eng.table["sensor.heat_pump_outlet_temperature"].state = f"{hp_out:.1f}"
         self.eng.table["sensor.grid_import_power"].state = f"{grid:.1f}"
         if self.answers:
-            if "dhw" in self.devices.on and self.devices.history:
+            if "dhw" in self.devices.on and self.devices.history and hasattr(self.eng, "sample_hot_water"):
                 self.devices.tell(self.eng.table, self.eng.device_entities, self.eng.sample_hot_water)
             self.devices.show(self.eng.table, self.eng.device_entities, self.x["mpc"][:mc.NC])
             if last is not None and not bool(Y["hp_off"][i]):
@@ -190,7 +192,7 @@ class ThermalReplay:
                 "over_kh_cum": round(cum["kh_over"], 6),
             }
             if self.answers:
-                result[kind]["devices"] = self.devices.row(kind, self.x[kind], mc.NC)
+                result[kind].update(devices=self.devices.row(kind, self.x[kind], mc.NC), devices_w=round(float(np.mean(res["devices"])), 1))
         return result
 
     def _with_devices(self, kind, inp, pref, sp, sup, extras, i):
@@ -199,7 +201,7 @@ class ThermalReplay:
         x, parts, extra = self.x[kind], [], []
         for j in range(self.n_sub):
             now = self.now + j * mc.DT
-            asked = self.devices.commands(extras, j) if kind == "mpc" else {}
+            asked = self.devices.commands(extras, j) if kind == "mpc" and not self.passive else None
             own, power, off = self.devices.quarter(kind, now, x[:mc.NZ], pref, float(inp["T_o"][j]), asked)
             want = np.full_like(sp[j:j + 1], 5.0) if off else sp[j:j + 1]          # cooling, or switched off: no heat
             res = mc.simulate(self.sys, self.p, self.plant, x, self.unexplained(i),

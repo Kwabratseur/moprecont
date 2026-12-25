@@ -104,14 +104,14 @@ class WhatIfs:
 
     # ------------------------------------------------------------------ orders
     def order(self, raw, house=None, controls=None, lang="en"):
-        """Put a group of runs in the queue: {name, way, days, seed, scenario, variants: [{label, change}]}.
+        """Put a group of runs in the queue: {name, way, days, seed, scenario, month, spell, variants: [{label, change}]}.
         ``way`` ahead and back start from the real house, free from ``house``. The first one is the house as it is."""
         variants = raw.get("variants")
         if not isinstance(variants, list) or not all(isinstance(v, dict) for v in variants):
             raise WhatIfError("variants must be a list")
         if len(variants) > MAX_VARIANTS:
             raise WhatIfError(f"at most {MAX_VARIANTS} variants at a time")
-        common = {k: raw[k] for k in ("way", "days", "seed", "scenario") if k in raw}
+        common = {k: raw[k] for k in ("way", "days", "seed", "scenario", "month", "spell") if k in raw}
         way, start = common.get("way", "ahead"), None
         if way != "free":
             start = self.start()

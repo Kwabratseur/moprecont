@@ -47,6 +47,7 @@ MODEL_LIMITS = {"Cm": (1, 1000), "Hm": (1, 5000), "K": (0, 1000), "Hc": (0, 500)
                 "kI": (0, 3), "eta": (.1, .8), "lift": (0, 30), "standby": (0, 500), "q_loss": (0, 3000),
                 "attic": (0, 1), "sun_to_mass": (0, 1)}
 PER_FLOOR = ("Cm", "Hm", "K")
+DEVICES = ("hot_water", "ventilation", "cooling")
 
 
 class HouseDocError(ValueError):
@@ -120,6 +121,18 @@ def _model(raw, floors):
     return out
 
 
+def _devices(raw, rooms):
+    """What else HeatMind can control here, only what there is: {hot_water, ventilation, cooling: True, blinds: a room}."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or set(raw) - {*DEVICES, "blinds"}:
+        raise HouseDocError(f"devices are {', '.join(DEVICES)} and blinds")
+    if any(type(raw.get(name, False)) is not bool for name in DEVICES) or not isinstance(raw.get("blinds") or "", str):
+        raise HouseDocError(f"{', '.join(DEVICES)} are true or false, and blinds is the name of a room")
+    room = next((r["name"] for r in rooms if raw.get("blinds") and slug(r["name"]) == slug(raw["blinds"])), None)
+    return {**{name: True for name in DEVICES if raw.get(name)}, **({"blinds": room} if room else {})}        # the room can be gone
+
+
 def normalize(raw):
     """The complete document, or HouseDocError with what is wrong. Missing sizes are estimated."""
     if not isinstance(raw, dict):
@@ -130,7 +143,7 @@ def normalize(raw):
         raise HouseDocError("a house must be a JSON object") from None
     if size > MAX_BYTES:
         raise HouseDocError("this house is too large")
-    unknown = set(raw) - {"schema", "id", "name", "type", "rooms", "model", "source", *LIMITS}
+    unknown = set(raw) - {"schema", "id", "name", "type", "rooms", "model", "source", "devices", *LIMITS}
     if unknown:
         raise HouseDocError(f"unknown field {sorted(unknown)[0]}")
     if raw.get("schema", SCHEMA) != SCHEMA:
@@ -180,6 +193,9 @@ def normalize(raw):
     model = _model(raw.get("model"), sorted({r["floor"] for r in rooms}))
     if model:
         out["model"] = model
+    devices = _devices(raw.get("devices"), rooms)
+    if devices:                                            # without any the document is the same as before they existed
+        out["devices"] = devices
     return estimate(out)
 
 
@@ -312,6 +328,17 @@ def car_wiring(house):
     """(phases, amps per phase) of the charger."""
     phases = 3 if house["car_kw"] > 7.4 and house["phases"] == 3 else 1
     return phases, round(house["car_kw"] * 1000 / (phases * 230.0), 1)
+
+
+def devices(house):
+    """The devices of this house as the settings of a replay (moprecont.simcase)."""
+    there, volume = house.get("devices") or {}, 2.6 * sum(r["area"] for r in house["rooms"])
+    out = {name: {"enabled": True} for name, key in (("dhw", "hot_water"), ("ventilation", "ventilation"), ("cooling", "cooling")) if there.get(key)}
+    if "ventilation" in out:                               # the usual position of the fan gives the usual fresh air
+        out["ventilation"].update(qv_per_pct=round(max(house["vent_m3h"], 30.0) / 35.0, 3), volume=round(volume), infiltration=round(.17 * volume))
+    if there.get("blinds"):
+        out["blinds"] = {"enabled": True, "zone": slug(there["blinds"])}
+    return out
 
 
 def engine_config(house, base):

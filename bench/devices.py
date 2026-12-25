@@ -2,14 +2,15 @@
 
 What people do is the same in both houses: the same showers at the same time, the same breath, the same weather. Only
 the devices differ. Without HeatMind a house does the ordinary thing (``NORMAL``): the tank is always at one temperature,
-the fan stays in one position, the blinds close at night, and the heat pump cools with water of one temperature when the
-house is two degrees too warm, also when that is cold enough for drops on the pipes.
+the fan stays in one position, the blinds close at night, and the heat pump cools as a thermostat at 24 C asks, with water
+of one temperature, also when that is cold enough for drops on the pipes.
 The other house follows the commands of the engine, for as long as it takes: a tank warms up no faster than the heat pump
 can, and meanwhile the rooms get nothing.
 
 ``show`` puts what the sensors measure back into the entities the engine reads, so the next plan starts from what really
 happened and not from what was asked. The numbers of these devices differ a little from the ones HeatMind reckons with.
 """
+import copy
 import time
 
 import numpy as np
@@ -18,7 +19,8 @@ from moprecont import blinds, cooling
 from moprecont.core import mpc_core as mc
 
 KINDS = ("base", "mpc")
-NORMAL = {"fan_pct": 35.0, "cool_on_k": 2.0, "cool_off_k": 1.0, "cool_supply": 20.0}
+NORMAL = {"fan_pct": 35.0, "cool_c": 24.0, "cool_band_k": 1.0, "cool_supply": 20.0}
+WARM_C = 25.0                                                # above this a room counts as too warm, in both houses
 PEOPLE = 3
 TANK_L, TANK_LOSS, COLD, SHOWER_C, SHOWER_L, COOL_SHOWER = 200.0, 1.8, 10.0, 40.0, 8.0, 38.0       # l, W/K, C, C, l/min, C
 HYST, COIL_W, KITCHEN_W, QUARTER = 5.0, 6000.0, 40.0, int(mc.DT // 60)
@@ -66,6 +68,11 @@ class Devices:
         self.on = {name: devices[name] for name in ("dhw", "ventilation", "cooling", "blinds") if (devices.get(name) or {}).get("enabled")}
         self.away = ((case or {}).get("goals") or {}).get("presence") == "away"
         return bool(self.on)
+
+    def part(self):
+        """From here on the two houses go their own way, from the same start and with nothing counted yet."""
+        self.x["base"] = copy.deepcopy(self.x["mpc"])
+        self.sums = {kind: dict.fromkeys(SUMS, 0.0) for kind in KINDS}
 
     # ------------------------------------------------------------------ what people do
     def showers(self, now):
@@ -116,9 +123,10 @@ class Devices:
 
     def quarter(self, kind, now, T, wish, t_out, asked):
         """What the devices of one house do from ``now`` on for a quarter. Returns (input for the building, electricity in
-        W per device, whether the heating is off). ``T`` are the room temperatures, ``wish`` those of the heated rooms."""
+        W per device, whether the heating is off). ``T`` are the room temperatures, ``wish`` those of the heated rooms.
+        ``asked`` is None in a house that nobody steers."""
         x, total, hours = self.x[kind], self.sums[kind], mc.DT / 3600.0
-        t, follow = time.localtime(now), kind == "mpc"
+        t, follow, asked = time.localtime(now), asked is not None, asked or {}
         people, asleep = at_home(t, self.away)
         inp, power, off = {}, {"water": 0.0, "fan": 0.0, "cooling": 0.0}, False
         taps = [(s, m) for s, m in self.showers(now) if s < now + mc.DT and s + m * 60 > now] if "dhw" in self.on else []
@@ -205,8 +213,8 @@ class Devices:
             open_ = np.asarray([bool((asked.get("valves") or {}).get(z)) for z in zones], bool)
             off = bool(asked.get("active"))
         else:
-            over = float(np.mean(T[:n] - wish))
-            x["cooling"] = over > (NORMAL["cool_off_k"] if x["cooling"] else NORMAL["cool_on_k"])
+            over = float(np.mean(T[:n] - np.maximum(NORMAL["cool_c"], wish + 1.0)))
+            x["cooling"] = over > (-.5 if x["cooling"] else .5) * NORMAL["cool_band_k"]
             running, supply, open_, off = x["cooling"], NORMAL["cool_supply"], np.ones(n, bool), x["cooling"]
         x["cool_w"], watt = 0.0, 0.0
         if running and supply is not None:
@@ -220,8 +228,8 @@ class Devices:
         return heat, watt, off, supply
 
     def warm(self, kind, T, wish):
-        """Count how much too warm the heated rooms were: degree-hours above two degrees over the wish."""
-        self.sums[kind]["warm_kh"] += float(np.maximum(T[:len(wish)] - (wish + 2.0), 0.0).sum()) * mc.DT / 3600.0
+        """Count how much too warm the heated rooms were, in degree-hours."""
+        self.sums[kind]["warm_kh"] += float(np.maximum(T[:len(wish)] - np.maximum(WARM_C, wish + 1.0), 0.0).sum()) * mc.DT / 3600.0
 
     # ------------------------------------------------------------------ what can be seen of it
     def note(self, now, heating_w):
@@ -293,7 +301,7 @@ class Devices:
                                   "damp_pct": round(x["damp"], 1), "kwh_cum": round(total["fan_kwh"], 3), "co2_high_h_cum": round(total["co2_high_h"], 2)}
         if "cooling" in self.on:
             out["cooling"] = {"heat_w": round(x["cool_w"]), "humidity_pct": round(float(self.humidity(kind, float(np.mean(T[:n])))), 1),
-                              "kwh_cum": round(total["cool_kwh"], 3), "drops_h_cum": round(total["drops_h"], 2), "warm_kh_cum": round(total["warm_kh"], 3)}
+                              "kwh_cum": round(total["cool_kwh"], 3), "drops_h_cum": round(total["drops_h"], 2), "over_25c_kh_cum": round(total["warm_kh"], 3)}
         if "blinds" in self.on:
-            out["blinds"] = {"position": round(x["blind"]), "warm_kh_cum": round(total["warm_kh"], 3)}
+            out["blinds"] = {"position": round(x["blind"]), "over_25c_kh_cum": round(total["warm_kh"], 3)}
         return out

@@ -9,6 +9,7 @@ from datetime import datetime
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 import numpy as np  # noqa: E402
+import pytest  # noqa: E402
 
 from moprecont import criteria as crit  # noqa: E402
 from moprecont import learn  # noqa: E402
@@ -103,3 +104,15 @@ if __name__ == "__main__":
         if name.startswith("test_") and callable(fn):
             fn()
             print("ok", name)
+
+
+def test_a_home_with_cooling_has_a_fixed_upper_limit():
+    """The limit that rises with the weather is meant for homes without cooling: with it the cooling waited until 28 C."""
+    n = 8
+    grid, sp, inp = 900.0 * np.arange(n), np.full((n, 2), 20.5), {"S": np.zeros(n)}
+
+    def upper(trm, cls="II", cooled=True):
+        cr = crit.criteria(mc, lambda e: {"class": cls}.get(e), lambda e: None, {"comfort_class": "class"})
+        return float(crit.build_ctx(mc, grid, sp, inp, np.full(n, 0.25), cr, np.full(n, float(trm)), cooled=cooled)["upper"][0, 0])
+    assert upper(21, cooled=False) == pytest.approx(28.73) and [upper(21, c) for c in ("I", "II", "III")] == [25.5, 26.0, 27.0]
+    assert upper(5) == upper(5, cooled=False) == pytest.approx(25.1)                                  # nothing changes in winter

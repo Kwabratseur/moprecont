@@ -44,7 +44,7 @@
   #klok{font-variant-numeric:tabular-nums;font-weight:600;min-width:15ch}
   #saldo{margin-left:auto;color:var(--dim);font-variant-numeric:tabular-nums} #saldo b{color:var(--txt);font-weight:600}
   #fout{color:var(--bad);margin:0;padding:8px 16px;border-top:1px solid var(--line);background:var(--panel)}
-  #tweeling{overflow-y:auto;padding:18px 20px 28px}
+  #tweeling{overflow-y:auto;padding:18px 20px 28px} #apparaten{margin:26px 0 18px} #apparaten .uitleg{margin-top:4px}
   .cijfers{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:18px 24px;margin:14px 0 6px;max-width:1100px}
   .cijfers b{display:block;font-size:28px;line-height:1.15;font-weight:600;font-variant-numeric:tabular-nums} .cijfers span{color:var(--dim)}
   .uitleg{max-width:78ch;color:var(--dim);margin:6px 0 0}
@@ -90,6 +90,7 @@
   <span id="klok"></span>
   <label id="l-snel"><span></span><select id="snel"></select></label>
   <label id="l-prijs"><span></span><select id="prijs"></select></label>
+  <label id="l-maand"><span></span><select id="maand"></select></label>
   <button class="btn" id="nieuw"></button>
   <span id="saldo"></span>
 </div>
@@ -109,6 +110,7 @@
   <div class="rij"><button class="btn" type="button" id="aan-nee"></button><button class="btn primary" type="button" id="aan-ja"></button></div>
 </dialog>
 <script src="/app/heatmind-dashboard.js"></script>
+<script src="/app/answers.js"></script>
 <script>
 "use strict";
 (() => {
@@ -224,25 +226,29 @@
   const PRICES = [["", T("Dutch market prices", "Nederlandse marktprijzen")], ["official_winter_typical", T("a normal winter day", "een gewone winterdag")], ["official_winter_peak", T("a winter day with a price peak", "een winterdag met een prijspiek")], ["official_autumn_typical", T("a normal autumn day", "een gewone herfstdag")], ["custom_cold_week", T("night, day and peak tariff", "nacht-, dag- en piektarief")], ["official_constant", T("one fixed price", "één vaste prijs")]];
   const fill = (s, list) => s.replaceChildren(...list.map(([v, n]) => new Option(n, v)));
   fill($("snel"), SPEEDS); fill($("prijs"), PRICES);
+  const monthName = m => new Intl.DateTimeFormat(lang, { month: "long", timeZone: "UTC" }).format(new Date(Date.UTC(2026, m - 1, 1))), start = v => ({ month: Number(String(v || 1).split(":")[0]), spell: String(v || 1).split(":")[1] || null });
+  fill($("maand"), [...Array.from({ length: 12 }, (_, i) => [String(i + 1), monthName(i + 1)]), ["2:cold", monthName(2) + T(", cold snap", ", koudegolf")], ["7:heat", monthName(7) + T(", heatwave", ", hittegolf")]]); $("l-maand").firstElementChild.textContent = T("Starts in", "Begint in");
   $("l-snel").firstElementChild.textContent = T("Speed", "Snelheid"); $("l-prijs").firstElementChild.textContent = T("Prices", "Prijzen");
   $("nieuw").textContent = T("Start over", "Opnieuw beginnen");
   let speed = Number(store.get("lab_speed")) || 300, met = false;
   const command = (action, body) => post("/api/house/" + action, body).then(take, e => fault(e.message));
-  const begin = () => command("start", { lang, speed, scenario: store.get("lab_prices") || null });
+  const begin = () => command("start", { lang, speed, scenario: store.get("lab_prices") || null, ...start(store.get("lab_month")) });
   $("speel").onclick = () => command("speed", { x: S.speed ? 0 : speed });
   $("snel").onchange = e => { speed = Number(e.target.value); store.set("lab_speed", speed); command("speed", { x: speed }); };
   $("prijs").onchange = e => { store.set("lab_prices", e.target.value); command("reset", { scenario: e.target.value || null }); };
+  $("maand").onchange = e => { store.set("lab_month", e.target.value); command("reset", { scenario: S.scenario || null, ...start(e.target.value) }); };
   $("nieuw").onclick = () => command("reset", { scenario: S.scenario || null, seed: Math.floor(Math.random() * 2 ** 31) });
   const clock = new Intl.DateTimeFormat(lang, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
   function bar() {
     const sim = source === "sim", on = S.speed > 0;
-    for (const id of ["speel", "l-snel", "l-prijs", "nieuw"]) $(id).hidden = !sim;
+    for (const id of ["speel", "l-snel", "l-prijs", "l-maand", "nieuw"]) $(id).hidden = !sim;
     if (!sim) { $("klok").textContent = clock.format(new Date()); $("saldo").title = ""; $("saldo").textContent = (HA.control ? T("Controls on: ", "Bediening aan: ") : T("Read-only: ", "Alleen meekijken: ")) + (HA.url || ""); return; }
     $("speel").innerHTML = on ? '<svg viewBox="0 0 16 16"><path d="M3 2h4v12H3zM9 2h4v12H9z"/></svg>' : '<svg viewBox="0 0 16 16"><path d="M3 1.5v13L14 8z"/></svg>';
     $("speel").setAttribute("aria-label", on ? T("Pause", "Pauze") : T("Play", "Afspelen"));
     $("speel").disabled = $("nieuw").disabled = !ready();
     if (document.activeElement !== $("snel")) $("snel").value = String(speed);
     if (document.activeElement !== $("prijs")) $("prijs").value = S.scenario || "";
+    if (document.activeElement !== $("maand")) { const v = (S.month || 1) + (S.spell ? ":" + S.spell : ""); if (![...$("maand").options].some(o => o.value === v)) $("maand").add(new Option(monthName(S.month) + (S.spell === "heat" ? T(", heatwave", ", hittegolf") : T(", cold snap", ", koudegolf")), v)); $("maand").value = v; }
     $("klok").textContent = S.t ? clock.format(new Date(HM_NOW())) : "";
     const w = S.twin; $("saldo").replaceChildren();
     if (w && ready()) { const b = (t, v) => { const e = document.createElement("b"); e.textContent = v; $("saldo").append(t, e); };
@@ -362,10 +368,13 @@
     ["soc", T("House battery", "Thuisaccu"), v => num(v) + " %"], ["ev", T("Car battery", "Autoaccu"), v => num(v) + " %"],
     ["temp", T("Heated rooms", "Verwarmde kamers"), v => num(v, 1) + " °C"], ["t_out", T("Outside", "Buiten"), v => num(v, 1) + " °C", 1]];
   function skeleton() {
-    $("tweeling").innerHTML = `<div class="koprij"><h2></h2></div><p class="uitleg"></p><div class="cijfers">${"<div><b></b><span></span></div>".repeat(5)}</div><div class="grafieken"></div><details><summary></summary><table></table></details>`;
+    $("tweeling").innerHTML = `<div class="koprij"><h2></h2></div><p class="uitleg"></p><div class="cijfers">${"<div><b></b><span></span></div>".repeat(5)}</div><div class="grafieken"></div><div id="apparaten" hidden><h2></h2><p class="uitleg"></p><table></table></div><details><summary></summary><table></table></details>`;
     const q = s => $("tweeling").querySelector(s);
     q("h2").textContent = T("One house, two ways", "Eén huis, twee manieren");
     q(".koprij").append(knop(T("Keep this period", "Bewaar deze periode"), async e => { e.target.disabled = true; try { tell({ kind: "twin", status: "stopped", ...await post("/api/library/keep-twin").then(r => ({ id: r.run.id, run: r.run })) }); } catch (err) { fault(err.message); } e.target.disabled = false; }));
+    q("#apparaten h2").textContent = T("Hot water, ventilation, cooling and blinds", "Warm water, ventilatie, koelen en zonwering");
+    q("#apparaten p").textContent = T("What they did since the start. Without HeatMind the tank stays at one temperature, the fan in one position, the blinds close at night, and cooling follows a thermostat at 24 °C.",
+      "Wat ze deden sinds de start. Zonder HeatMind blijft het vat op één temperatuur en de ventilator in één stand, gaat de zonwering 's nachts dicht en koelt een thermostaat op 24 °C.");
     q(".uitleg").textContent = T("The same weather, people and prices. Without HeatMind the heating follows the thermostat, the battery only stores the solar surplus and the car charges as soon as it is plugged in.",
       "Hetzelfde weer, dezelfde bewoners en prijzen. Zonder HeatMind volgt de verwarming de thermostaat, bewaart de accu alleen het zonneoverschot en laadt de auto zodra de stekker erin zit.");
     q("summary").textContent = T("Per day, in numbers", "Per dag, in cijfers");
@@ -386,6 +395,8 @@
       [eur(w.stored_eur), T("still in the battery and the car", "nog in de accu en de auto")], [eur(w.saved_eur), T(`saved in ${num(days, 1)} days`, `bespaard in ${num(days, 1)} dagen`)],
       [`${num(w.with.cold_kh, 1)} / ${num(w.without.cold_kh, 1)}`, T("degree hours too cold, with / without", "graaduren te koud, met / zonder")]];
     [...$("tweeling").querySelectorAll(".cijfers>div")].forEach((d, i) => { d.firstChild.textContent = facts[i][0]; d.lastChild.textContent = facts[i][1]; });
+    const did = DEVICE_ROWS(T, w.without.devices, w.with.devices, true), cell = (r, v) => v == null ? "–" : `${num(v, r.digits)} ${r.unit}`; $("apparaten").hidden = !did.length;
+    $("apparaten").querySelector("table").innerHTML = `<tr><th></th><th>${T("without", "zonder")}</th><th>${T("with", "met")}</th></tr>` + did.map(r => `<tr><td>${r.name}</td><td>${cell(r, r.a)}</td><td>${cell(r, r.b)}</td></tr>`).join("");
     if (rows.length < 2) return;
     const t0 = rows[0][0], t1 = rows[rows.length - 1][0], at = hair == null ? rows.length - 1 : Math.round(hair * (rows.length - 1));
     for (const [key, , fmt, one] of CHARTS) {
@@ -407,7 +418,7 @@
     }
     const per = new Map(); rows.forEach((r, i) => { const d = new Date((r[0] - 1) * 1000).toLocaleDateString(lang, { weekday: "short", day: "numeric", month: "short" }), p = per.get(d) || per.set(d, { a: rows[Math.max(0, i - 1)] }).get(d); p.b = r; });
     const a = col("cost_with"), b = col("cost_without");
-    $("tweeling").querySelector("table").innerHTML = `<tr><th>${T("Day", "Dag")}</th><th>${T("with", "met")}</th><th>${T("without", "zonder")}</th></tr>` + [...per].map(([d, p]) => `<tr><td>${d}</td><td>${eur(p.b[a] - p.a[a])}</td><td>${eur(p.b[b] - p.a[b])}</td></tr>`).join("");
+    $("tweeling").querySelector("details table").innerHTML = `<tr><th>${T("Day", "Dag")}</th><th>${T("with", "met")}</th><th>${T("without", "zonder")}</th></tr>` + [...per].map(([d, p]) => `<tr><td>${d}</td><td>${eur(p.b[a] - p.a[a])}</td><td>${eur(p.b[b] - p.a[b])}</td></tr>`).join("");
   }
   addEventListener("resize", () => { if (tab.id === "twin") drawTwin(); });
 

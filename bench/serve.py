@@ -106,10 +106,13 @@ def case_response(case):
     return out
 
 
-def move_in(house):
-    """The goals of the replay follow the rooms of a newly chosen house."""
+def move_in(house, before=None):
+    """The goals of the replay follow the rooms of a newly chosen house, and so does what HeatMind can control in it."""
+    there, had = houses.devices(house), houses.devices(before) if before else {}
     with CTL.lock:
         case = read_case()
+        for name in {**had, **there}:                         # what somebody switched on for a replay alone stays on
+            case["devices"][name] = {**case["devices"][name], **(there.get(name) or {"enabled": False})}
         case["goals"]["setpoints"] = {r["name"]: r["wish"] for r in house["rooms"] if r["heated"]}
         ids = [houses.slug(r["name"]) for r in houses.ordered(house)]
         if case["devices"]["blinds"]["zone"] not in ids:
@@ -130,8 +133,9 @@ def houses_post(action, raw):
         return {"house": house, "facts": houses.facts(house), "notes": notes}
     if action == "use":
         leave_house()
+        before = BOOK.current()
         house = BOOK.use(raw)
-        move_in(house)
+        move_in(house, before)
         log_ctl("house", source=house["source"], rooms=len(house["rooms"]))
         if HOUSE.running():
             scenario = HOUSE.status().get("scenario")
@@ -409,7 +413,7 @@ def again(raw):
     if kind != "twin" and {"month", "spell"} & set(changes):
         weather = {"month": 1, "spell": None, **((case or read_case()).get("weather") or {}), **{k: changes.pop(k) for k in ("month", "spell") if k in changes}}
         case = simcase.normalize_case({**(case or read_case()), "weather": None if weather == {"month": 1, "spell": None} else weather})
-    if set(changes) - {"days", "step_s", "seed", "scenario", "thermal", "outlook"}:
+    if set(changes) - {"days", "step_s", "seed", "scenario", "thermal", "outlook", *(["month", "spell"] if kind == "twin" else [])}:
         raise LibraryError("unknown setting")
     if fields:
         if not house or not isinstance(fields, dict) or set(fields) - {*houses.LIMITS, "type"}:
@@ -426,9 +430,11 @@ def again(raw):
         raise LibraryError("unknown scenario")
     if kind == "twin":
         leave_house()
+        before = BOOK.current()
         BOOK.use({"house": house})
-        move_in(house)
-        HOUSE.command("reset" if HOUSE.running() else "start", {"scenario": scenario, "seed": config.get("seed")})
+        move_in(house, before)
+        weather = {"month": 1, "spell": None, **(config.get("weather") or {}), **{k: v for k, v in changes.items() if k in ("month", "spell")}}
+        HOUSE.command("reset" if HOUSE.running() else "start", {"scenario": scenario, "seed": config.get("seed"), **weather})
         return {"kind": "twin"}
     wanted = {k: [str(config[k])] for k in ("days", "step_s", "seed", "outlook", "thermal") if config.get(k) is not None}
     settings = restart_settings({**wanted, "workers": ["1" if config.get("thermal") else str(CTL.workers or os.cpu_count() or 4)]})
@@ -911,6 +917,7 @@ class H(BaseHTTPRequestHandler):
             "/app/whatif": (WHATIF_UI, "text/html; charset=utf-8"),
             "/app/settings": (SETTINGS_UI, "text/html; charset=utf-8"),
             "/app/moments": (MOMENTS_UI, "text/html; charset=utf-8"),
+            "/app/answers.js": (os.path.join(BENCH, "answers.js"), "text/javascript; charset=utf-8"),
             "/app/heatmind-dashboard.js": (dashboard(), "text/javascript; charset=utf-8"),
             "/bench/replay_live.html": (UI, "text/html; charset=utf-8"),
             "/bench/live.jsonl": (LIVE, "application/x-ndjson"),

@@ -40,7 +40,8 @@ def main():
     if args.kind in ("mcp", "app"):
         command += ["--hidden-import", "certifi", "--collect-data", "certifi"]       # these two download buildings
     if args.kind in ("replay", "app"):
-        command += ["--add-data", f"{root / 'bench' / 'replay_live.html'}{separator}bench"]
+        command += ["--add-data", f"{root / 'bench' / 'replay_live.html'}{separator}bench",
+                    "--add-data", f"{root / 'bench' / 'answers.js'}{separator}bench"]                # a page asks for it
     if args.kind in ("mcp", "app"):
         command += ["--hidden-import", "fmpy"]
     if args.kind == "app":
