@@ -202,6 +202,21 @@ def test_houses_live_in_one_process_after_each_other():
     assert before == after and len(large[0]) == 10 and len(before[0]) == 5
 
 
+def test_what_else_a_house_has_to_control():
+    plain = ten_rooms()
+    assert "devices" not in plain and H.devices(plain) == {}
+    assert H.digest(H.normalize({**plain, "devices": {"cooling": False}})) == H.digest(plain)            # nothing extra: the same house as ever
+    house = H.normalize({**plain, "devices": {"hot_water": True, "ventilation": True, "cooling": False, "blinds": "front"}})
+    assert house["devices"] == {"hot_water": True, "ventilation": True, "blinds": "Front"} and H.normalize(copy.deepcopy(house)) == house
+    case = H.devices(house)
+    assert set(case) == {"dhw", "ventilation", "blinds"} and case["blinds"]["zone"] == "front"
+    assert case["ventilation"]["qv_per_pct"] * 35 == pytest.approx(max(house["vent_m3h"], 30), rel=.01)   # its usual fresh air at the usual position
+    assert "blinds" not in H.normalize({**house, "devices": {**house["devices"], "blinds": "Gone"}})["devices"]
+    for wrong in ([], {"pool": True}, {"cooling": 1}, {"blinds": True}):
+        with pytest.raises(H.HouseDocError):
+            H.normalize({**plain, "devices": wrong})
+
+
 def test_a_replay_runs_in_the_chosen_house(tmp_path):
     doc = tmp_path / "house.json"
     doc.write_text(json.dumps(ten_rooms()))
@@ -267,6 +282,13 @@ def test_goals_follow_the_rooms_of_a_chosen_house(tmp_path, monkeypatch):
     assert len(after["house"]["rooms"]) == 10 and after["case"]["devices"]["blinds"]["zone"] in {r["id"] for r in after["house"]["rooms"]}
     with pytest.raises(ValueError):
         serve.houses_post("paint", {})
+    # what this house can control is on in a replay, and off again for the next house
+    on = lambda: {name for name, device in serve.read_case()["devices"].items() if device.get("enabled")}
+    had = on()
+    serve.houses_post("use", {"house": {**ten_rooms(), "devices": {"hot_water": True, "blinds": "Front"}}})
+    assert on() == had | {"dhw", "blinds"} and serve.read_case()["devices"]["blinds"]["zone"] == "front"
+    serve.houses_post("use", {"house": ten_rooms()})
+    assert on() == had
 
 
 # ------------------------------------------------------------------ the page

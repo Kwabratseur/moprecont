@@ -59,6 +59,7 @@
   const BATTERY = { bill: T("Lowest bill", "Laagste rekening"), own_use: T("Own use", "Eigen gebruik"), arbitrage: T("Trading", "Handelen") };
   const INSUL = { 1: T("Poor", "Slecht"), 2: T("Moderate", "Matig"), 3: T("Good", "Goed"), 4: T("Very good", "Zeer goed") };
   const DEAL = { same: T("As it is", "Zoals nu"), net: T("Net metering", "Salderen"), dynamic: T("Dynamic", "Dynamisch"), fixed: T("Fixed", "Vast"), day_night: T("Day and night", "Dag en nacht") };
+  const monthName = m => new Intl.DateTimeFormat(lang, { month: "long", timeZone: "UTC" }).format(new Date(Date.UTC(2026, m - 1, 1)));
   const control = name => o => { const v = (o.controls || {})["select.mpc_heating_" + name]; return v === "Eigen" ? null : v; };
   const AHEAD = "number.mpc_heating_anticipation_hours";
   const FIELDS = [
@@ -76,7 +77,7 @@
   async function versions() {
     try { const d = await json("/api/whatif/engines"); error = d.error || ""; ENGINES[d.now] = d.now; for (const v of d.versions) ENGINES[v.name] = v.name; } catch (e) { error = e.message; } order();
   }
-  let S = null, runs = [], V = {}, P = { buy: .28, low: .24, sell: .05 }, from = null, auto = false, way = "ahead", days = 2, name = "", scenario = "", error = "", shown = Q.get("group"), told = "";
+  let S = null, runs = [], V = {}, P = { buy: .28, low: .24, sell: .05 }, from = null, auto = false, way = "ahead", days = 2, name = "", scenario = "", begin = "1", error = "", shown = Q.get("group"), told = "";
   try { const old = JSON.parse(store.get("lab_whatif") || "{}"); V = old.V || {}; P = { ...P, ...old.P }; days = old.days || 2; from = old.from || null; way = old.way || way; } catch (e) { /* the first time */ }
   const save = () => store.set("lab_whatif", JSON.stringify({ V, P, days, from: auto ? null : from, way }));
 
@@ -124,7 +125,8 @@
     const most = !real ? 30 : way === "back" ? (S.start ? S.start.back_days : 1) : 7; const least = Math.min(1, most); days = Math.max(least, Math.min(days, most));
     const when = real ? [chips({ ahead: T("The coming days", "De komende dagen"), back: T("The past days again", "De afgelopen dagen opnieuw") }, v => v === way, v => { way = v; })] : [];
     const long = el("input", { type: "number", min: least, max: most, step: .5, value: days, onchange: e => { const v = e.target.valueAsNumber; if (v >= least && v <= most) days = v; save(); order(); }, aria: { label: T("Number of days", "Aantal dagen") } }); long.dataset.key = "days";
-    const season = el("select", { onchange: e => { scenario = e.target.value; }, aria: { label: T("Prices", "Prijzen") } }, new Option(T("Winter, Dutch market prices", "Winter, Nederlandse marktprijzen"), ""), Object.entries({ official_winter_peak: T("Winter prices with a peak", "Winterprijzen met een piek"), official_constant: T("One fixed price", "Eén vaste prijs"), custom_cold_week: T("Night, day and peak tariff", "Nacht-, dag- en piektarief") }).filter(([k]) => S.scenarios.includes(k)).map(([k, n]) => new Option(n, k))); season.value = scenario;
+    const season = el("select", { onchange: e => { scenario = e.target.value; }, aria: { label: T("Prices", "Prijzen") } }, new Option(T("Dutch market prices", "Nederlandse marktprijzen"), ""), Object.entries({ official_winter_peak: T("Winter prices with a peak", "Winterprijzen met een piek"), official_constant: T("One fixed price", "Eén vaste prijs"), custom_cold_week: T("Night, day and peak tariff", "Nacht-, dag- en piektarief") }).filter(([k]) => S.scenarios.includes(k)).map(([k, n]) => new Option(n, k))); season.value = scenario;
+    const begins = el("select", { onchange: e => { begin = e.target.value; }, aria: { label: T("Starts in", "Begint in") } }, [...Array.from({ length: 12 }, (_, i) => [String(i + 1), monthName(i + 1)]), ["2:cold", monthName(2) + T(", cold snap", ", koudegolf")], ["7:heat", monthName(7) + T(", heatwave", ", hittegolf")]].map(([v, n]) => new Option(n, v))); begins.value = begin;
     const rows = !o ? [] : FIELDS.filter(f => !f.only || f.only(o)).map(f => {
       const now = f.now(o), mine = V[f.key] || [];
       if (f.key === "engine") { for (const v of mine) ENGINES[v] = v; if (!Object.keys(ENGINES).length) return el("div", { className: "veld" }, el("span", { textContent: f.name }), el("div", {}, btn(T("Choose versions…", "Versies kiezen…"), versions)), el("small", { textContent: T(`now ${now}. The list and a chosen version come from pypi.org.`, `nu ${now}. De lijst en een gekozen versie komen van pypi.org.`) })); }
@@ -136,7 +138,7 @@
       const input = el("input", { type: "text", inputMode: "decimal", placeholder: T("for example ", "bijvoorbeeld ") + f.hint, value: mine.map(plain).join("  "), onchange: e => { try { V[f.key] = numbers(f, e.target.value); error = ""; } catch (err) { error = err.message; } save(); order(); }, aria: { label: `${f.name} (${f.unit})` } }); input.dataset.key = f.key;
       return el("div", { className: "veld" }, el("span", { textContent: f.name }), input, el("small", { textContent: f.help || `${T("now ", "nu ")}${plain(now)} ${f.unit}` })); });
     box.replaceChildren(el("section", {}, el("h2", { textContent: T("Which house", "Welk huis") }), chips({ real: T("My real house", "Mijn echte huis"), app: T("The house in this app", "Het huis in deze app") }, v => v === from, v => { from = v; auto = false; }), ...(real ? realHouse() : [el("p", { textContent: `${S.house.name}, ${S.house.rooms.length} ${T("rooms", "ruimtes")}. ${T("You choose it on the page House.", "Je kiest het op de pagina Huis.")}` })])),
-      ...(o ? [el("section", {}, el("h2", { textContent: T("Which days", "Welke dagen") }), ...when, el("div", { className: "naast" }, long, el("span", { className: "dim", textContent: real ? T(`days, at most ${num(most, most % 1 ? 2 : 0)}`, `dagen, hoogstens ${num(most, most % 1 ? 2 : 0)}`) : T("days", "dagen") }), real ? null : season)),
+      ...(o ? [el("section", {}, el("h2", { textContent: T("Which days", "Welke dagen") }), ...when, el("div", { className: "naast" }, long, el("span", { className: "dim", textContent: real ? T(`days, at most ${num(most, most % 1 ? 2 : 0)}`, `dagen, hoogstens ${num(most, most % 1 ? 2 : 0)}`) : T("days", "dagen") }), real ? null : begins, real ? null : season)),
         el("section", {}, el("h2", { textContent: T("What if…", "Wat als…") }), el("p", { style: "margin-bottom:10px", textContent: T("Fill in what you want to try. Several values, with a space between them, become variants next to each other.", "Vul in wat je wilt proberen. Meer waarden, met een spatie ertussen, worden varianten naast elkaar.") }), ...rows),
         el("section", { id: "voet" })] : []));
     foot(); box.scrollTop = top; if (focus) { const back = box.querySelector(`[data-key="${focus}"]`); if (back) back.focus(); }
@@ -149,7 +151,7 @@
   }
   async function act(what, body) { try { error = ""; Object.assign(S, await json("/api/whatif/" + what, body)); order(); draw(); poll(1000); return S; } catch (e) { error = e.message; order(); return null; } }
   async function start() { const list = variants(), title = name.trim() || (list.length === 1 ? list[0].label : FIELDS.filter(f => (V[f.key] || []).length).map(f => f.name).join(T(" and ", " en ").replace(/^/, "")).replace(/^./, c => c.toUpperCase()));
-    const r = await act("run", { lang, way: from === "app" ? "free" : way, days, name: title, ...(from === "app" && scenario ? { scenario } : {}), variants: list }); if (r) { shown = r.group; name = ""; foot(); draw(); if (app) app.activity(); } }
+    const r = await act("run", { lang, way: from === "app" ? "free" : way, days, name: title, ...(from === "app" && scenario ? { scenario } : {}), ...(from === "app" && begin !== "1" ? { month: Number(begin.split(":")[0]), spell: begin.split(":")[1] || null } : {}), variants: list }); if (r) { shown = r.group; name = ""; foot(); draw(); if (app) app.activity(); } }
 
   // ---------- the results, on the right
   const net = m => m.cost == null ? null : m.cost - (m.kept || 0);              // what is still in battery and car is not lost
@@ -222,7 +224,7 @@
   // a ready-made question: the form shows what is asked, so it is easy to change a number and ask again
   async function example(make) {
     while (!S) await new Promise(go => setTimeout(go, 100));
-    const x = make(origin() ? origin().house : S.house, S); V = x.V; from = x.from; auto = false; way = x.way || "ahead"; days = x.days; name = x.name; scenario = ""; error = ""; save(); order(); await start(); return !error;
+    const x = make(origin() ? origin().house : S.house, S); V = x.V; from = x.from; auto = false; way = x.way || "ahead"; days = x.days; name = x.name; scenario = ""; begin = "1"; error = ""; save(); order(); await start(); return !error;
   }
   window.WATALS = { example, show: async group => { shown = group; await library(); draw(); }, refresh: poll };
   poll();

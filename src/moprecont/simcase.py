@@ -141,7 +141,7 @@ COOLING_DEFAULTS = {
     "cv_mode": "Auto",
     "dew_margin_k": 3.0,
     "supply_min": 12.0,
-    "supply_max": 20.0,
+    "supply_max": 22.0,
     "summer_trm_on": 18.0,
     "summer_trm_off": 15.0,
     "persist_h": 12.0,

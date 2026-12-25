@@ -209,7 +209,7 @@ def test_case_api_validation_persistence_and_legacy_adapter(tmp_path):
         _code, unchanged = _json_call(base + "/api/case")
         assert unchanged["case"]["devices"]["battery"]["safety_pct"] == 10.0
         code, result = _json_call(base + "/api/case", "POST", {
-            "devices": {"cooling": {"supply_min": 21}},
+            "devices": {"cooling": {"supply_min": 23}},
         }, base)
         assert code == 400 and result["ok"] is False
 

@@ -23,10 +23,10 @@ COOL_DEFAULTS = {
     "rh_indoor": None,
     "dew_margin_k": 3.0,
     "supply_min": 12.0,
-    "supply_max": 20.0,
+    "supply_max": 22.0,          # still cools a room of 25 C; at 20 C nearly every muggy day was blocked by its dew point
     "valve_sp_k": 1.5,
-    "on_k": 0.7,
-    "off_k": 0.2,
+    "on_k": 0.7,                 # a room asks for cooling above the comfort limit - on_k
+    "off_k": 1.2,                # and stops asking below the limit - off_k
     "min_run_min": 30,
     "min_idle_min": 30,
     "max_swaps_per_day": 6,
@@ -157,13 +157,17 @@ def cooling_decision(cfg, *, now, Tz, upper, dp, sub_dew=False, valves=None, run
     supply = cool_supply(dp, cfg, sub_dew)
     blocked = supply is None
     zone_ids = cfg.get("_zone_ids") or [f"z{i}" for i in range(len(Tz))]
+    # it stops well below where it started: without that it turns on and off around one temperature, and the switches of a
+    # whole day are gone in a few hours
+    start_k = float(cfg["on_k"])
+    stop_k = max(float(cfg["off_k"]), start_k + .3)
     for z, zid in enumerate(zone_ids):
         if z >= len(Tz) or not np.isfinite(Tz[z]) or z >= len(upper) or not np.isfinite(upper[z]):
             valves[zid] = False
             continue
-        if Tz[z] > upper[z] - float(cfg["on_k"]):
+        if Tz[z] > upper[z] - start_k:
             valves[zid] = True
-        elif Tz[z] < upper[z] - float(cfg["off_k"]):
+        elif Tz[z] < upper[z] - stop_k:
             valves[zid] = False
     need = any(valves.values()) and not blocked
     key = datetime.fromtimestamp(now).strftime("%Y-%m-%d")
@@ -189,7 +193,9 @@ def cooling_decision(cfg, *, now, Tz, upper, dp, sub_dew=False, valves=None, run
         if z >= len(Tz):
             continue
         if valves.get(zid):
-            v = round(float(np.clip(Tz[z] + float(cfg["valve_sp_k"]), 15.0, 25.0)), 1)
+            # above the room, whatever it is there: a thermostat set below its room shuts the valve (its own maximum is kept
+            # when this is written)
+            v = round(float(np.clip(Tz[z] + float(cfg["valve_sp_k"]), 15.0, 32.0)), 1)
         else:
             v = round(float(np.clip(sp_base[z] if z < len(sp_base) else 21.0, 15.0, 25.0)), 1)
         setpoints[zid] = v

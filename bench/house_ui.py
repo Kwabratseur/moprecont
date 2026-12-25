@@ -8,7 +8,7 @@ import os
 import subprocess
 import threading
 
-from bench import houses
+from bench import houses, weather
 from bench.local_house import MAX_SPEED
 from bench.runtime import house_command, new_group
 from bench.scenarios import list_scenarios
@@ -177,6 +177,12 @@ class HouseRunner:
             out += ["--scenario", raw["scenario"]]
         if raw.get("seed") is not None:
             out += ["--seed", str(_number(raw, "seed", 0, 2**31 - 1, integer=True))]
+        if raw.get("month") is not None:
+            out += ["--month", str(_number(raw, "month", 1, 12, integer=True))]
+        if raw.get("spell") is not None:
+            if raw["spell"] not in weather.SPELL_K:
+                raise HouseError("spell must be heat or cold")
+            out += ["--spell", raw["spell"]]
         return out
 
     def _send(self, msg):
@@ -206,7 +212,8 @@ class HouseRunner:
         elif action == "reset":
             self._scenario(raw)
             self._send({"cmd": "reset", "scenario": raw.get("scenario") or None,
-                        **({"seed": int(raw["seed"])} if raw.get("seed") is not None else {})})
+                        **{key: int(raw[key]) for key in ("seed", "month") if raw.get(key) is not None},
+                        **({"spell": raw["spell"]} if raw.get("spell") else {})})
         else:
             raise HouseError("unknown action")
         return self.status()

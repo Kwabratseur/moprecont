@@ -17,6 +17,7 @@ FAN_DEFAULTS = {
     "rh_guard_delta": 10.0,
     "demand": None,            # own fan-demand sensor (%); at/above demand_guard MPC follows with 100 %
     "demand_guard": 99,
+    "cool_max_pct": 75,        # in the cooling season cool outdoor air may turn the fan up to this level
     "override_minutes": 60,    # a manual change: MPC leaves the fan alone this long
     "volume": 268.0,
     "infiltration": 45.0,      # m3/h
@@ -129,13 +130,15 @@ def fan_curve(cfg, fan_fit=None):
 
 
 def fan_model(cfg, grid, co2, target, *, cur=None, fixed_val=None, fixed_until=0.0, writes=True,
-              fan_fit=None):
+              fan_fit=None, cooling=False):
     """Fan model for the optimiser (AppDaemon fan_model).
 
     The base per step is the smallest level that keeps the CO2 source under the target. A guard or a
     manual change fixes the steps until it ends; without MPC writing (shadow, switch off) the first
     hour stays at the current level. The fan only follows the CO2 need and the guards push it UP: left
     free, the optimiser used it as a cooling knob and blew heated air outside all night.
+    In the season of ``cooling`` there is no heated air to lose. The plan may then turn the fan up, to ``cool_max_pct``,
+    when the air outside is cooler than the rooms; never below what the CO2 needs (``least``).
     """
     grid = np.asarray(grid, float)
     a, b = fan_curve(cfg, fan_fit)
@@ -150,6 +153,11 @@ def fan_model(cfg, grid, co2, target, *, cur=None, fixed_val=None, fixed_until=0
         fixed[grid < max(float(fixed_until), float(grid[0]) + 900)] = float(fixed_val)
     elif not writes and cur is not None:
         fixed[:4] = float(cur)
-    fixed = np.where(np.isnan(fixed), base, fixed)
-    return {"levels": levels, "base": base, "fixed": fixed, "qv_a": a, "qv_b": b,
+    least = None
+    if cooling:
+        most, least = float(cfg.get("cool_max_pct") or 75), base
+        levels = [x for x in levels if x <= most] or [min(levels)]
+    else:
+        fixed = np.where(np.isnan(fixed), base, fixed)
+    return {"levels": levels, "base": base, "least": least, "fixed": fixed, "qv_a": a, "qv_b": b,
             "power_w": float(cfg.get("power_w", FAN_MODEL_DEFAULTS["power_w"])), "current": cur}

@@ -48,7 +48,7 @@ import numpy as np
 from bench import houses, run_pages
 from bench.house_memory import Learner
 from bench import weather
-from bench.thermal_replay import ThermalReplay
+from bench.thermal_replay import TRUE_PLANT, ThermalReplay
 from moprecont import controls, simcase
 from moprecont.core import mpc_core as mc
 from moprecont.engine import EngineCore
@@ -631,6 +631,10 @@ def states_at(eng, now, Y, i, step_s, goals, case=None):
             if not there:
                 for key in [k for k in eng.table if k.split(".")[1].startswith((what + "_", f"mpc_heating_{what}_"))]:
                     del eng.table[key]
+    elif case.get("weather"):                          # the default house sees the sun coming too, for the blinds and the heat
+        if not getattr(eng, "sun_known", False):
+            eng._p["g"], eng.sun_known = eng._p["g"] * TRUE_PLANT["solar_gain"], True
+        eng.table.update(sun_forecast(Y, i, step_s, now))
     eng.set_states(eng.table)
 
 

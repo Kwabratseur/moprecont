@@ -81,10 +81,16 @@ def test_too_short_a_past_gives_no_verdict(start):
     {"way": "sideways"}, {"days": 0}, {"days": 8}, {"days": True}, {"way": "free", "scenario": "none"}, {"scenario": "official_constant"}, {"change": []},
     {"change": {"colour": 1}}, {"change": {"engine": "../x"}}, {"change": {"engine": 3}}, {"change": {"house": {"rooms": []}}}, {"change": {"wish_k": 9}}, {"change": {"controls": {"select.mpc_heating_profiel": "Nope"}}},
     {"change": {"controls": {"switch.kitchen": "on"}}}, {"change": {"contract": {"kind": "free"}}}, {"change": {"contract": {"kind": "fixed", "buy": .3}}},
-    {"change": {"contract": {"kind": "same", "net": 1}}}])
+    {"change": {"contract": {"kind": "same", "net": 1}}}, {"way": "free", "month": 13}, {"way": "free", "month": 7, "spell": "rain"}, {"way": "ahead", "month": 7}])
 def test_an_order_that_makes_no_sense_is_refused(order):
     with pytest.raises(W.WhatIfError):
         W.check(order)
+
+
+def test_the_app_house_can_start_in_another_month():
+    spec = W.check({"way": "free", "days": 1, "month": 7, "spell": "heat", "change": {"controls": {"number.mpc_heating_tapwater_douches": 2}}})
+    assert (spec["month"], spec["spell"]) == (7, "heat")
+    assert "month" not in W.check({"way": "free", "days": 1})
 
 
 def test_contracts():

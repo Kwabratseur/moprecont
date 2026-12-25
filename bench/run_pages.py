@@ -59,6 +59,14 @@ def files(eng, out, active, at, next_in_s, source, past=None):
     states["sensor.mpc_heating_status"] = {
         "entity_id": "sensor.mpc_heating_status", "state": "active" if active else "shadow",
         "attributes": {"api": mpc["api"], "health": out.get("health"), "layout": layout, "source": source}}
+    extras = {name: {k: v for k, v in what.items() if k != "plan"} for name, what in (out.get("extras") or {}).items() if isinstance(what, dict)}
+    states["sensor.mpc_heating_plan"] = {"entity_id": "sensor.mpc_heating_plan", "state": "ok", "attributes": {"extras": extras}}
+    tank = extras.get("boiler") or {}
+    if tank.get("tank") is not None:                         # as in the sensor HeatMind has in Home Assistant
+        evening = tank.get("deadline") or {}
+        states["sensor.mpc_heating_tapwater"] = {"entity_id": "sensor.mpc_heating_tapwater", "state": evening.get("tank_at_ready"), "attributes": {
+            "unit_of_measurement": "°C", "plan": evening or None, "showers": tank.get("showers"), "boost": tank.get("boost"), "tank": tank["tank"],
+            "setpoint": tank.get("sp"), "reason": tank.get("reason")}}
     return {"mpc.json": clean(mpc), "live.json": clean(publish.live_json_payload(data, active, now=at, source=source)),
             "states.json": clean(states)}
 

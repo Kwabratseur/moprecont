@@ -137,9 +137,9 @@ With `--thermal` those four **answer** (`bench/devices.py`), quarter by quarter 
 fills with heat and is emptied by showers, with the heat pump busy meanwhile; air that gets CO₂ and damp from people and
 fresh air from the fan, which also takes heat along; floors and fan coils that cool, and drip when the water is colder than the
 dew point; blinds that keep the sun out. The house without HeatMind has the same people, showers and weather, one tank
-temperature, one fan speed, blinds that close at night and a cooling that starts when it is two degrees too warm. The result
+temperature, one fan speed, blinds that close at night and a cooling thermostat at 24 °C. The result
 is in `realized.<house>.devices` of every record and in the report: electricity, minutes under a cool shower, hours above
-the CO₂ limit, kelvin-hours more than two degrees too warm, hours in which pipes can drip. Without `--thermal` they are only asked for.
+the CO₂ limit, kelvin-hours above 25 °C, hours in which pipes can drip. Without `--thermal` they are only asked for.
 
 `"weather": {"month": 7, "spell": "heat"}` in a case lets a replay begin on the first of another month, with four days of a cold snap
 (`cold`) or a heatwave (`heat`) from the third day on. Left out it is January, and a case and its digest stay as they were.
@@ -233,10 +233,11 @@ Home Assistant steers it.
 - **Diorama** and **Control** are the pages of [heatmind-dashboard](https://github.com/Kwabratseur/heatmind-dashboard),
   on the simulated house. Every control works: the engine plans again and the house follows.
 - **Twin** shows the same house twice, with the same weather, people and prices: with HeatMind and with the normal
-  schedule. What is still in the battery and the car counts at the mean price, so a full battery is not a loss.
+  schedule. In the bar at the bottom you choose the prices and the month in which it begins, also a July with a heatwave. What is still in the battery and the car counts at the mean price, so a full battery is not a loss.
 - **House** is where you choose what is simulated: one of six standard houses, your own (rooms, insulation, heat pump,
   panels, battery, car), or a copy of the house your HeatMind runs, with all its rooms, also those without a thermostat
-  or a sensor. Diorama, Control, Twin and new replays follow it. HeatMind does not publish everything; what is
+  or a sensor. Diorama, Control, Twin and new replays follow it. Four ticks add a hot water tank, a fan, cooling and
+  blinds: HeatMind then steers those as well, and Twin shows what they did. HeatMind does not publish everything; what is
   estimated is named, so you can check it. A copy holds your room names and stays on your computer.
 - **What if** copies your real house as it is now, or the house in the app, and lives with it for some days at full speed:
   once as it is, and once for every variant you ask for. A variant is another battery, heat pump, number of panels,

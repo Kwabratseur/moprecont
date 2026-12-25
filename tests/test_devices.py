@@ -1,4 +1,5 @@
 """Hot water, ventilation, blinds and cooling of the simulated building: they answer, and the people are the same twice."""
+import copy
 import json
 import math
 import os
@@ -12,7 +13,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 
 from bench import devices, houses, replay, weather
-from moprecont import cooling, simcase
+from moprecont import cooling, fan, simcase
 
 
 def case(weather_=None, goals=None, **on):
@@ -110,8 +111,63 @@ def test_the_blinds_close_at_night_and_shade_on_a_warm_day(summer):
     normal, asked = rows(outs, "base", "blinds", "position"), rows(outs, "mpc", "blinds", "position")
     assert normal[24:30] == [0, 0, 0, 100, 100, 100] or normal[24:30].count(0) in (3, 4)
     assert sum(asked[60:120]) < sum(normal[60:120])
-    warm = {kind: rows(outs, kind, "blinds", "warm_kh_cum")[-1] for kind in devices.KINDS}
-    assert all(math.isfinite(value) and value > 0 for value in warm.values())
+    warm = {kind: rows(outs, kind, "blinds", "over_25c_kh_cum")[-1] for kind in devices.KINDS}
+    assert all(math.isfinite(value) for value in warm.values()) and max(warm.values()) > 0
+
+
+def test_on_a_cool_summer_night_the_fan_brings_the_heat_out():
+    raw = case({"month": 7, "spell": "heat"}, cooling={}, ventilation={}, blinds={"zone": "living_room"})
+    eng, outs, Y = run(5, 3600, raw)
+    asked = [(out["extras"]["fan"], out["extras"]["cooling"]["summer"], np.mean(list(out["realized"]["mpc"]["T"].values())), t) for out, t in zip(outs, Y["t_out"])]
+    more = [(f, summer, inside, t) for f, summer, inside, t in asked if "koele buitenlucht" in (f["reason"] or "")]
+    assert more and all(summer for _, summer, _, _ in more) and max(f["level"] for f, *_ in more) <= 75
+    assert np.mean([inside - t for _, _, inside, t in more]) > 1
+    assert eng.sun_known
+
+
+def test_without_a_cooling_season_the_fan_only_follows_the_air():
+    cfg = fan.merge_fan({"entity": "fan.house", "co2": "sensor.co2"})
+    grid = 1782864000.0 + 900.0 * np.arange(96)
+    co2 = fan.co2_model(cfg, 700.0, np.full(96, 20.0))
+    winter, summer = (fan.fan_model(cfg, grid, co2, 1000.0, cooling=on) for on in (False, True))
+    assert winter["least"] is None and not np.isnan(winter["fixed"]).any()
+    assert np.isnan(summer["fixed"]).any() and (summer["least"] == summer["base"]).all() and max(summer["levels"]) <= 75
+
+
+def test_the_choice_of_the_heating_mode_reaches_the_heat_pump():
+    """HeatMind has this choice itself; it only counted when somebody had made a helper of their own for it."""
+    eng, outs, _ = run(.25, 3600, case({"month": 7}, cooling={}))
+    helper, cfg = replay.DEVICE_ENTITIES["cooling"]["cv_modus"], copy.deepcopy(eng.cfg)
+    own = cfg["extras"]["cooling"]
+    names = [room["name"] for room in eng.house["rooms"]]
+    grid = eng.t0 + 900.0 * np.arange(96)
+
+    def mode(own_choice, other=None):
+        own["cv_modus"] = "input_select.heating_mode" if other else None
+        eng.table[helper] = replay.S(helper, own_choice)
+        eng.table["input_select.heating_mode"] = replay.S("input_select.heating_mode", other or "Auto")
+        eng.set_states(eng.table)
+        return eng._extras(cfg, None, grid, [21.0] * len(names), [20.0] * len(names))["cooling"]
+    assert mode("Uit")["hvac"] == "off" and mode("Uit")["cv_mode"] == "Uit"
+    assert mode("Verwarmen")["cv_mode"] == "Verwarmen" and mode("Koelen")["active"]
+    assert mode("Auto")["cv_mode"] == "Auto" and mode("unavailable")["cv_mode"] == "Auto"
+    assert mode("Koelen", "Auto")["cv_mode"] == "Koelen" and mode("Auto", "Uit")["cv_mode"] == "Uit"        # either of the two
+
+
+def test_a_heat_pump_with_a_lower_limit_never_gets_warmer_water_than_it_takes():
+    """It would refuse the setting and go on with the colder water of before."""
+    eng, outs, _ = run(.25, 3600, case({"month": 7}, cooling={"cv_mode": "Koelen"}))
+    entity = replay.DEVICE_ENTITIES["cooling"]["setpoint"]
+    cfg, names = copy.deepcopy(eng.cfg), [room["name"] for room in eng.house["rooms"]]
+
+    def supply(most):
+        eng.table[entity] = replay.S(entity, "18", min=7, max=most)
+        for key, value in (("t_indoor", "26"), ("rh_indoor", "60")):                                            # a dew point of 17.6
+            eng.table[replay.DEVICE_ENTITIES["cooling"][key]] = replay.S(replay.DEVICE_ENTITIES["cooling"][key], value)
+        eng.set_states(eng.table)
+        return eng._extras(cfg, None, eng.t0 + 900.0 * np.arange(96), [26.0] * len(names), [20.0] * len(names))["cooling"]
+    assert supply(30)["supply"] == pytest.approx(20.6, abs=.1) and not supply(30)["blocked"]
+    assert supply(20)["supply"] is None and supply(20)["blocked"]
 
 
 def test_without_devices_nothing_changes():

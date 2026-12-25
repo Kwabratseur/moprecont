@@ -120,12 +120,17 @@ def night_mask(grid, cr):
 
 
 def build_ctx(mc, grid, sp_base, inp, price, cr, trm, night_min_zone=None, pv=None,
-              base_load=400.0, export=0.05, band_zone=None):
-    """The optimiser context (AppDaemon build_ctx without the actuator models; add co2/fan/blind after)."""
+              base_load=400.0, export=0.05, band_zone=None, cooled=False):
+    """The optimiser context (AppDaemon build_ctx without the actuator models; add co2/fan/blind after).
+
+    The upper limit rises with the weather outside. The standard means that for homes without cooling; one that is ``cooled``
+    has a fixed limit as well, or the cooling would wait until it is 28 C inside."""
     w = cr["w"]
     n = len(grid)
     sp_base = np.asarray(sp_base, float)[:n]
     lims = np.array([mc.atg_limits(r, cr["cls"]) for r in trm])
+    if cooled:
+        lims[:, 1] = np.minimum(lims[:, 1], mc.COOLED_LIMITS.get(cr["cls"], mc.COOLED_LIMITS["II"]))
     night = night_mask(grid, cr)
     nmin = np.asarray(night_min_zone if night_min_zone is not None else [cr["night_min"]] * sp_base.shape[1], float)
     band = w["band"]

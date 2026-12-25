@@ -32,7 +32,7 @@ LIMITS = {"comfort_hi": "a thermostat above what is allowed", "comfort_lo": "a t
           "backup": "a battery without its reserve"}
 KEEP_S = 86400.0                              # a stopped replay is kept from one simulated day on
 # what stands in a house and may differ in a fair "what if"; everything else is the building itself
-EQUIPMENT = {"battery_kwh", "battery_kw", "car_kwh", "car_kw", "pv_kwp", "heat_pump_kw", "fuse_a", "phases"}
+EQUIPMENT = {"battery_kwh", "battery_kw", "car_kwh", "car_kw", "pv_kwp", "heat_pump_kw", "fuse_a", "phases", "devices"}
 LABELS = {"id", "name", "source", "schema"}
 SHELL = {"insulation", "ground_w_k"}           # better insulated is still the same house; per room that is:
 ROOM_SHELL = {"loss_w_k", "strength_w_k"}
@@ -314,7 +314,7 @@ class Library:
         since = float(result.get("since") or rows[0][at["t"]])      # the rows are its last seven days, the totals go back to the start
         days = round((rows[-1][at["t"]] - since) / 86400.0, 3)
         config = {"days": days, "step_s": step, "seed": status.get("seed"), "scenario": status.get("scenario"), "thermal": True,
-                  "outlook": bool(what_if), "controls": controls or {}}
+                  "outlook": bool(what_if), "controls": controls or {}, **({"weather": {"month": status["month"], "spell": status.get("spell")}} if (status.get("month") or 1) != 1 or status.get("spell") else {})}
         if what_if:
             change = what_if.get("change") or {}
             config.update(way=what_if["way"], start=what_if.get("start"), contract=change.get("contract") or {"kind": "same"}, wish_k=change.get("wish_k", 0.0))
@@ -337,7 +337,7 @@ class Library:
         def side(word):
             m = result.get(word) or {}
             return {"cost_eur": m.get("cost"), "kwh": m.get("kwh"), "hp_kwh": m.get("hp_kwh"), "kh_under": m.get("cold_kh"),
-                    **{k: m[v] for k, v in (("kept_eur", "kept"), ("sold_kwh", "sold_kwh")) if v in m}}
+                    **{k: m[v] for k, v in (("kept_eur", "kept"), ("sold_kwh", "sold_kwh"), ("devices", "devices")) if v in m}}
         write_json(os.path.join(folder, "report.json"), {"ok": True, "days": days, "step_s": step, "seed": status.get("seed"),
                                                          "scenario": status.get("scenario"), "baseline": side("without"), "mpc": side("with"),
                                                          "stored_eur": result.get("stored_eur"), "saved_eur": result.get("saved_eur"),
@@ -365,7 +365,8 @@ class Library:
                 goals["goals"] = simcase.for_rooms(goals["goals"], wishes)
             out.update({k: v for k, v in flatten(goals).items() if not k.startswith(("schema", "case_id", "scenario"))})
         if house:
-            out.update({f"house.{k}": v for k, v in house.items() if k not in ("rooms", "model", "schema", "id", "source")})
+            out.update({f"house.{k}": v for k, v in house.items() if k not in ("rooms", "model", "schema", "id", "source", "devices")})
+            out.update({f"house.devices.{k}": v for k, v in (house.get("devices") or {}).items()})
             for r in house.get("rooms") or []:
                 out.update({f"house.{r['name']}.{k}": v for k, v in r.items() if k != "name"})
             out.update(flatten({"house": {"model": house.get("model") or {}}}))
@@ -455,7 +456,8 @@ def unfair(a, b):
         out.append("period")
     if ca["seed"] != cb["seed"] or (ca["kind"] == "twin") != (cb["kind"] == "twin") or sa.get("start") != sb.get("start") or part(sa, "weather.") != part(sb, "weather."):
         out.append("weather")
-    if any(sa.get(key) != sb.get(key) for key in HABITS):
+    own = lambda config, house: config["kind"] == "twin" and set((house or {}).get("devices") or ())            # in a replay the case tells
+    if any(sa.get(key) != sb.get(key) for key in HABITS) or own(ca, ha) != own(cb, hb):
         out.append("devices")
     if ca["realized"] != cb["realized"]:
         out.append("basis")
@@ -465,7 +467,7 @@ def unfair(a, b):
         out.append("step")
     if "building" not in out and shell(ha) != shell(hb):
         out.append("insulation")
-    if "building" not in out and ha and any(ha.get(k) != hb.get(k) for k in EQUIPMENT):
+    if "building" not in out and ha and any(ha.get(k) != hb.get(k) for k in EQUIPMENT - {"devices"}):
         out.append("equipment")
     if _prices(ca["scenario"]) != _prices(cb["scenario"]) or part(sa, "contract.") != part(sb, "contract."):
         out.append("prices")

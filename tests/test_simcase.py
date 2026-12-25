@@ -67,7 +67,7 @@ def test_canonical_case_preserves_goal_defaults_and_maps_legacy_battery_fields()
     ({"devices": {"dhw": {"ready_by": "25:00"}}}, "dhw.ready_by"),
     ({"devices": {"dhw": {"typo": 1}}}, "unknown dhw fields"),
     ({"devices": {"ventilation": {"levels": [20, 20]}}}, "strictly increasing"),
-    ({"devices": {"cooling": {"supply_min": 21}}}, "supply_min exceeds"),
+    ({"devices": {"cooling": {"supply_min": 23}}}, "supply_min exceeds"),
     ({"devices": {"blinds": {"zone": "Living Room"}}}, "blinds.zone"),
     ({"devices": {"typo": {}}}, "only battery, ev, dhw"),
     ({"unexpected": 1, "goals": {}}, "unknown case fields"),
