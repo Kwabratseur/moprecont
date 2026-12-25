@@ -53,6 +53,8 @@ def test_pareto_rows_reused_with_fresh_active_row():
     r = par.reuse_rows(prev, "Eigen", {"kwh": 17.5}, now=1000 + 3600)
     assert r["reused"] and r["rows"][1]["kwh"] == 17.5 and r["rows"][0]["kwh"] == 20.0
     assert par.reuse_rows(prev, "Comfort", {}, now=2000) is None              # profile changed
+    assert par.reuse_rows(prev, "Eigen", {}, now=2000, horizon_h=72.0) is None    # the plan got longer
+    assert par.reuse_rows({**prev, "horizon_h": 72.0}, "Eigen", {}, now=2000, horizon_h=72.0)["horizon_h"] == 72.0
     assert par.reuse_rows(prev, "Eigen", {}, now=1000 + 5 * 3600) is None     # too old
     assert par.reuse_rows({"error": "x"}, "Eigen", {}, now=1000) is None
 

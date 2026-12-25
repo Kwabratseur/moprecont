@@ -287,6 +287,19 @@ def test_ui_exposes_generic_capability_controls_and_readback():
     assert "requested vs synthetic measured; no real device I/O or guaranteed follow-up" in html
 
 
+def test_ui_exposes_every_control_of_heatmind_and_its_own_pages():
+    """The cards are built from the server's table, so a new control needs no change to the page."""
+    with open(os.path.join(ROOT, "bench", "replay_live.html"), encoding="utf-8") as f:
+        html = f.read()
+    for marker in ('id="controls-card"', 'data-tabs="goals"><div class="device-h"><h2>Learning', "Time programme per room", "/app/moments",
+                   "heating_curve", "learn_days", "schedules", 'id="tab-heatmind"', 'id="learn-readback"'):
+        assert marker in html, marker
+    from bench import serve
+    told = serve.case_response(simcase.default_case())["controls"]
+    names = {e for group in told for e in group["controls"]} if isinstance(told, list) else set(told)
+    assert names == set(simcase.case_controls())
+
+
 def test_ui_exposes_run_controls():
     with open(os.path.join(ROOT, "bench", "replay_live.html")) as f:
         html = f.read()

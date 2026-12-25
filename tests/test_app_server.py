@@ -15,6 +15,7 @@ sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 
 from bench import desktop_app, runtime  # noqa: E402
 from bench.house_ui import HouseError, HouseRunner  # noqa: E402
+from test_ha_source import TOKEN, ha  # noqa: E402, F401 - a made-up Home Assistant
 
 
 def call(url, payload=None, origin=None):
@@ -94,6 +95,29 @@ def test_a_house_from_start_to_finish(app):
         time.sleep(.1)
     assert "Turbo" in s["error"] and s["state"] == "paused"
     assert call(app.base + "/api/house/speed", {"x": -1})[0] == 400
+
+
+def test_the_real_house_changes_only_after_you_allow_it(app, ha):  # noqa: F811
+    """From the switch in the app to a changed control, and never from another web page."""
+    post = lambda path, body, origin=app.base: (lambda a: (a[0], json.loads(a[1])))(call(f"{app.base}/api/ha/{path}", body, origin=origin))  # noqa: E731
+    change = {"domain": "number", "service": "set_value", "data": {"entity_id": "number.mpc_heating_anticipation_hours", "value": 24}}
+    assert post("connect", {"url": ha.url, "token": TOKEN})[0] == 202
+    try:
+        assert json.loads(call(app.base + "/api/ha")[1])["control"] is False
+        code, answer = post("call", change)
+        assert code == 400 and "off" in answer["error"] and ha.sent == []
+        for path, body in (("control", {"on": True}), ("call", change), ("command", {"event": "mpc_command", "data": {"cmd": "refit"}})):
+            assert post(path, body, origin="https://example.com")[0] == 403
+        assert post("control", {"on": "yes"})[0] == 400 and post("control", [])[0] == 400
+        code, answer = post("control", {"on": True})
+        assert code == 202 and answer["control"] is True and TOKEN not in json.dumps(answer)
+        assert post("call", change)[0] == 202 and ha.states["number.mpc_heating_anticipation_hours"] == "24.0"
+        assert post("command", {"event": "mpc_command", "data": {"cmd": "refit"}})[0] == 202
+        assert [path for path, _ in ha.sent] == ["/api/services/number/set_value", "/api/events/mpc_command"]
+        assert post("call", {"domain": "light", "service": "turn_on", "data": {"entity_id": "light.kitchen"}})[0] == 400
+        assert post("control", {"on": False})[1]["control"] is False and post("call", change)[0] == 400 and len(ha.sent) == 2
+    finally:
+        assert post("disconnect", {})[1]["connected"] is False
 
 
 def free_port():

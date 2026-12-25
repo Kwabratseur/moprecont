@@ -285,6 +285,15 @@ def test_a_replay_is_followed_kept_and_repeated_with_a_change(server):
     assert get(f"{api}/run?id={first['id']}")["run"]["id"] == first["id"]
     assert call(f"{api}/feed?id={first['id']}")[1].count(b"\n") == 4                                  # three hours and the closing line
 
+    seen = get(server + "/api/moments")                                                               # HeatMind's own pages, of the run and of the test
+    assert seen["moments"] and seen["running"] is False and [m["k"] for m in seen["moments"]] == [0, 1, 2]
+    assert get(f"{server}/api/moments?test={first['id']}")["moments"] == seen["moments"]
+    for where in ("now", first["id"]):
+        assert get(f"{server}/moments/{where}/2/mpc.json")["source"] == "moprecont (replay)"
+    for path in ("now/2/run.json", "now/7/mpc.json", "now/x/mpc.json", "now/2", "../now/2/mpc.json", "0" * 16 + "/2/mpc.json"):
+        assert call(f"{server}/moments/{path}")[0] == 404, path
+    assert call(server + "/api/moments?test=../x")[0] == 404 and b"window.MOMENTS" in call(server + "/app/moments")[1]
+
     house = get(server + "/api/houses")["standard"][0]["house"]
     get(server + "/api/houses/use", {"house": house})
     assert get(api + "/again", {"id": first["id"], "name": "Dearer", "changes": {"scenario": "official_winter_peak"}}) == {"ok": True, "kind": "replay"}

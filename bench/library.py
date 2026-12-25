@@ -19,11 +19,11 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 
-from bench import houses
+from bench import houses, run_pages
 from bench.boptest_data import OFFICIAL_RUNS
 from bench.replay_to_contract import convert as convert_replay
 from bench.run_registry import RUN_ID_RE, RegistryError, RunRegistry, hash_live_case_sequence, inspect_contract, make_case_key
-from moprecont import __version__
+from moprecont import __version__, simcase
 
 ABOUT = "about.json"
 MAX_NAME, MAX_NOTE, MAX_COMPARE, MAX_POINTS = 80, 2000, 6, 1500
@@ -117,6 +117,10 @@ class Library:
         except (OSError, ValueError):
             return {}
         return value if isinstance(value, dict) else {}
+
+    def pages(self, run_id):
+        """The folder with the moments of a test for HeatMind's own pages; there may be none in it."""
+        return os.path.join(self._dir(run_id), "pages")
 
     def feed(self, run_id):
         """Path of the replay feed of a test, or None when it has none."""
@@ -272,6 +276,7 @@ class Library:
                 manifest["files"]["live"] = f"runs/{run_id}/live.jsonl"
                 contract = os.path.join(folder, "contract.jsonl")
                 convert_replay(feed, contract, case=run_id)
+                run_pages.copy(live + ".pages", os.path.join(folder, "pages"))
                 report = _load(out) if status == "complete" else None
                 report = report or _partial_report(last, settings)
                 write_json(os.path.join(folder, "report.json"), report)
@@ -352,8 +357,8 @@ class Library:
         if case:
             goals = copy.deepcopy(case)
             wishes = {r["name"] for r in house.get("rooms") or [] if r.get("heated")}
-            if wishes and isinstance((goals.get("goals") or {}).get("setpoints"), dict):        # not the rooms of another house
-                goals["goals"]["setpoints"] = {k: v for k, v in goals["goals"]["setpoints"].items() if k in wishes}
+            if wishes and isinstance(goals.get("goals"), dict):        # not the rooms of another house
+                goals["goals"] = simcase.for_rooms(goals["goals"], wishes)
             out.update({k: v for k, v in flatten(goals).items() if not k.startswith(("schema", "case_id", "scenario"))})
         if house:
             out.update({f"house.{k}": v for k, v in house.items() if k not in ("rooms", "model", "schema", "id", "source")})

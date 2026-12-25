@@ -54,6 +54,7 @@ class ThermalReplay:
         self.zone_names = [zone["name"] for zone in eng.house["zones"]]
         self.x = None
         self.last = {"base": None, "mpc": None}
+        self.owed, self.calling = {}, {}
         self.cumulative = {
             kind: {"cost_eur": 0.0, "kwh": 0.0, "hp_kwh": 0.0, "kh_under": 0.0, "kh_over": 0.0}
             for kind in ("base", "mpc")
@@ -114,6 +115,16 @@ class ThermalReplay:
         mpc_sup = _edge_resize(series.get("sup"), n, out.get("sup_now") or 35.0)
         base_sup = _edge_resize(series.get("sup_base"), n, out.get("sup_now") or 35.0)
         return pref, np.tile(pref, (n, 1)), mpc_sp, base_sup, mpc_sup
+
+    def valves(self):
+        """What a thermostat shows of a room that gets part of what its radiator can give: open for that part of the time."""
+        last = self.last["mpc"]
+        for i, zone in enumerate(self.zone_names):
+            most = float(self.plant["UA"][i]) * max(float(np.mean(last["Tw"])) - float(self.x["mpc"][i]), 1.0)
+            owed = self.owed.get(zone, 0.0) + float(np.mean(last["Q"][:, i])) / most
+            self.calling[zone] = owed >= .5
+            self.owed[zone] = float(np.clip(owed - self.calling[zone], -1.0, 1.0))
+        return self.calling
 
     def unexplained(self, i):
         """Heat (W per room) that the model has no name for: none in a simulated building."""

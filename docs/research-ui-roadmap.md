@@ -9,6 +9,9 @@ What HeatMind Lab (the app) and its research page get, in the order they are bui
 | 2 | Your real house as the starting point | in 1.23.0 |
 | 3 | More at the same time | in 1.24.0 |
 | 4 | A guide, with examples that start with one click | in 1.25.0 |
+| 5 | Settings, and an AI assistant that works along | in 1.25.0 |
+| 6 | HeatMind's own pages and controls everywhere, also for the real house | in 1.27.0 |
+| 7 | Hot water, ventilation, cooling and blinds that answer in the simulated house | next |
 
 ## Step 0: your own house, or another one
 
@@ -40,7 +43,7 @@ What HeatMind Lab (the app) and its research page get, in the order they are bui
 - **A test with battery and car**: a replay does not steer the battery, only the twin does. A what-if therefore becomes
   a twin with a fixed number of days, at full speed, that ends up in the library by itself.
 - An exact copy needs HeatMind to publish its complete learned model: a small addition there.
-- The app only ever reads from Home Assistant. BOPTEST buildings cannot start from a real house.
+- Copying and watching never change anything in Home Assistant. BOPTEST buildings cannot start from a real house.
 
 ## Step 3: more at the same time
 
@@ -69,6 +72,22 @@ What HeatMind Lab (the app) and its research page get, in the order they are bui
   and only from this computer or also from the home network. Off until it is switched on.
 - Tools to look at the house and to ask What if, so that an assistant answers a question the way the page does.
 - `moprecont-app --mcp` for programs that start their own servers, such as the Claude app.
+
+## Step 6: HeatMind's own pages and controls everywhere
+
+- **A replay opens in HeatMind's own pages**, for up to 40 moments: predicted against measured, the fits, the model with its
+  resistances, health, the energy flows and the Diorama. They are the pages of Home Assistant, not a copy of them.
+- **All controls** of HeatMind in a replay, from one table with names, limits and defaults, with what you changed marked
+  and what the engine really used read back. Plus a time programme per room and a heating curve.
+- **HeatMind learns**: in the simulated house every night, in a replay when you ask for it, only from what the sensors
+  measured. Fit now, back to the previous model, the learning mode and being away work in the simulated house.
+- **Control the real house** from the app: off by default, only with an access token, only HeatMind's own controls and
+  actions, with every change read back and listed. Not for AI assistants.
+
+## Step 7: devices that answer
+
+- In a replay, hot water, ventilation, cooling and blinds show what HeatMind asks of them. The simulated building does not
+  react yet: a tank that cools down, air that gets fresher, a room that stays cool behind a blind.
 
 ## Agreements
 

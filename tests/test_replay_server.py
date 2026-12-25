@@ -174,7 +174,7 @@ def test_server_routes_and_short_parallel_replay(tmp_path):
 
         code, body, _ = _call(base + "/")
         assert code == 200
-        assert b"not full HA UI parity" in body
+        assert b"HeatMind's own pages are on the HeatMind tab" in body
         assert _call(base + "/pyproject.toml")[0] == 404
         assert _call(base + "/bench/serve.py")[0] == 404
         assert _call(base + "/api/pause")[0] == 405

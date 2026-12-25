@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
-from moprecont import __version__
+from moprecont import __version__, simcase
 from bench.boptest_data import OFFICIAL_EVAL_DAYS, OFFICIAL_IDENT_DAYS, OFFICIAL_RUNS
 from bench.boptest_env import BOPTEST_TAG, LINUX_ONLY, TESTCASES, runs_here
 from bench.boptest_to_contract import convert as convert_boptest_contract
@@ -432,7 +432,7 @@ class ReplayRunner:
         for run_id in filter(None, ids):
             try:
                 house, case = library._read(run_id, "house.json"), library._read(run_id, "case.json")
-                names += [r["name"] for r in house.get("rooms") or []] + list(((case.get("goals") or {}).get("setpoints") or {}))
+                names += [r["name"] for r in house.get("rooms") or []] + simcase.room_names(case)
                 house_names.append(house.get("name"))
             except (LibraryError, KeyError, TypeError, AttributeError):
                 continue

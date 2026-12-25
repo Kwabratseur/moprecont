@@ -109,6 +109,12 @@
   .fields label:not(.switch){display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--dim)}
   .fields input:not([type=checkbox]),select{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:6px 9px;color:var(--txt);min-height:36px}
   .fields input:not([type=checkbox]){width:104px} .fields input[type=text]{width:128px}
+  .control-group{display:grid;grid-template-columns:150px minmax(0,1fr);gap:8px 16px;padding:10px 0;border-top:1px solid var(--line)} .control-group:first-child{border-top:0;padding-top:0} .control-group h3{margin:6px 0 0;font-size:13px;font-weight:600}
+  .fields label.set{color:var(--accent)} .fields label.set>.mark::after{content:" · changed"}
+  .block{display:flex;flex-wrap:wrap;gap:8px 10px;align-items:end;padding:10px 0;border-bottom:1px solid var(--line)} .block label:not(.day){display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--dim)}
+  .block input:not([type=checkbox]){background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:6px 9px;color:var(--txt);min-height:36px;width:118px} .block input[type=number]{width:76px} .fields input[type=time]{width:118px} .block .day{display:flex;flex-direction:column;align-items:center;font-size:12px;color:var(--dim)}
+  #heatmind-pages{padding:0;overflow:hidden;height:calc(100vh - 150px);min-height:560px} #heatmind-pages iframe{border:0;width:100%;height:100%;display:block}
+  @media(max-width:600px){.control-group{grid-template-columns:minmax(0,1fr)}}
   .device{display:flex;flex-direction:column;gap:10px} .device-h{display:flex;justify-content:space-between;align-items:center;gap:10px}
   .device:has(.device-h input:not(:checked)) .fields{opacity:.5}
   details>summary{cursor:pointer;color:var(--dim);font-size:13px;padding:4px 0} details[open]>summary{margin-bottom:8px}
@@ -171,6 +177,7 @@
   <button type="button" role="tab" id="tab-outlook" data-tab="outlook">7 days</button>
   <button type="button" role="tab" id="tab-goals" data-tab="goals">Goals</button>
   <button type="button" role="tab" id="tab-model" data-tab="model">Model</button>
+  <button type="button" role="tab" id="tab-heatmind" data-tab="heatmind">HeatMind</button>
   <button type="button" role="tab" id="tab-experiments" data-tab="experiments">Experiments</button>
 </nav>
 <main id="view" role="tabpanel" aria-labelledby="tab-overview">
@@ -179,7 +186,7 @@
     <div class="qcard"><span>Comfort</span><div class="seg"><button type="button" id="mb-eco">Eco −1°</button><button type="button" id="mb-comfort">Comfort</button><button type="button" id="mb-boost">Boost +0.5°</button></div></div>
     <div class="qcard"><label class="switch"><input id="g-preheat" type="checkbox">Pre-heat</label></div>
     <div class="qcard"><label class="switch"><input id="g-precool" type="checkbox">Pre-cool</label></div>
-    <div class="qcard" title="How many hours before it comes the house reacts to the cold, heat and expensive days the 7-day outlook sees. The plan itself always looks 36 hours ahead. Needs “7-day outlook” (New run)."><label for="g-anticipation_h">Anticipate <output id="g-anticipation_h-out" for="g-anticipation_h">120 h</output></label><input id="g-anticipation_h" type="range" min="0" max="120" step="6" value="120"></div>
+    <div class="qcard" title="How many hours before it comes the house reacts to the cold, heat and expensive days the 7-day outlook sees. The plan itself always looks at least 36 hours ahead. Needs “7-day outlook” (New run)."><label for="g-anticipation_h">Anticipate <output id="g-anticipation_h-out" for="g-anticipation_h">120 h</output></label><input id="g-anticipation_h" type="range" min="0" max="120" step="6" value="120"></div>
     <span id="goalstat" class="note" role="status" style="align-self:center"></span>
   </div>
 
@@ -252,7 +259,18 @@
       <label>Heat pump supply (°C)<input id="g-hp_supply" type="number" value="35"></label>
       <label>Price scenario<select id="g-scenario"><option value="">synthetic tariff</option></select></label>
     </div>
+    <div class="fields">
+      <label class="switch" title="The water temperature the heat pump would use without HeatMind. Off: always 36.5 °C"><input id="g-curve" type="checkbox">Heating curve</label>
+      <label>Water at −10 °C outside<input id="g-curve_cold" type="number" min="20" max="65" step="0.5" value="45"></label>
+      <label>Water at 15 °C outside<input id="g-curve_mild" type="number" min="20" max="65" step="0.5" value="28"></label>
+    </div>
     <div class="note">Room temperatures are set on the Overview tab. A changed price scenario needs a new run; everything else applies from the next cycle.</div></section>
+  <section class="card half device" data-tabs="goals"><div class="device-h"><h2>Time programme per room</h2><button id="btn-block" class="btn" type="button">+ Add a block</button></div>
+    <div id="blocks"></div>
+    <div class="note">What the thermostat of a room is set to in those hours, as with a schedule in Home Assistant. Outside them it has the temperature from the Overview tab.</div></section>
+  <section class="card device" id="controls-card" data-tabs="goals"><div class="device-h"><h2>HeatMind controls <small>the same as in Home Assistant</small></h2><button id="btn-controls-default" class="btn" type="button">All as standard</button></div>
+    <div id="controls"></div>
+    <div class="note">Every control starts as HeatMind sets it; what you changed is marked and stored with the run. The weights only count in the profile “own weights”.</div></section>
   <section class="card half device" data-tabs="goals"><div class="device-h"><h2>EV charger</h2><label class="switch"><input id="g-ev_enabled" type="checkbox" checked aria-label="EV control"></label></div>
     <div class="fields">
       <label>Mode<select id="g-ev_mode"><option value="cheapest">cheapest</option><option value="solar">solar</option><option value="now">now</option><option value="off">off</option></select></label>
@@ -341,7 +359,13 @@
       <label>Daytime minimum (%)<input id="g-blinds_min_day" type="number" min="0" max="100" value="100"></label>
       <label>Min. between moves (min)<input id="g-blinds_min_move_minutes" type="number" min="0" step="1" value="60"></label>
     </div></details></section>
-  <section class="card" data-tabs="goals"><h2>Hot water, ventilation, cooling and blinds — what the controller does now</h2>
+  <section class="card half device" data-tabs="goals"><div class="device-h"><h2>Learning</h2></div>
+    <div class="fields">
+      <label>Fit the model<select id="g-learn_days"><option value="0">never</option><option value="1">every night</option><option value="3">every 3 nights</option><option value="7">every week</option></select></label>
+    </div>
+    <pre id="learn-readback" class="readback">no fit yet…</pre>
+    <div class="note">HeatMind then remembers what the sensors measured and learns the house from it, as in Home Assistant: the first fits need a few days. Only in a run with “Real comparison”, because without it the temperatures do not answer to the heating. The HeatMind tab shows what it learned.</div></section>
+  <section class="card half" data-tabs="goals"><h2>Hot water, ventilation, cooling and blinds — what the controller does now</h2>
     <pre id="device-readback" class="readback">device capabilities: disabled or waiting for the first cycle…</pre>
     <div class="note">Requested and measured values are kept apart. Everything here is synthetic: no real device is read or written.</div></section>
 
@@ -353,6 +377,8 @@
   <section class="card half" data-tabs="model"><h2>Measured minus predicted <small>last 600 cycles</small></h2><canvas id="c-res" height="180" data-hover></canvas><div class="legend" id="reslegend"></div></section>
   <section class="card half" data-tabs="model"><h2>Active goals and engine flags</h2><div id="modes" class="text">…</div></section>
   <section class="card half" data-tabs="model"><h2>Control log</h2><pre id="ctllog" class="log">no control events yet…</pre></section>
+
+  <section class="card" id="heatmind-pages" data-tabs="heatmind" aria-label="HeatMind's own pages for this run"></section>
 
   <section class="card" id="boptest" data-tabs="experiments"><h2>BOPTEST experiments <small>benchmark buildings with and without MPC</small></h2>
     <div id="b-connection" class="note" role="status">connecting to MCP…</div>
@@ -407,7 +433,7 @@ moprecont-replay --mcp-data ./mcp-runtime --data ./replay-runtime</pre>
 </main>
 <div id="savebar" hidden><b>Unsaved goals</b><span class="dim">nothing changes in the simulation until you apply</span><span class="spacer"></span><button id="btn-revert" class="btn" type="button">Undo</button><button id="btn-apply" class="btn primary" type="button">Apply from the next cycle</button></div>
 <div id="tipline" hidden></div><div id="tip" role="status" hidden></div>
-<div class="foot">Synthetic house and synthetic devices: nothing here reads from or writes to a real Home Assistant. A research page, not full HA UI parity.</div>
+<div class="foot">Synthetic house and synthetic devices: nothing here reads from or writes to a real Home Assistant. HeatMind's own pages are on the HeatMind tab.</div>
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
@@ -478,7 +504,7 @@ $("btn-theme").onclick = () => {
 // ?test=<id>: play a stored test of the library back; there is nothing to steer or to start then
 const TEST = /[?&]test=([0-9a-f]{16})/.exec(window.location?.search || "")?.[1] || null;
 const APP = (() => { try { return parent !== window && parent.LAB || null; } catch (e) { return null; } })();
-const TABS = ["overview", "rooms", "energy", "outlook", "goals", "model", "experiments"].filter(tab => !TEST || !["outlook", "goals", "experiments"].includes(tab));
+const TABS = ["overview", "rooms", "energy", "outlook", "goals", "model", "heatmind", "experiments"].filter(tab => !TEST || !["outlook", "goals", "experiments"].includes(tab));
 let activeTab = "overview";
 function showTab(name, remember = true) {
   activeTab = TABS.includes(name) ? name : "overview";
@@ -489,6 +515,9 @@ function showTab(name, remember = true) {
   $("view").setAttribute("aria-labelledby", "tab-" + activeTab);
   document.querySelectorAll("[data-tabs]").forEach(block => { block.hidden = !block.dataset.tabs.split(" ").includes(activeTab); });
   hideTip(); outlookKey = "";
+  if (activeTab === "heatmind" && !$("heatmind-pages").children.length) {      // HeatMind's own pages, at a moment of this run
+    const pages = el("iframe"); pages.title = "HeatMind's own pages for this run"; pages.src = "/app/moments" + (TEST ? "?test=" + TEST : ""); $("heatmind-pages").append(pages);
+  }
   if (remember) {
     history.replaceState(null, "", "#" + activeTab);
     $("tab-" + activeTab).scrollIntoView({ block: "nearest", inline: "center" });
@@ -740,6 +769,61 @@ function deviceControlsPayload() {
   });
   return result;
 }
+// The controls HeatMind has in Home Assistant: the server says which there are, with their limits and options.
+const CONTROL_GROUPS = [["goals", "Goals and comfort"], ["people", "Night and visitors"], ["ahead", "Looking ahead"], ["weights", "Own weights"], ["battery", "Battery"], ["learning", "Learning"]];
+const CONTROL_WORDS = {Balans: "balanced", Zuinig: "economical", Goedkoop: "cheap", "Gezonde lucht": "healthy air", Zon: "sun", Eigen: "own weights", Verwarmen: "heating", Koelen: "cooling", Uit: "off",
+  Ruim: "generous", Normaal: "normal", Auto: "automatic", auto: "automatic", self_consume: "use it at home", export_first: "sell it first"};
+let controlTable = {};
+const controlValue = (entity, input) => input.type === "checkbox" ? (input.checked ? "on" : "off") : input.type === "number" ? +input.value : input.type === "time" ? (input.value.length === 5 ? input.value + ":00" : input.value) : input.value;
+function setControl(entity, value) {
+  const input = $("c-" + entity); if (!input) return;
+  if (input.type === "checkbox") input.checked = value === "on"; else input.value = input.type === "time" ? String(value).slice(0, 5) : value;
+  input.closest("label").classList.toggle("set", controlValue(entity, input) !== controlTable[entity].default);
+}
+function buildControls(table) {
+  const key = JSON.stringify(table); if (!Object.keys(table).length || $("controls").dataset.key === key) return;
+  controlTable = table; $("controls").textContent = ""; $("controls").dataset.key = key;
+  CONTROL_GROUPS.forEach(([group, title]) => {
+    const mine = Object.entries(table).filter(([, what]) => what.group === group); if (!mine.length) return;
+    const box = el("div", "control-group"), fields = el("div", "fields"); box.append(el("h3", "", title), fields);
+    mine.forEach(([entity, what]) => {
+      const kind = entity.split(".")[0], label = el("label", kind === "switch" ? "switch" : ""), name = what.name + (what.unit ? ` (${what.unit})` : "");
+      const input = el(kind === "select" ? "select" : "input"); input.id = "c-" + entity; input.title = entity;
+      const words = el("span", "mark", name);
+      if (kind === "switch") { input.type = "checkbox"; label.append(input, words); } else {
+        if (kind === "number") { input.type = "number"; input.min = what.min; input.max = what.max; input.step = what.step; }
+        if (kind === "time") input.type = "time";
+        if (kind === "select") what.options.forEach(option => { const o = el("option", "", CONTROL_WORDS[option] || option); o.value = option; input.append(o); });
+        label.append(words, input);
+      }
+      input.addEventListener("input", () => { setControl(entity, controlValue(entity, input)); goalsChanged(false); });
+      fields.append(label);
+    });
+    $("controls").append(box);
+  });
+}
+function controlsPayload() {                             // only what differs from the start value: the rest is as HeatMind sets it
+  const taken = [["cooling", "select.mpc_heating_cv_modus"], ["ventilation", "select.mpc_heating_lucht"]].filter(([device]) => $(`g-${device}_enabled`).checked).map(([, entity]) => entity), out = {};
+  Object.entries(controlTable).forEach(([entity, what]) => { const value = controlValue(entity, $("c-" + entity)); if (value !== what.default && !taken.includes(entity)) out[entity] = value; });
+  return out;
+}
+$("btn-controls-default").onclick = () => { Object.entries(controlTable).forEach(([entity, what]) => setControl(entity, what.default)); goalsChanged(false); };
+// A time programme per room: blocks of days and hours with their own temperature.
+const DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+function addBlock(room, block) {
+  const line = el("div", "block"), field = (text, input) => { const label = el("label", "", text); label.append(input); line.append(label); return input; };
+  const rooms = field("Room", el("select")); [...new Set([...Object.keys(MODE_BASE), ...(room ? [room] : [])])].forEach(name => { const o = el("option", "", name); o.value = name; rooms.append(o); }); if (room) rooms.value = room;
+  const make = (type, value) => { const input = el("input"); input.type = type; input.value = value; return input; };
+  const from = field("From", make("time", block.from.slice(0, 5))), until = field("Until", make("time", block.until.slice(0, 5))), degrees = field("°C", make("number", block.setpoint)); degrees.min = 5; degrees.max = 28; degrees.step = 0.5;
+  const days = DAY_NAMES.map((name, i) => { const label = el("label", "day", name), box = make("checkbox", ""); box.checked = block.days[i]; label.append(box); line.append(label); return box; });
+  const away = el("button", "btn", "Remove"); away.type = "button"; away.onclick = () => { line.remove(); goalsChanged(false); }; line.append(away);
+  line.addEventListener("input", () => goalsChanged(false));
+  line.read = () => [rooms.value, {days: days.map(box => box.checked), from: from.value, until: until.value, setpoint: +degrees.value}];
+  $("blocks").append(line);
+}
+function loadBlocks(schedules) { $("blocks").textContent = ""; Object.entries(schedules || {}).forEach(([room, blocks]) => blocks.forEach(block => addBlock(room, block))); }
+function blocksPayload() { const out = {}; Array.from($("blocks").children).forEach(line => { const [room, block] = line.read(); (out[room] ??= []).push(block); }); return out; }
+$("btn-block").onclick = () => { addBlock(null, {days: DAY_NAMES.map(() => true), from: "22:30", until: "06:30", setpoint: 18}); goalsChanged(false); };
 // The chosen house (the House tab of the app); without one the replay has its own four rooms.
 const REPLAY_ROOMS = [["living_room", "Living room"], ["kitchen", "kitchen"], ["bedroom", "bedroom"], ["study", "study"]];
 function showHouse(house) {
@@ -778,6 +862,12 @@ async function loadGoals() {
     .forEach(k => { const el = $("g-" + k); if (el && g[k] != null) el.checked = !!g[k]; });
   (g.ev_days || []).forEach((enabled, i) => { $("g-ev_day_" + i).checked = enabled; });
   markPresence(g.presence || "home");
+  buildControls(r.controls || {});
+  Object.entries(controlTable).forEach(([entity, what]) => setControl(entity, g.controls?.[entity] ?? what.default));
+  loadBlocks(g.schedules);
+  $("g-curve").checked = !!g.heating_curve; $("g-curve_cold").value = g.heating_curve?.at_minus_10 ?? 45; $("g-curve_mild").value = g.heating_curve?.at_15 ?? 28;
+  if (g.learn_days && !Array.from($("g-learn_days").options).some(o => +o.value === g.learn_days)) { const o = el("option", "", `every ${g.learn_days} nights`); o.value = g.learn_days; $("g-learn_days").append(o); }
+  $("g-learn_days").value = g.learn_days || 0;
   loadDeviceControls();
   updateSlotLimit();
   markMode(MODE_OFF[g.mode] != null ? g.mode : "comfort");      // the button only: the rooms keep their own values
@@ -790,7 +880,8 @@ async function applyGoals() {
               presence: $("g-presence").value, away_k: +$("g-away_k").value,
               preheat: $("g-preheat").checked, precool: $("g-precool").checked,
               anticipation_h: +$("g-anticipation_h").value,
-              hp_supply: +$("g-hp_supply").value };
+              hp_supply: +$("g-hp_supply").value, controls: controlsPayload(), schedules: blocksPayload(), learn_days: +$("g-learn_days").value,
+              heating_curve: $("g-curve").checked ? {at_minus_10: +$("g-curve_cold").value, at_15: +$("g-curve_mild").value} : null };
   Object.keys(MODE_BASE).forEach(r => { const inp = $("g-" + r); goals.setpoints[r] = inp ? +inp.value : currentCase.goals.setpoints?.[r] ?? MODE_BASE[r]; });
   const battery = { ...currentCase.devices.battery,
     enabled: $("g-battery_enabled").checked, profile: $("g-battery_profile").value,
@@ -2014,9 +2105,14 @@ function render() {
     $("modes").textContent = [
       `cycle ${last.k + 1}: ${g.mode ?? "comfort"}, ${g.presence ?? "home"} (away lowers ${g.away_k ?? 2} K) · pre-heat ${g.preheat ? "on" : "off"} · pre-cool ${g.precool ? "on" : "off"} · anticipates ${g.anticipation_h ?? 120} h`,
       `wanted: ${Object.entries(g.setpoints || {}).map(([r, v]) => `${r} ${v}°`).join(" · ") || "–"}`,
+      `HeatMind controls: ${Object.entries(g.controls || {}).map(([entity, value]) => `${controlTable[entity]?.name || entity} ${CONTROL_WORDS[value] || value}`).join(" · ") || "all as standard"}`,
+      `time programme: ${Object.entries(g.schedules || {}).map(([room, blocks]) => `${room} ${blocks.length} ${blocks.length === 1 ? "block" : "blocks"}`).join(" · ") || "none"} · heating curve ${g.heating_curve ? `${g.heating_curve.at_minus_10} °C at −10, ${g.heating_curve.at_15} °C at 15` : "off (36.5 °C)"}`,
       `EV to ${g.ev_target ?? "–"} % (at least ${g.ev_min ?? "–"} %) by ${g.ev_ready ?? "–"} · battery ${g.battery_mode ?? "–"}, keeps ${g.battery_safety ?? "–"} %`,
       `engine: gate veto ${flag(last.gate_veto)} · rooms without reading ${flag(last.no_reading)} · heat pump offline ${last.hp_off ? "yes" : "no"} · incidents ${last.incidents ?? 0} · planned supply ${num(last.sup_plan, 1)} °C`,
     ].join("\n");
+    const learned = last.learning, fit = learned?.last;
+    $("learn-readback").textContent = !g.learn_days ? "off: the run keeps the model it starts with" : !learned ? "this run has no simulated building to learn from: start one with “Real comparison”"
+      : `${learned.fits} ${learned.fits === 1 ? "fit" : "fits"} so far` + (!fit ? "" : `\nlast: ${fmtDT(fit.t)}, ${fit.accepted ? "accepted" : "not accepted"}` + (fit.error ? ` (${fit.error})` : ` · error ${num(fit.val_new, 3)} K` + (fit.val_old == null ? "" : `, the model before it ${num(fit.val_old, 3)} K`)));
     renderBatteryTelemetry(last.battery_telemetry);
     renderEvTelemetry(last.ev_telemetry);
     renderDeviceTelemetry(last.device_telemetry); }

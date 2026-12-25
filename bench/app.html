@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>HeatMind Lab</title>
-<!-- The app: the HeatMind pages on a simulated house (or, read-only, on a real one) and the research tools. -->
+<!-- The app: the HeatMind pages on a simulated house (or on a real one, which it only changes when you allow that) and the research tools. -->
 <style>
   /* same colours as the research page and the dashboard; orange = with HeatMind, grey = without */
   :root{color-scheme:dark;--bg:#1c2630;--panel:#232f3b;--line:#33404d;--txt:#eef2f6;--dim:#9fb0c0;--accent:#ff8c42;--on-accent:#1c2630;
@@ -31,6 +31,7 @@
   /* where the numbers come from: the real house, a simulation or a stored test, on every page */
   #herkomst{display:inline-flex;align-items:center;gap:8px;white-space:nowrap;font-variant-numeric:tabular-nums} #herkomst i{width:9px;height:9px;border-radius:50%;background:var(--bron)} #herkomst b{font-weight:600} #herkomst span{color:var(--dim)} #herkomst span:empty{display:none}
   #kop{box-shadow:inset 0 3px var(--bron)} [data-bron=live]{--bron:var(--live)} [data-bron=sim]{--bron:var(--sim)} [data-bron=saved]{--bron:var(--saved)}
+  [data-bron=live][data-bedien=aan]{--bron:#ff6f91} #bedien{display:inline-flex;align-items:center;gap:8px} #bedien i{width:26px;height:15px;border-radius:8px;background:#435261;position:relative} #bedien i::after{content:"";position:absolute;left:2px;top:2px;width:11px;height:11px;border-radius:50%;background:#fff} #bedien[aria-pressed=true]{border-color:var(--bron)} #bedien[aria-pressed=true] i{background:var(--bron)} #bedien[aria-pressed=true] i::after{left:13px}
   .bezig{display:grid;grid-template-columns:minmax(120px,auto) minmax(80px,1fr) auto auto auto;gap:4px 14px;align-items:center;padding:6px 16px;border-top:1px solid var(--line)} .bezig .btn{min-height:30px}
   #wachtrij{border-top:1px solid var(--line);padding:6px 16px;color:var(--dim)} #wachtrij summary{cursor:pointer;margin:0} #wachtrij ul{margin:6px 0;padding:0 0 0 18px;max-height:26vh;overflow-y:auto} #wachtrij li{padding:3px 0} #wachtrij .link{background:none;border:0;padding:0;color:var(--accent);cursor:pointer;font:inherit}
   .bezig b{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:44ch} .bezig span{color:var(--dim);font-variant-numeric:tabular-nums} .bezig progress{width:100%;height:6px;accent-color:var(--sim)}
@@ -62,6 +63,7 @@
   dialog .rij{display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap;margin-top:20px} dialog .bad{color:var(--bad);margin:12px 0 0}
   .koprij{display:flex;gap:10px 18px;align-items:center;flex-wrap:wrap}
   @media(max-width:1500px){body:not([data-bron=live]) #herkomst span{display:none}}
+  @media(max-width:1400px){#herkomst span{display:none}}
   @media(max-width:720px){#tabs{order:3;flex-basis:100%} #herkomst{margin-left:auto} #herkomst span{display:none} .bezig{grid-template-columns:1fr auto auto} .bezig progress{grid-row:2;grid-column:1/-1} .bezig span{grid-column:1/-1} #klok{min-width:0} #saldo{margin-left:0;flex-basis:100%}}
 </style>
 </head>
@@ -71,6 +73,7 @@
   <h1>HeatMind Lab</h1>
   <div id="tabs" role="tablist"></div>
   <span id="herkomst" role="status"><i></i><b></b><span></span></span>
+  <button class="btn" id="bedien" aria-pressed="false" hidden><i></i><span></span></button>
   <button class="btn" id="bron" aria-haspopup="dialog"></button>
   <button class="btn" id="gids" aria-haspopup="dialog" hidden></button>
 </header>
@@ -100,6 +103,11 @@
     <div class="rij"><button class="btn" type="button" id="ha-weg"></button><button class="btn" type="button" id="ha-sluit"></button><button class="btn primary" type="submit" id="ha-ok"></button></div>
   </form>
 </dialog>
+<dialog id="aan" aria-labelledby="aan-kop">
+  <h2 id="aan-kop"></h2><p id="aan-uitleg"></p>
+  <p class="bad" id="aan-fout" role="alert" hidden></p>
+  <div class="rij"><button class="btn" type="button" id="aan-nee"></button><button class="btn primary" type="button" id="aan-ja"></button></div>
+</dialog>
 <script src="/app/heatmind-dashboard.js"></script>
 <script>
 "use strict";
@@ -125,12 +133,22 @@
   const hass = states => ({
     states, language: lang, locale: { language: lang }, config: { currency: "EUR" }, user: { name: "" },
     callService: async (domain, service, data) => {
-      if (source === "ha") { const m = T("HeatMind Lab only watches your real house. Change it in Home Assistant.", "HeatMind Lab kijkt alleen mee met je echte huis. Wijzigen doe je in Home Assistant."); fault(m); throw new Error(m); }
+      if (source === "ha") return change("/api/ha/call", { domain, service, data: data || {} });
       const next = { turn_on: "on", turn_off: "off" }[service] ?? data?.option ?? data?.value ?? data?.time;     // visible at once, the answer follows
       for (const id of [].concat(data?.entity_id || [])) if (el.hass.states[id] && next != null) el.hass.states[id] = { ...el.hass.states[id], state: String(next) };
       return post("/api/house/call", { domain, service, data: data || {} });
     },
+    callWS: async m => {                                      // the learning page sends its commands as events, and asks for the answer of a scan
+      if (m.type === "call_service") return el.hass.callService(m.domain, m.service, m.service_data);
+      if (m.type !== "fire_event") throw new Error(m.type);
+      return source === "ha" ? change("/api/ha/command", { event: m.event_type, data: m.event_data || {} }) : post("/api/house/call", { domain: "event", service: m.event_type, data: m.event_data || {} });
+    },
   });
+  // a change in the real house: only when you switched that on, and what the page then shows is what Home Assistant says
+  async function change(path, body) {
+    if (!HA.control) { const m = HA.token ? T("The controls of your real house are off. Switch them on at the top right.", "De bediening van je echte huis staat uit. Zet hem rechtsboven aan.") : T("HeatMind Lab only watches your real house. With an access token you can also control it: see Settings.", "HeatMind Lab kijkt alleen mee met je echte huis. Met een toegangssleutel kun je het ook bedienen: zie Instellingen."); fault(m); throw new Error(m); }
+    try { const r = await post(path, body); Object.assign(el.hass.states, r.states || {}); return r; } catch (e) { fault(e.message); throw e; }
+  }
   el.hass = hass({});
   window.HM_NOW = () => source === "ha" || !S.t ? Date.now()
     : (S.t + (S.state === "running" ? Math.min(S.step_s - 1, Math.max(0, Date.now() / 1000 - S.at) * S.speed) : 0)) * 1000;
@@ -219,7 +237,7 @@
   function bar() {
     const sim = source === "sim", on = S.speed > 0;
     for (const id of ["speel", "l-snel", "l-prijs", "nieuw"]) $(id).hidden = !sim;
-    if (!sim) { $("klok").textContent = clock.format(new Date()); $("saldo").title = ""; $("saldo").textContent = T("Read-only: ", "Alleen meekijken: ") + (HA.url || ""); return; }
+    if (!sim) { $("klok").textContent = clock.format(new Date()); $("saldo").title = ""; $("saldo").textContent = (HA.control ? T("Controls on: ", "Bediening aan: ") : T("Read-only: ", "Alleen meekijken: ")) + (HA.url || ""); return; }
     $("speel").innerHTML = on ? '<svg viewBox="0 0 16 16"><path d="M3 2h4v12H3zM9 2h4v12H9z"/></svg>' : '<svg viewBox="0 0 16 16"><path d="M3 1.5v13L14 8z"/></svg>';
     $("speel").setAttribute("aria-label", on ? T("Pause", "Pauze") : T("Play", "Afspelen"));
     $("speel").disabled = $("nieuw").disabled = !ready();
@@ -240,9 +258,9 @@
     else if (tab.id === "library" || (tab.id === "lab" && watching)) { kind = "saved"; name = tab.id === "library" ? T("Saved tests", "Bewaarde proeven") : T("Saved test", "Bewaarde proef"); if (watching && tab.id === "lab") try { more = lab.RESEARCH.name; } catch (e) { /* still loading */ } }
     else if (tab.id === "lab") { try { const t = lab.RESEARCH.at; more = t ? clock.format(new Date(t * 1000)) : ""; } catch (e) { /* still loading */ } }
     else if (tab.id === "house") more = T("for the simulated house", "voor het gesimuleerde huis");
-    else if (source === "ha") { kind = "live"; name = T("Live, your house", "Live, je eigen huis"); const s = realAt == null ? null : Date.now() / 1000 - realAt; more = s == null ? "" : T("data ", "gegevens ") + ago(Math.max(0, s)); bad = s > 1800; }
+    else if (source === "ha") { kind = "live"; name = HA.control ? T("Your house", "Je eigen huis") : T("Live, your house", "Live, je eigen huis"); const s = realAt == null ? null : Date.now() / 1000 - realAt; more = s == null ? "" : T("data ", "gegevens ") + ago(Math.max(0, s)); bad = s > 1800; }
     else more = ready() ? clock.format(new Date(HM_NOW())) : "";
-    const box = $("herkomst"); document.body.dataset.bron = kind; box.querySelector("b").textContent = name; box.querySelector("span").textContent = more; box.querySelector("span").style.color = bad ? "var(--bad)" : "";
+    const box = $("herkomst"); document.body.dataset.bron = kind; document.body.dataset.bedien = HA.control ? "aan" : "uit"; box.querySelector("b").textContent = name; box.querySelector("span").textContent = more; box.querySelector("span").style.color = bad ? "var(--bad)" : "";
   }
   setInterval(origin, 1000);
 
@@ -396,7 +414,7 @@
   // ---------- Home Assistant: watch a real house
   const D = $("ha");
   $("ha-kop").textContent = T("Watch your own house", "Meekijken met je eigen huis");
-  $("ha-uitleg").textContent = T("HeatMind Lab reads the plan that HeatMind makes in your Home Assistant and changes nothing there. Address and token are kept on this computer only.", "HeatMind Lab leest het plan dat HeatMind in jouw Home Assistant maakt en verandert daar niets. Adres en token blijven alleen op deze computer.");
+  $("ha-uitleg").textContent = T("HeatMind Lab reads the plan that HeatMind makes in your Home Assistant. It changes nothing there, unless you switch the controls on later. Address and token are kept on this computer only.", "HeatMind Lab leest het plan dat HeatMind in jouw Home Assistant maakt. Het verandert daar niets, tenzij je later de bediening aanzet. Adres en token blijven alleen op deze computer.");
   $("ha-l-url").textContent = T("Address of Home Assistant", "Adres van Home Assistant");
   $("ha-l-token").textContent = T("Access token, optional: shows how the controls are set (in Home Assistant: your profile, Security)", "Toegangstoken, niet verplicht: toont hoe de knoppen staan (in Home Assistant: je profiel, Beveiliging)");
   $("ha-sluit").textContent = T("Cancel", "Annuleren"); $("ha-weg").textContent = T("Forget this house", "Vergeet dit huis"); $("ha-ok").textContent = T("Connect", "Verbinden");
@@ -410,6 +428,13 @@
     catch (err) { $("ha-fout").textContent = err.message; $("ha-fout").hidden = false; }
     $("ha-ok").disabled = false;
   };
+  // whether what you change here goes to the real house
+  const A = $("aan");
+  $("aan-kop").textContent = T("Control your real house from here?", "Je echte huis van hieruit bedienen?"); $("aan-nee").textContent = T("Cancel", "Annuleren"); $("aan-ja").textContent = T("Switch controls on", "Bediening aanzetten"); $("aan-nee").onclick = () => A.close();
+  $("aan-uitleg").textContent = T("What you change on Control and in the Diorama then goes straight to HeatMind in your Home Assistant, as on your dashboard there. The app can only change HeatMind's own controls, no other devices, and AI assistants cannot use this. It stays on until you switch it off.", "Wat je op Regeling en in de Diorama wijzigt, gaat dan meteen naar HeatMind in je Home Assistant, net als op je dashboard daar. De app kan alleen de knoppen van HeatMind zelf veranderen, geen andere apparaten, en AI-assistenten kunnen dit niet gebruiken. Het blijft aan tot je het uitzet.");
+  async function control(on) { HA = await post("/api/ha/control", { on }); label(); origin(); bar(); fault(""); return HA; }
+  $("aan-ja").onclick = async () => { $("aan-ja").disabled = true; $("aan-fout").hidden = true; try { await control(true); A.close(); } catch (e) { $("aan-fout").textContent = e.message; $("aan-fout").hidden = false; } $("aan-ja").disabled = false; };
+  $("bedien").onclick = () => { if (HA.control) return control(false).catch(e => fault(e.message)); $("aan-fout").hidden = true; A.showModal(); };
   function connected(next) { const was = HA.connected; HA = next; if (!HA.connected && source === "ha") pick("sim"); else if (HA.connected && was && source === "ha") { drop(); label(); } else label(); }      // the tab Settings changed it
   $("ha-weg").onclick = async () => { HA = await post("/api/ha/disconnect"); D.close(); pick("sim"); };
   async function pick(to) {
@@ -417,7 +442,8 @@
     if (to === "ha") { try { el.hass = hass(await json("/ha/house/states.json")); } catch (e) { fault(e.message); } } else if (ready()) { try { el.hass = hass(await json("/local/house/states.json")); } catch (e) { /* the next look */ } }
     label(); tabs(); bar();
   }
-  const label = () => { $("bron").textContent = source === "ha" ? T("Back to the simulated house", "Terug naar het gesimuleerde huis") : HA.connected ? T("Watch my own house", "Mijn eigen huis bekijken") : T("Connect Home Assistant", "Home Assistant verbinden"); };
+  const label = () => { const b = $("bedien"); b.hidden = source !== "ha" || !HA.token; b.setAttribute("aria-pressed", !!HA.control); b.lastChild.textContent = HA.control ? T("Controls on", "Bediening aan") : T("Controls off", "Bediening uit"); b.title = T("Whether what you change here goes to your real house", "Of wat je hier wijzigt naar je echte huis gaat");
+    $("bron").textContent = source === "ha" ? T("Simulated house", "Gesimuleerd huis") : HA.connected ? T("Watch my own house", "Mijn eigen huis bekijken") : T("Connect Home Assistant", "Home Assistant verbinden"); };
 
   // ---------- guide: a tour along the tabs, and questions that start with one click
   // each example fills in the page What if and starts it, so what you see there is how to ask it yourself
@@ -473,8 +499,8 @@
       onTab("house", ["Huis: kies of bouw er een", "House: pick or build one"], ["Een standaardhuis, een eigen ontwerp per kamer, of een kopie van je echte huis. Alle proeven gebruiken wat je hier kiest.", "A standard house, your own design per room, or a copy of your real house. Every test uses what you choose here."]),
       onTab("lab", ["Onderzoek: officiële testgebouwen", "Research: official test buildings"], ["Onder ‘Experiments’ staan de gebouwen van BOPTEST, waarmee onderzoekers regelingen wereldwijd vergelijken. Lopen er meer, dan wachten ze op hun beurt.", "Under ‘Experiments’ are the buildings of BOPTEST, which researchers worldwide use to compare controllers. With more than one, they wait for their turn."]),
       onTab("library", ["Bibliotheek: alles blijft bewaard", "Library: everything is kept"], ["Elke proef komt hier terecht. Vink er een paar aan om ze te vergelijken, geef ze een naam, of deel ze zonder kamernamen.", "Every test ends up here. Tick a few to compare them, give them a name, or share them without room names."]),
-      { at: "#herkomst", t: ["Echt of simulatie?", "Real or simulated?"], x: ["Dit label zegt altijd waar de cijfers vandaan komen: groen is je echte huis, oranje een simulatie, blauw een bewaarde proef.", "This label always says where the numbers come from: green is your real house, orange a simulation, blue a stored test."] },
-      { at: "#bron", t: ["Je eigen huis erbij", "Bring in your own house"], x: ["Verbind Home Assistant en je kijkt hier mee met je echte huis, of je rekent op een kopie ervan. De app leest alleen en verandert daar niets.", "Connect Home Assistant and you watch your real house here, or calculate on a copy of it. The app only reads and changes nothing there."] },
+      { at: "#herkomst", t: ["Echt of simulatie?", "Real or simulated?"], x: ["Dit label zegt altijd waar de cijfers vandaan komen: groen is je echte huis, oranje een simulatie, blauw een bewaarde proef. Roze is ook je echte huis, maar dan staat de bediening aan.", "This label always says where the numbers come from: green is your real house, orange a simulation, blue a stored test. Pink is your real house too, with its controls switched on."] },
+      { at: "#bron", t: ["Je eigen huis erbij", "Bring in your own house"], x: ["Verbind Home Assistant en je kijkt hier mee met je echte huis, of je rekent op een kopie ervan. De app verandert daar niets, tenzij je zelf de bediening aanzet.", "Connect Home Assistant and you watch your real house here, or calculate on a copy of it. The app changes nothing there, unless you switch the controls on."] },
       onTab("settings", ["Instellingen: Home Assistant en AI", "Settings: Home Assistant and AI"], ["Hier staan het adres en de sleutel van Home Assistant. Je kunt er ook een AI-assistent toegang geven, zoals Claude, die dan zelf proeven start en uitlegt.", "Here are the address and the token of Home Assistant. You can also let in an AI assistant, such as Claude, which then starts tests itself and explains them."]),
       { at: "#gids", t: ["Begin met een voorbeeld", "Start with an example"], x: ["Hier staan vragen als ‘Loont een grotere accu?’. Eén klik vult alles in en start de proef; daarna pas je hem aan naar je eigen vraag.", "Here are questions such as ‘Is a bigger battery worth it?’. One click fills everything in and starts the test; then you adapt it to your own question."] },
     ] };
@@ -482,7 +508,7 @@
   $("gids").textContent = T("Guide", "Uitleg"); $("gids").hidden = !window.HM_TOUR; $("gids").onclick = guide;
   if (window.HM_TOUR) { const wait = setInterval(() => { if (!ready()) return; clearInterval(wait); HM_TOUR.invite(document, GUIDE, "#gids"); }, 1000); }
 
-  window.LAB = { guide, get status() { return S; }, get source() { return source; }, open: id => open(TABS.find(t => t.id === id)), connect: () => dialog(), connected,
+  window.LAB = { guide, get status() { return S; }, get source() { return source; }, open: id => open(TABS.find(t => t.id === id)), connect: () => dialog(), connected, control,
     replay: id => research(id), library, compare, whatIf, activity,
     simulate: () => { if (source !== "sim") pick("sim"); open(TABS[0]); }, frames };
   label(); tabs(); bar(); activity();
