@@ -160,10 +160,10 @@ def test_names_in_a_stored_test_are_replaced(mcp):
     folder = Library(mcp.data).folder("00000000000000aa") if hasattr(Library, "folder") else mcp.data / "runs" / "00000000000000aa"
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "house.json").write_text(json.dumps(HOUSE))
-    (folder / "case.json").write_text(json.dumps({"goals": {"setpoints": {"Studeerkamer Kees": 20}}}))
-    clean = mcp.runner.without_names({"run_id": "00000000000000aa", "case_name": "Villa Zon", "report": {"zones": {"Kamer van Noor": 1, "Studeerkamer Kees": 2, "Bad": 3}}, "status": "complete"})
+    (folder / "case.json").write_text(json.dumps({"goals": {"setpoints": {"Studeerkamer Kees": 20}, "schedules": {"Zolder Fleur": []}}}))
+    clean = mcp.runner.without_names({"run_id": "00000000000000aa", "case_name": "Villa Zon", "report": {"zones": {"Kamer van Noor": 1, "Studeerkamer Kees": 2, "Bad": 3, "Zolder Fleur": 4}}, "status": "complete"})
     text = json.dumps(clean)
-    assert not any(n in text for n in ("Noor", "Kees", "Villa")) and clean["status"] == "complete" and len(clean["report"]["zones"]) == 3
+    assert not any(n in text for n in ("Noor", "Kees", "Villa", "Fleur")) and clean["status"] == "complete" and len(clean["report"]["zones"]) == 4
 
 
 def test_a_question_goes_to_the_app_as_the_page_would_ask_it(mcp, lab):

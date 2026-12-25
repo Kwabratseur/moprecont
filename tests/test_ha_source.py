@@ -50,6 +50,8 @@ class FakeHA(BaseHTTPRequestHandler):
         else:
             entity = self.path.rsplit("/", 1)[1]
             code, body = (200, {"entity_id": entity, "state": states[entity]}) if entity in states else (404, {})
+        if self.path.endswith("?return_response"):
+            body = {"changed_states": [], "service_response": {"entry": {"new_rooms": [{"name": "Attic"}]}}}
         self.send_response(code if ok else 401)
         self.end_headers()
         self.wfile.write(json.dumps(body).encode())
@@ -207,6 +209,12 @@ def test_a_change_is_sent_and_read_back(allowed, ha, tmp_path):
     assert TOKEN not in (tmp_path / "home_assistant_changes.jsonl").read_text()
     allowed.disconnect()
     assert os.listdir(tmp_path) == []                                              # forgetting the house forgets this too
+
+
+def test_the_scan_gives_what_it_found(allowed, ha):
+    assert allowed.call("mpc_heating", "discover_house", {}) == {"states": {}, "response": {"entry": {"new_rooms": [{"name": "Attic"}]}}}
+    assert ha.sent == [("/api/services/mpc_heating/discover_house?return_response", {})] and allowed.last(1)[0]["what"] == "mpc_heating.discover_house"
+    assert "Attic" not in json.dumps(allowed.last()) and allowed.call("mpc_heating", "refresh", {}) == {"states": {}}
 
 
 def test_a_house_that_does_not_follow_is_not_called_done(allowed, ha):

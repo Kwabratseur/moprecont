@@ -23,7 +23,7 @@ from bench import houses, run_pages
 from bench.boptest_data import OFFICIAL_RUNS
 from bench.replay_to_contract import convert as convert_replay
 from bench.run_registry import RUN_ID_RE, RegistryError, RunRegistry, hash_live_case_sequence, inspect_contract, make_case_key
-from moprecont import __version__
+from moprecont import __version__, simcase
 
 ABOUT = "about.json"
 MAX_NAME, MAX_NOTE, MAX_COMPARE, MAX_POINTS = 80, 2000, 6, 1500
@@ -357,8 +357,8 @@ class Library:
         if case:
             goals = copy.deepcopy(case)
             wishes = {r["name"] for r in house.get("rooms") or [] if r.get("heated")}
-            if wishes and isinstance((goals.get("goals") or {}).get("setpoints"), dict):        # not the rooms of another house
-                goals["goals"]["setpoints"] = {k: v for k, v in goals["goals"]["setpoints"].items() if k in wishes}
+            if wishes and isinstance(goals.get("goals"), dict):        # not the rooms of another house
+                goals["goals"] = simcase.for_rooms(goals["goals"], wishes)
             out.update({k: v for k, v in flatten(goals).items() if not k.startswith(("schema", "case_id", "scenario"))})
         if house:
             out.update({f"house.{k}": v for k, v in house.items() if k not in ("rooms", "model", "schema", "id", "source")})

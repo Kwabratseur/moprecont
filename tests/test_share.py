@@ -27,6 +27,8 @@ def private(tmp_path, replays):  # noqa: F811
     lib = Library(tmp_path / "mine")
     case = simcase.default_case()
     case["goals"]["setpoints"] = {"Slaapkamer Noor": 19.0, "Werkkamer": 21.0}
+    night = {"days": [True] * 7, "from": "22:00", "until": "06:00", "setpoint": 17.0}
+    case["goals"]["schedules"] = {"Slaapkamer Noor": [night], "Zolder Kees": [night]}                                 # and a room of an earlier house
     settings = dict(SETTINGS["plan"], path="/home/somebody/data")
     run = lib.keep_replay(str(tmp_path / "live.jsonl"), str(replays / "plan.json"), str(replays / "plan.log"), settings, case, HOUSE, "complete",
                           name="Villa Zonnehoek, Werkkamer 21 °C")
@@ -42,6 +44,8 @@ def test_no_name_leaves_the_house(private):
     assert test["name"] == "House, Room 3 21 °C" and "logs" not in test["report"]
     assert [r["name"] for r in test["house"]["rooms"]] == ["Room 1", "Room 2", "Room 3"] and test["house"]["rooms"][0]["neighbours"] == ["Room 2"]
     assert test["case"]["goals"]["setpoints"] == {"Room 1": 19.0, "Room 3": 21.0} and test["house"]["battery_kwh"] == 10
+    assert "Kees" not in text and "Room 1" in test["case"]["goals"]["schedules"] and len(test["case"]["goals"]["schedules"]) == 2
+    assert not [k for k in lib.settings(run) if "Zolder" in k] and [k for k in lib.settings(run) if k.startswith("goals.schedules.Slaapkamer")]
     assert "Kamer 1" in json.dumps(share.pack(lib, [run], "Kamer"))
 
 

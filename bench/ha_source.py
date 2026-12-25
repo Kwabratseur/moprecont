@@ -171,8 +171,10 @@ class HomeAssistant:
         if domain == "mpc_heating":
             if service not in ACTIONS or set(data) - set(ACTIONS[service]) or any(not isinstance(v, (bool, int, float)) for v in data.values()):
                 raise HAError(f"{domain}.{service[:40]} is not possible here")
-            self._send(cfg, f"/api/services/mpc_heating/{service}", data, {"what": f"mpc_heating.{service}", **({"to": data} if data else {})}, SLOW.get(service))
-            return {"states": {}}
+            answers = service == "discover_house"             # the only one that is asked for what it finds
+            got = self._send(cfg, f"/api/services/mpc_heating/{service}" + ("?return_response" if answers else ""), data,
+                             {"what": f"mpc_heating.{service}", **({"to": data} if data else {})}, SLOW.get(service))
+            return {"states": {}, **({"response": got["service_response"]} if answers and isinstance(got, dict) and "service_response" in got else {})}
         ids = data.get("entity_id")
         ids = [ids] if isinstance(ids, str) else ids
         field = SERVICES.get((domain, service), False)
@@ -211,12 +213,13 @@ class HomeAssistant:
 
     def _send(self, cfg, path, body, line, timeout=None):
         try:
-            self._get(cfg, path, auth=True, body=body, timeout=timeout)
+            got = self._get(cfg, path, auth=True, body=body, timeout=timeout)
         except HAError as exc:
             self._log({**(line or {"what": ", ".join(body.get("entity_id") or [])}), "ok": False, "error": str(exc)})
             raise
         if line:
             self._log({**line, "ok": True})
+        return got
 
     def _log(self, line):
         with self.lock:

@@ -85,7 +85,7 @@ def pack(library, ids, word="Room"):
         if card["kind"] != "boptest":                          # the rooms of a BOPTEST building are known to everybody
             names += [r["name"] for r in house.get("rooms") or []]
             names += [z for z in rows[0]["meta"].get("zones") or [] if z != "heated rooms"]
-            names += list(((case.get("goals") or {}).get("setpoints") or {}))
+            names += simcase.room_names(case)
         raw.append((card, manifest, report, rows, house, case))
     # a BOPTEST building next to a house keeps its own names: "Pack" only knows those of houses
     packer, tests = Pack(names, word), []

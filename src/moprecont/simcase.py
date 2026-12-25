@@ -352,6 +352,23 @@ OWN_FIELD = {
 }
 
 
+def room_names(case):
+    """Every room a case has a goal for: a wish or a time programme. Also of a house that was in the app before."""
+    goals = (case or {}).get("goals") or {}
+    return list(dict.fromkeys([*(goals.get("setpoints") or {}), *(goals.get("schedules") or {})]))
+
+
+def for_rooms(goals, rooms):
+    """``goals`` without the wishes and time programmes of rooms that are not in ``rooms``."""
+    out = dict(goals)
+    for key in ("setpoints", "schedules"):
+        if isinstance(goals.get(key), dict):
+            out[key] = {room: wish for room, wish in goals[key].items() if room in rooms}
+    if not out.get("schedules"):
+        out.pop("schedules", None)
+    return out
+
+
 def case_controls():
     """{entity: definition} of the controls that go into ``goals.controls``."""
     return {e: what for e, what in controls.ALL.items() if e not in OWN_FIELD and what["group"] not in ("ev", "hot_water")}

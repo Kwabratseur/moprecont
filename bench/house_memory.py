@@ -111,9 +111,6 @@ class Learner:
         if not days or self.step_s > 7200:
             self.eng._week = None
             return
-        if not self.eng._track.get("fitted"):                # a run starts with a model a few percent off, as after a fit: a new one has to be better
-            self.eng._track["fitted"] = True
-            self.eng.last_fit = {"time": time.strftime("%Y-%m-%d %H:%M", time.localtime(now)), "epoch": now, "reason": "start of the run"}
         for zone in self.eng.house["zones"]:                 # the thermostats show whether they ask for heat
             self.eng.table[zone["climate"]].attributes["hvac_action"] = "heating" if self.thermal.calling.get(zone["name"]) else "idle"
         t, day = time.localtime(now), int(now // 86400)

@@ -133,6 +133,19 @@ The four newer capabilities default to off, preserving the original replay when 
 enabled. Their canonical case settings map to the existing engine decision cores and synthetic entities;
 no Home Assistant I/O is involved.
 
+Four optional goals follow what Home Assistant offers; left out, a case and its digest stay as they were:
+
+| `goals.` | What |
+|---|---|
+| `controls` | `{"select.mpc_heating_profiel": "Comfort", "number.mpc_heating_offset": 0.5}`: HeatMind's controls by entity, with the names, limits and defaults of `moprecont.controls.ALL`. What a replay cannot use, or what has a field of its own, is refused with the place where it belongs |
+| `schedules` | `{"bedroom": [{"days": [true, …7], "from": "22:30", "until": "06:30", "setpoint": 17}]}`: what the thermostat of a room is set to in those hours, also past midnight; at most 14 blocks per room |
+| `heating_curve` | `{"at_minus_10": 45, "at_15": 28}`: the water temperature the heat pump would choose by itself |
+| `learn_days` | with `--thermal`: a fit of the model every so many nights, on what the sensors measured. The first nights have too little history; the report lists every fit with its error before and after |
+
+Each run also keeps up to 40 moments in `live.jsonl.pages/` (about 30 kB each): the same `mpc.json`, `live.json` and states
+that HeatMind writes in Home Assistant. `/api/moments` lists them. The past they show is recorded next to the engine and
+does not change a plan, unless the run learns.
+
 The synthetic plant has a fixed 10 kWh battery, so `capacity_kwh` is read-only in schema v1. Battery
 `max_charge_w` and `max_discharge_w` are AC inverter limits; the optimizer includes AC/DC efficiency
 when converting them to stored-energy steps. Each live record contains `case` metadata, a `case_sha256`
@@ -224,7 +237,10 @@ Home Assistant steers it.
   work at the same time, and a simulated day takes about 40 seconds on a core. Every result is a test in the library.
   A variant can also be another **version of the controller**: any release from 1.20.0 on, fetched from pypi.org when you
   choose it, or one of your own in `~/.heatmind-lab/engines/<name>/moprecont`. The simulated house stays the same.
-- **Research** is the replay page above, with the BOPTEST panel. The BOPTEST server starts with the app. All nine
+- **Research** is the replay page above, with the BOPTEST panel. The tab **HeatMind** there opens HeatMind's own pages for
+  up to 40 moments of a replay: predicted against measured, the learned model, health, the energy flows and the Diorama.
+  The tab **Goals** has all controls HeatMind has in Home Assistant, a time programme per room, a heating curve, and
+  learning at night. A replay in the library keeps its moments. The BOPTEST server starts with the app. All nine
   buildings can run a short experiment, or an official test: the two weeks with the highest or with an ordinary heat
   demand, at one of BOPTEST's three price scenarios. The page shows which day is being simulated and has a stop button.
 - **Library** keeps every BOPTEST test, replay and period of the twin, with its settings and the version that made it.
@@ -238,8 +254,12 @@ Home Assistant steers it.
 - A bar on every page shows which test is running, how far it is and how long it still takes; a message tells when it is
   done, or why it failed. The label at the top says what you are looking at: live (with the age of the data), a
   simulation (with its own clock) or saved tests.
-- **Connect Home Assistant** shows the plan of your own house instead. This is read-only: the app contains no code
-  that sends anything to Home Assistant. The address and the (optional) token stay in one file on your computer.
+- **Connect Home Assistant** shows the plan of your own house instead. The address and the (optional) token stay in one
+  file on your computer. The app only watches, until you switch on **Controls** at the top right. That takes a token,
+  is off by default, and the label at the top turns pink while it is on. The app can then change what HeatMind's own
+  pages change in Home Assistant: HeatMind's switches, numbers, choices and times, and its actions for learning and being
+  away. Any other entity or action is refused, every change is read back, and Settings lists the last ones. AI assistants
+  cannot use this.
 
 The packages are made by the `desktop` workflow and added to each release: RPM (Fedora), DEB, AppImage, a Windows
 installer and a DMG for Macs with Apple silicon. They are not signed with a paid certificate, so Windows (SmartScreen)
@@ -264,8 +284,9 @@ What to know about the simulated house (`bench/local_house.py`, `bench/houses.py
 
 - The example house has five rooms, a heat pump, solar panels, a 10 kWh battery and a car. Every house lives from
   1 January on synthetic weather and rounded Dutch market prices. It is a demonstration and a test bench, not a prediction for your house.
-- The building differs a few percent from the model HeatMind plans with, as after a nightly fit. The nightly fit
-  itself does not run in the simulated house yet, so that model does not change.
+- The building differs a few percent from the model HeatMind starts with. The house remembers eight days of what its
+  sensors measured, and HeatMind learns from that every night at 03:15, as in Home Assistant: only from the sensors, never
+  from the numbers the building was made with. *Fit now*, *Back to the previous model*, the learning mode and being away work too.
 - Sizes you do not fill in are estimated from floor area, building type and insulation. A replay takes a house too:
   `python -m bench.replay --house my-house.json`; without one it keeps its own four rooms, so older results stay comparable.
 - BOPTEST buildings are compiled for Linux on x86-64. On Windows and macOS everything else works, and a BOPTEST run

@@ -314,6 +314,8 @@ class ReplayEngine(EngineCore):
             houses.apply_model(self, house)
             self.bat_w, self.fuse_w = house["battery_kw"] * 1000.0, house["fuse_a"] * house["phases"] * 230.0
         self.table, self.past = {}, {}
+        # the model is the building a few percent off, as after a nightly fit; unmarked, the pages would say that nothing steers
+        self._track["fitted"], self.last_fit = True, {"time": time.strftime("%Y-%m-%d %H:%M", time.localtime(START)), "epoch": START, "reason": "start of the run"}
         self.outlook = outlook
         self.set_states(self.table)
 
@@ -723,6 +725,7 @@ def cycle_result(eng, out, realized, Y, k, step_s, case, live=True, learner=None
         "goals": simcase.legacy_goals(case),
     }
     if eng.home is not None:
+        row["goals"] = simcase.for_rooms(row["goals"], {r["name"] for r in eng.home["rooms"] if r["heated"]})
         wanted = row["goals"]["setpoints"]
         row["goals"]["setpoints"] = {r["name"]: wanted.get(r["name"], r["wish"]) for r in houses.ordered(eng.home) if r["heated"]}
         row["house"] = {"name": eng.home["name"], "id": eng.home["id"]}

@@ -54,6 +54,7 @@ def test_a_run_keeps_what_the_pages_read(runs):
     assert mpc["source"] == "moprecont (replay)" and mpc["network"]["nodes"] and mpc["health"] and mpc["model"]
     assert len(mpc["past"]["price"]) and states["climate.kitchen"]["attributes"]["temperature"] == 21.0
     assert page(runs, "one", -1, "live.json")
+    assert mpc["incidents"]["open"] == []                                             # the plan is carried out: no banner that says otherwise
 
 
 def test_the_pages_do_not_change_the_run_whatever_the_number_of_cores(runs):

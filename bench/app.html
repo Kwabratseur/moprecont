@@ -63,6 +63,7 @@
   dialog .rij{display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap;margin-top:20px} dialog .bad{color:var(--bad);margin:12px 0 0}
   .koprij{display:flex;gap:10px 18px;align-items:center;flex-wrap:wrap}
   @media(max-width:1500px){body:not([data-bron=live]) #herkomst span{display:none}}
+  @media(max-width:1400px){#herkomst span{display:none}}
   @media(max-width:720px){#tabs{order:3;flex-basis:100%} #herkomst{margin-left:auto} #herkomst span{display:none} .bezig{grid-template-columns:1fr auto auto} .bezig progress{grid-row:2;grid-column:1/-1} .bezig span{grid-column:1/-1} #klok{min-width:0} #saldo{margin-left:0;flex-basis:100%}}
 </style>
 </head>
@@ -137,7 +138,8 @@
       for (const id of [].concat(data?.entity_id || [])) if (el.hass.states[id] && next != null) el.hass.states[id] = { ...el.hass.states[id], state: String(next) };
       return post("/api/house/call", { domain, service, data: data || {} });
     },
-    callWS: async m => {                                      // the learning page sends its commands as events
+    callWS: async m => {                                      // the learning page sends its commands as events, and asks for the answer of a scan
+      if (m.type === "call_service") return el.hass.callService(m.domain, m.service, m.service_data);
       if (m.type !== "fire_event") throw new Error(m.type);
       return source === "ha" ? change("/api/ha/command", { event: m.event_type, data: m.event_data || {} }) : post("/api/house/call", { domain: "event", service: m.event_type, data: m.event_data || {} });
     },
@@ -256,7 +258,7 @@
     else if (tab.id === "library" || (tab.id === "lab" && watching)) { kind = "saved"; name = tab.id === "library" ? T("Saved tests", "Bewaarde proeven") : T("Saved test", "Bewaarde proef"); if (watching && tab.id === "lab") try { more = lab.RESEARCH.name; } catch (e) { /* still loading */ } }
     else if (tab.id === "lab") { try { const t = lab.RESEARCH.at; more = t ? clock.format(new Date(t * 1000)) : ""; } catch (e) { /* still loading */ } }
     else if (tab.id === "house") more = T("for the simulated house", "voor het gesimuleerde huis");
-    else if (source === "ha") { kind = "live"; name = HA.control ? T("Your house, controls on", "Je eigen huis, bediening aan") : T("Live, your house", "Live, je eigen huis"); const s = realAt == null ? null : Date.now() / 1000 - realAt; more = s == null ? "" : T("data ", "gegevens ") + ago(Math.max(0, s)); bad = s > 1800; }
+    else if (source === "ha") { kind = "live"; name = HA.control ? T("Your house", "Je eigen huis") : T("Live, your house", "Live, je eigen huis"); const s = realAt == null ? null : Date.now() / 1000 - realAt; more = s == null ? "" : T("data ", "gegevens ") + ago(Math.max(0, s)); bad = s > 1800; }
     else more = ready() ? clock.format(new Date(HM_NOW())) : "";
     const box = $("herkomst"); document.body.dataset.bron = kind; document.body.dataset.bedien = HA.control ? "aan" : "uit"; box.querySelector("b").textContent = name; box.querySelector("span").textContent = more; box.querySelector("span").style.color = bad ? "var(--bad)" : "";
   }
@@ -430,7 +432,7 @@
   const A = $("aan");
   $("aan-kop").textContent = T("Control your real house from here?", "Je echte huis van hieruit bedienen?"); $("aan-nee").textContent = T("Cancel", "Annuleren"); $("aan-ja").textContent = T("Switch controls on", "Bediening aanzetten"); $("aan-nee").onclick = () => A.close();
   $("aan-uitleg").textContent = T("What you change on Control and in the Diorama then goes straight to HeatMind in your Home Assistant, as on your dashboard there. The app can only change HeatMind's own controls, no other devices, and AI assistants cannot use this. It stays on until you switch it off.", "Wat je op Regeling en in de Diorama wijzigt, gaat dan meteen naar HeatMind in je Home Assistant, net als op je dashboard daar. De app kan alleen de knoppen van HeatMind zelf veranderen, geen andere apparaten, en AI-assistenten kunnen dit niet gebruiken. Het blijft aan tot je het uitzet.");
-  async function control(on) { HA = await post("/api/ha/control", { on }); label(); origin(); fault(""); return HA; }
+  async function control(on) { HA = await post("/api/ha/control", { on }); label(); origin(); bar(); fault(""); return HA; }
   $("aan-ja").onclick = async () => { $("aan-ja").disabled = true; $("aan-fout").hidden = true; try { await control(true); A.close(); } catch (e) { $("aan-fout").textContent = e.message; $("aan-fout").hidden = false; } $("aan-ja").disabled = false; };
   $("bedien").onclick = () => { if (HA.control) return control(false).catch(e => fault(e.message)); $("aan-fout").hidden = true; A.showModal(); };
   function connected(next) { const was = HA.connected; HA = next; if (!HA.connected && source === "ha") pick("sim"); else if (HA.connected && was && source === "ha") { drop(); label(); } else label(); }      // the tab Settings changed it
@@ -441,7 +443,7 @@
     label(); tabs(); bar();
   }
   const label = () => { const b = $("bedien"); b.hidden = source !== "ha" || !HA.token; b.setAttribute("aria-pressed", !!HA.control); b.lastChild.textContent = HA.control ? T("Controls on", "Bediening aan") : T("Controls off", "Bediening uit"); b.title = T("Whether what you change here goes to your real house", "Of wat je hier wijzigt naar je echte huis gaat");
-    $("bron").textContent = source === "ha" ? T("Back to the simulated house", "Terug naar het gesimuleerde huis") : HA.connected ? T("Watch my own house", "Mijn eigen huis bekijken") : T("Connect Home Assistant", "Home Assistant verbinden"); };
+    $("bron").textContent = source === "ha" ? T("Simulated house", "Gesimuleerd huis") : HA.connected ? T("Watch my own house", "Mijn eigen huis bekijken") : T("Connect Home Assistant", "Home Assistant verbinden"); };
 
   // ---------- guide: a tour along the tabs, and questions that start with one click
   // each example fills in the page What if and starts it, so what you see there is how to ask it yourself
