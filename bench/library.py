@@ -27,6 +27,9 @@ from moprecont import __version__, simcase
 
 ABOUT = "about.json"
 MAX_NAME, MAX_NOTE, MAX_COMPARE, MAX_POINTS = 80, 2000, 6, 1500
+LIMITS = {"comfort_hi": "a thermostat above what is allowed", "comfort_lo": "a thermostat below the comfort limit",
+          "battery_power": "more battery power than it can give", "fuse": "more power than the main fuse allows",
+          "backup": "a battery without its reserve"}
 KEEP_S = 86400.0                              # a stopped replay is kept from one simulated day on
 # what stands in a house and may differ in a fair "what if"; everything else is the building itself
 EQUIPMENT = {"battery_kwh", "battery_kw", "car_kwh", "car_kw", "pv_kwp", "heat_pump_kw", "fuse_a", "phases"}
@@ -264,6 +267,7 @@ class Library:
         if status == "stopped":
             config["days_done"] = round(done_s / 86400.0, 3)
         folder, manifest = self._new(run_id, "replay", settings.get("scenario") or "synthetic_year", config, created_at)
+        report = None
         try:
             write_json(os.path.join(folder, "case.json"), case)
             if house:
@@ -277,7 +281,7 @@ class Library:
                 contract = os.path.join(folder, "contract.jsonl")
                 convert_replay(feed, contract, case=run_id)
                 run_pages.copy(live + ".pages", os.path.join(folder, "pages"))
-                report = _load(out) if status == "complete" else None
+                report = _load(out) if status == "complete" or last["done"] else None   # the end can be reached with a limit broken
                 report = report or _partial_report(last, settings)
                 write_json(os.path.join(folder, "report.json"), report)
                 summary, _ = inspect_contract(self.registry._artifact(run_id, "contract", required=True))
@@ -288,7 +292,7 @@ class Library:
             else:
                 status = "failed"
             if status == "failed":
-                manifest.update(error_type="ReplayError", error=reason(_tail(log)))
+                manifest.update(error_type="ReplayError", error=broken(report) or reason(_tail(log)))
         except (OSError, ValueError) as exc:
             status = "failed"
             manifest.update(error_type=type(exc).__name__, error=str(exc)[:500])
@@ -432,10 +436,14 @@ class Library:
         return manifest.get("kind"), config, self._read(run_id, "case.json") or None, self._read(run_id, "house.json") or None
 
 
+# A house with hot water or cooling uses more than one without, and so do people who shower longer.
+HABITS = [f"devices.{name}.enabled" for name in simcase.CAPABILITY_ENGINE] + ["devices.dhw.showers", "devices.dhw.minutes"]
+
+
 def unfair(a, b):
     """Why test ``b`` cannot be compared fairly with ``a``: codes, the serious ones first.
 
-    Serious (another building, period, weather or way of counting) means that only the saving of each test against
+    Serious (another building, period, weather, devices or way of counting) means that only the saving of each test against
     its own baseline says something. The others are choices that explain a part of the difference."""
     (ca, ha, sa), (cb, hb, sb) = a, b
     part = lambda settings, word: {k: v for k, v in settings.items() if k.startswith(word)}
@@ -445,8 +453,10 @@ def unfair(a, b):
     if (ca["days_done"], ca["start_day"]) != (cb["days_done"], cb["start_day"]) or \
             ca["kind"] == "boptest" and _period(ca["scenario"]) != _period(cb["scenario"]):
         out.append("period")
-    if ca["seed"] != cb["seed"] or (ca["kind"] == "twin") != (cb["kind"] == "twin") or sa.get("start") != sb.get("start"):
+    if ca["seed"] != cb["seed"] or (ca["kind"] == "twin") != (cb["kind"] == "twin") or sa.get("start") != sb.get("start") or part(sa, "weather.") != part(sb, "weather."):
         out.append("weather")
+    if any(sa.get(key) != sb.get(key) for key in HABITS):
+        out.append("devices")
     if ca["realized"] != cb["realized"]:
         out.append("basis")
     if not ca["realized"] and not cb["realized"]:
@@ -459,7 +469,9 @@ def unfair(a, b):
         out.append("equipment")
     if _prices(ca["scenario"]) != _prices(cb["scenario"]) or part(sa, "contract.") != part(sb, "contract."):
         out.append("prices")
-    if part(sa, "goals.") != part(sb, "goals.") or sa.get("wish_k", 0) != sb.get("wish_k", 0):
+    both = lambda key: all(settings.get(".".join([*key.split(".")[:2], "enabled"])) for settings in (sa, sb))     # what a device that is off is set to says nothing
+    chosen = lambda settings: {k: v for k, v in part(settings, "devices.").items() if k not in HABITS and both(k)}
+    if part(sa, "goals.") != part(sb, "goals.") or chosen(sa) != chosen(sb) or sa.get("wish_k", 0) != sb.get("wish_k", 0):
         out.append("wishes")
     if ca["version"] != cb["version"]:
         out.append("version")
@@ -500,10 +512,23 @@ def reason(text):
     return (raised or lines or ["it stopped without a message"])[-1][:300]
 
 
+def broken(report):
+    """What went wrong in a replay that reached its end: its first error, else the limits it did not keep."""
+    where = {name: cycles for name, cycles in ((report or {}).get("violations") or {}).items() if cycles}
+    if where.get("errors"):
+        return reason(str(where["errors"][0][1]))
+    said = []
+    for name, cycles in where.items():
+        numbers = [str(c) for c in cycles if isinstance(c, int)]
+        said.append(LIMITS.get(name, name) + (f" (cycle {', '.join(numbers[:4])}{', ...' if len(numbers) > 4 else ''})" if numbers else ""))
+    return "limit not kept: " + "; ".join(said) if said else None
+
+
 def _read_feed(live, copy_to=None):
-    """The first and last cycle of a feed: {t, first_t, step_s, row}, None without any. ``copy_to`` gets every
+    """The first and last cycle of a feed: {t, first_t, step_s, row, done}, None without any. ``copy_to`` gets every
     complete line: the last one can be cut off when the replay was stopped while it wrote."""
     first = last = None
+    done = False
     try:
         with open(live, encoding="utf-8") as fh, open(copy_to or os.devnull, "w", encoding="utf-8") as out:
             for line in fh:
@@ -512,11 +537,13 @@ def _read_feed(live, copy_to=None):
                 except ValueError:
                     continue
                 out.write(line)
+                done = done or bool(row.get("done"))
                 if not row.get("done") and "error" not in row and "t" in row:
                     first, last = first or row, row
     except OSError:
         return None
-    return {"t": last["t"], "first_t": first["t"], "step_s": last.get("step_s") or 3600.0, "row": last} if last else None
+    return {"t": last["t"], "first_t": first["t"], "step_s": last.get("step_s") or 3600.0, "row": last,
+            "done": done} if last else None
 
 
 def _partial_report(last, settings):

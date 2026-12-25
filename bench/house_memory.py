@@ -20,17 +20,24 @@ class Memory:
     def __init__(self, eng):
         self.eng, self.rows = eng, {}
 
-    def note(self, t, r, valves, sensors):
-        """One quarter from ``t`` on: ``r`` is what the building did in it (ThermalReplay.step, with the temperatures it
-        began with), ``valves`` {heated room: open}, ``sensors`` {what the engine calls it: value}."""
+    def note(self, t, r, valves, sensors, trace=()):
+        """One step from ``t`` on: ``r`` is what the building did in it (ThermalReplay.step, with the temperatures it
+        began with), ``valves`` {heated room: open}, ``sensors`` {what the engine calls it: value}. ``trace`` has what
+        changed within the step, [(moment, sensors)], and goes before that."""
         cfg, house, put = self.eng.cfg, self.eng.house, self._put
         ev = (cfg.get("extras") or {}).get("ev") or {}
         for key, value in {"hp_power": r["hp_el_w"], "hp_outlet": r["Tw"], "supply_setpoint": r["sup"],
                            "hp_capacity_kw": r["q"] / 1000.0, "dhw": "off", **sensors}.items():
+            if any(key in seen for _, seen in trace):
+                continue
             entity = {"ev_power": ev.get("power"), "ev_soc": ev.get("soc")}.get(key, cfg.get(key))
             entity = entity[0] if isinstance(entity, list) else entity
             if entity:
                 put(t, entity, value)
+        for at, seen in trace:
+            for key, value in seen.items():
+                if cfg.get(key):
+                    put(at, cfg[key], value)
         for zone in house["zones"]:
             put(t, zone["climate"], "heat", current_temperature=r["T"][zone["name"]], temperature=r["sp"][zone["name"]],
                 hvac_action="heating" if valves[zone["name"]] else "idle")
@@ -131,4 +138,4 @@ class Learner:
         sensors.update({"solcast_now": float(Y["solar"][k])} if cfg.get("solcast_now") else {})
         sensors.update({"battery_soc": float(Y["bat_soc"][k]) * 100.0} if cfg.get("battery_soc") else {})
         sensors.update({"ev_power": float(Y["ev"][k]), "ev_soc": float(Y["ev_soc"][k]) * 100.0} if (cfg.get("extras") or {}).get("ev") else {})
-        self.memory.note(now, {**realized["mpc"], "T": T}, self.thermal.valves(), sensors)
+        self.memory.note(now, {**realized["mpc"], "T": T}, self.thermal.valves(), sensors, self.thermal.devices.trace if self.thermal.answers else ())

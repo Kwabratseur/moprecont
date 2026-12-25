@@ -283,8 +283,9 @@ def test_ui_exposes_generic_capability_controls_and_readback():
         assert f'id="{element}"' in html
     assert "const DEVICE_FIELDS = {" in html
     assert "loadDeviceControls();" in html
-    assert "renderDeviceTelemetry(last.device_telemetry)" in html
-    assert "requested vs synthetic measured; no real device I/O or guaranteed follow-up" in html
+    assert "renderDeviceTelemetry(last.device_telemetry, !!last.realized?.mpc?.devices)" in html
+    assert "measured is what the devices of the simulated building did with it" in html
+    assert "nothing answers in this run" in html and "no real device is read or written" in html
 
 
 def test_ui_exposes_every_control_of_heatmind_and_its_own_pages():

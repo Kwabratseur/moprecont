@@ -226,7 +226,10 @@ def excitation(grid, sp_plan, sup_plan, ctx, fixed, *, nc, th_offset, default_of
                 pb = f"{z}:{int(t // PROBE_BLOCK)}"
                 if pb not in held:
                     bias = level(seed, 50 + z, int(t // PROBE_BLOCK), (0.0, 0.2, -0.1))
-                    held[pb] = round(float(T_pred[k][z]) + float(offs[z]) + bias, 1)
+                    edge = round(float(T_pred[k][z]) + float(offs[z]) + bias, 1)
+                    if cap is not None and edge > cap[:, z].max() + 0.4:
+                        continue                         # warmer than anyone asks all day: no night to ask for heat
+                    held[pb] = edge
                 sp[k, z] = float(np.clip(held[pb], lower[k, z] + default_offset,
                                          max(upper[k, z] + default_offset, held[pb])))
     for key in [k_ for k_ in held if (int(k_.split(":")[1]) + 1) * PROBE_BLOCK < grid[0]]:

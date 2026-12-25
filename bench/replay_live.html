@@ -158,6 +158,8 @@
     <div class="fields">
       <label>Days<input id="in-days" type="number" value="365" min="0.000001" step="any" title="Simulated days; must produce at least one cycle"></label>
       <label>Step (s)<input id="in-step-s" type="number" value="3600" min="0.000001" step="any" title="Simulation step in seconds"></label>
+      <label>Begins on the first of<select id="in-month" title="The weather and the sun of that month; the days after it go on through the year"><option value="1">January</option><option value="2">February</option><option value="3">March</option><option value="4">April</option><option value="5">May</option><option value="6">June</option><option value="7">July</option><option value="8">August</option><option value="9">September</option><option value="10">October</option><option value="11">November</option><option value="12">December</option></select></label>
+      <label>Weather<select id="in-spell" title="A heatwave or a cold snap comes in the third day and lasts four days"><option value="">ordinary</option><option value="heat">with a heatwave</option><option value="cold">with a cold snap</option></select></label>
       <label>Random seed<input id="in-seed" type="text" inputmode="numeric" pattern="[0-9]+" value="20261213" title="Non-negative integer random seed"></label>
       <label>Workers<input id="in-workers" type="number" value="24" min="1" max="32" aria-label="Parallel workers"></label>
       <label class="switch" title="Compute the 7-day outlook for slot/reserve device commands (slower)"><input id="in-outlook" type="checkbox">7-day outlook</label>
@@ -166,7 +168,7 @@
       <button id="btn-restart" class="btn primary" type="button">⟳ Start new run</button>
       <button id="btn-later" class="btn" type="button">+ After the running one</button>
     </div>
-    <div class="note">“Real comparison” simulates the same house twice, with and without MPC, so cost and comfort are really comparable. Without it both share one temperature and the figures are plan figures, not savings. Starting a new run replaces the current one; “After the running one” lets it finish first.</div>
+    <div class="note">“Real comparison” simulates the same house twice, with and without MPC, so cost and comfort are really comparable. Without it both share one temperature and the figures are plan figures, not savings. In a real comparison hot water, ventilation, cooling and blinds answer too: switch them on under Goals. Starting a new run replaces the current one; “After the running one” lets it finish first.</div>
     <span id="simstat">…</span>
   </div>
 </header>
@@ -224,6 +226,9 @@
 
   <section class="card" data-tabs="overview energy"><h2 id="cost-title">Cumulative cost — plan vs baseline</h2><canvas id="c-cost" height="190" data-hover></canvas>
     <div class="legend"><span><i style="background:var(--plan)"></i>with MPC</span><span><i style="background:var(--base)"></i>baseline</span><span><i class="sw" style="background:var(--save)"></i>difference</span></div></section>
+  <section class="card" id="answers" data-tabs="overview energy goals" style="display:none"><h2>Hot water, ventilation, cooling and blinds <small>what they did so far, in both houses</small></h2>
+    <div id="answers-table" class="scroll"></div>
+    <div class="note">The same people, showers and weather in both houses. Without HeatMind the tank stays at one temperature, the fan in one position, the blinds close at night, and cooling starts when the house is two degrees too warm.</div></section>
   <section class="card" data-tabs="energy"><h2>Power in the house <small>above zero is use, below zero is solar or battery discharge</small></h2><canvas id="c-power" height="260" data-hover></canvas>
     <div class="legend">
       <span><i class="sw" style="background:var(--e-load)"></i>base load</span><span><i class="sw" style="background:var(--e-hp)"></i>heat pump</span><span><i class="sw" style="background:var(--e-ev)"></i>EV</span>
@@ -642,11 +647,21 @@ const runParams = () => new URLSearchParams({
   workers: $("in-workers").value, outlook: $("in-outlook").checked ? "true" : "false",
   thermal: $("in-thermal").checked ? "true" : "false",
 });
-$("btn-later").onclick = () => queueTests({ kind: "replay", query: String(runParams()) }, text => { $("simstat").textContent = text; });
+// Month and weather belong to the case, so a stored test can be run again with them. The running test keeps its own.
+async function saveWeather() {
+  if (!currentCase) return;
+  const month = +$("in-month").value, spell = $("in-spell").value || null, weather = month === 1 && !spell ? null : {month, spell};
+  if (JSON.stringify(currentCase.weather || null) === JSON.stringify(weather)) return;
+  const r = await (await fetch("/api/case", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({...currentCase, weather}) })).json();
+  if (!r.ok) throw new Error(r.error || "the weather could not be saved");
+  currentCase = r.case;
+}
+$("btn-later").onclick = async () => { try { await saveWeather(); } catch (e) { $("simstat").textContent = e.message; return; } queueTests({ kind: "replay", query: String(runParams()) }, text => { $("simstat").textContent = text; }); };
 $("btn-restart").onclick = async () => {
   const params = runParams();
   $("simstat").textContent = "restarting run…";
   try {
+    await saveWeather();
     const response = await fetch("/api/restart?" + params, { method: "POST" });
     const result = await response.json();
     if (!response.ok || !result.ok) throw new Error(result.error || `HTTP ${response.status}`);
@@ -847,6 +862,7 @@ async function loadGoals() {
     scenarioSelect.append(option);
   });
   scenarioSelect.value = currentCase?.scenario || "";
+  $("in-month").value = currentCase?.weather?.month || 1; $("in-spell").value = currentCase?.weather?.spell || "";
   const g = r.goals || {};
   const sp = g.setpoints || {};
   showHouse(r.house);
@@ -1754,7 +1770,19 @@ function renderEvTelemetry(t) {
   target.textContent = lines.join("\n");
 }
 
-function renderDeviceTelemetry(telemetry) {
+// What the devices of the simulated building did, next to those of the house without HeatMind. [device, key, name, unit, decimals]
+const ANSWERS = [["dhw", "kwh_cum", "Hot water, electricity", "kWh", 1], ["dhw", "tank_c", "Hot water, tank now", "°C", 1], ["dhw", "shower_min_cum", "Showers", "min", 0], ["dhw", "cool_shower_min_cum", "Showers under 38 °C", "min", 0],
+  ["ventilation", "kwh_cum", "Fan, electricity", "kWh", 1], ["ventilation", "fan_pct", "Fan now", "%", 0], ["ventilation", "co2_ppm", "CO₂ now", "ppm", 0], ["ventilation", "co2_high_h_cum", "Time above the CO₂ limit", "h", 1],
+  ["cooling", "kwh_cum", "Cooling, electricity", "kWh", 1], ["cooling", "drops_h_cum", "Cooling with water so cold that pipes can drip", "h", 1], ["cooling", "warm_kh_cum", "More than 2 °C too warm", "K·h", 0],
+  ["blinds", "position", "Blinds now", "% open", 0], ["blinds", "warm_kh_cum", "More than 2 °C too warm", "K·h", 0]];
+function renderAnswers(last) {
+  const mpc = last.realized?.mpc?.devices, base = last.realized?.base?.devices, box = $("answers");
+  box.style.display = mpc && base ? "" : "none";
+  if (!mpc || !base || !shown("answers-table")) return;
+  const rows = ANSWERS.filter(([device, key]) => mpc[device]?.[key] != null && !(device === "blinds" && key === "warm_kh_cum" && mpc.cooling));
+  fillTable("answers-table", ["", "with HeatMind", "without"], rows.map(([device, key, name, unit, digits]) => ({cells: [name, `${num(mpc[device][key], digits)} ${unit}`, `${num(base[device]?.[key], digits)} ${unit}`]})));
+}
+function renderDeviceTelemetry(telemetry, answers) {
   const target = $("device-readback"), entries = Object.entries(telemetry || {});
   if (!entries.length) { target.textContent = "device capabilities: disabled or waiting for the first cycle…"; return; }
   const show = v => v == null ? "–" : String(v);
@@ -1782,7 +1810,7 @@ function renderDeviceTelemetry(telemetry) {
       `engine: requested ${show(e.position)}% · measured ${show(e.current)}% · daylight ${show(e.day)} · fixed ${show(e.fixed)} · ${show(e.reason)}`,
       `plan head: ${(e.plan_head || []).slice(0, 8).join(", ") || "–"} % (${show(e.plan_len)} steps)`].join("\n");
   });
-  target.textContent = lines.join("\n\n") + "\n\nrequested vs synthetic measured; no real device I/O or guaranteed follow-up";
+  target.textContent = lines.join("\n\n") + "\n\n" + (answers ? "measured is what the devices of the simulated building did with it" : "nothing answers in this run: for that, start one with “Real comparison”");
 }
 
 function renderOutlookDetails(o) {
@@ -2115,7 +2143,7 @@ function render() {
       : `${learned.fits} ${learned.fits === 1 ? "fit" : "fits"} so far` + (!fit ? "" : `\nlast: ${fmtDT(fit.t)}, ${fit.accepted ? "accepted" : "not accepted"}` + (fit.error ? ` (${fit.error})` : ` · error ${num(fit.val_new, 3)} K` + (fit.val_old == null ? "" : `, the model before it ${num(fit.val_old, 3)} K`)));
     renderBatteryTelemetry(last.battery_telemetry);
     renderEvTelemetry(last.ev_telemetry);
-    renderDeviceTelemetry(last.device_telemetry); }
+    renderDeviceTelemetry(last.device_telemetry, !!last.realized?.mpc?.devices); renderAnswers(last); }
   // ---- safety checks
   { const v = last.viol || {}, box = $("viol"); box.textContent = "";
     [["fuse", "Main fuse never overloaded"], ["battery_power", "Battery within its power limit"], ["comfort_lo", "No setpoint below the comfort band"],

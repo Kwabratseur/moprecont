@@ -182,7 +182,8 @@ def keep_replay(status):
         return
     settings = dict(test["settings"])
     try:
-        if read_case() != test["case"]:
+        now, then = read_case(), test["case"]                  # another month is for the next test
+        if {**now, "weather": None} != {**then, "weather": None}:
             settings["goals_changed"] = True               # steered while it ran: the stored goals are those of the start
     except (OSError, ValueError):
         pass
@@ -405,6 +406,9 @@ def again(raw):
             QUEUE.add("boptest", [(BOPTEST.check(config), name, config["testcase"])])
             return {"kind": "boptest", "queued": True}
         return {"kind": "boptest", **BOPTEST.start(config, name)}
+    if kind != "twin" and {"month", "spell"} & set(changes):
+        weather = {"month": 1, "spell": None, **((case or read_case()).get("weather") or {}), **{k: changes.pop(k) for k in ("month", "spell") if k in changes}}
+        case = simcase.normalize_case({**(case or read_case()), "weather": None if weather == {"month": 1, "spell": None} else weather})
     if set(changes) - {"days", "step_s", "seed", "scenario", "thermal", "outlook"}:
         raise LibraryError("unknown setting")
     if fields:

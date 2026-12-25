@@ -4,6 +4,7 @@ import math
 
 import numpy as np
 
+from bench.devices import Devices
 from moprecont.core import mpc_core as mc
 
 TRUE_PLANT = {
@@ -30,7 +31,7 @@ def _edge_resize(values, n, fallback):
 
 
 class ThermalReplay:
-    def __init__(self, eng, step_s):
+    def __init__(self, eng, step_s, seed=0):
         if not math.isfinite(step_s) or step_s <= 0:
             raise ValueError("thermal step_s must be finite and positive")
         self.n_sub = int(round(step_s / mc.DT))
@@ -55,6 +56,7 @@ class ThermalReplay:
         self.x = None
         self.last = {"base": None, "mpc": None}
         self.owed, self.calling = {}, {}
+        self.devices, self.answers, self.now = Devices(eng, self.plant, seed), False, None      # hot water, air, blinds, cooling
         self.cumulative = {
             kind: {"cost_eur": 0.0, "kwh": 0.0, "hp_kwh": 0.0, "kh_under": 0.0, "kh_over": 0.0}
             for kind in ("base", "mpc")
@@ -77,9 +79,11 @@ class ThermalReplay:
         initial = np.concatenate([rooms, mass])
         self.x = {"base": initial.copy(), "mpc": initial.copy()}
 
-    def update_states(self, Y, i):
+    def update_states(self, Y, i, case=None, now=None):
+        """What the sensors show at the start of a step. ``case`` and ``now`` are for the devices that answer."""
         if self.x is None:
             self._initialize()
+        self.now, self.answers = now, self.devices.settings(case) and now is not None
         for room, temp in zip(self.eng.house["rooms"], self.x["mpc"][:mc.NZ]):
             entity = room.get("climate") or room.get("sensor")
             state = self.eng.table.get(entity)
@@ -100,6 +104,12 @@ class ThermalReplay:
             self.eng.table["sensor.heat_pump_power"].state = f"{hp_w:.1f}"
             self.eng.table["sensor.heat_pump_outlet_temperature"].state = f"{hp_out:.1f}"
         self.eng.table["sensor.grid_import_power"].state = f"{grid:.1f}"
+        if self.answers:
+            if "dhw" in self.devices.on and self.devices.history:
+                self.devices.tell(self.eng.table, self.eng.device_entities, self.eng.sample_hot_water)
+            self.devices.show(self.eng.table, self.eng.device_entities, self.x["mpc"][:mc.NC])
+            if last is not None and not bool(Y["hp_off"][i]):
+                self.eng.table["sensor.heat_pump_power"].state = f"{float(last['P'][-1]) + self.devices.x['mpc']['hp_extra']:.1f}"
 
     def _decisions(self, out):
         n = self.n_sub
@@ -143,12 +153,16 @@ class ThermalReplay:
             "Qv": np.full(n, 120.0 if self.home is None else self.home["vent_m3h"]),
         }
         result = {}
+        self.devices.trace, self.devices.history = [], []
         for kind, sp, sup in (("base", base_sp, base_sup), ("mpc", mpc_sp, mpc_sup)):
-            res = mc.simulate(self.sys, self.p, self.plant, self.x[kind], self.unexplained(i), inp, sp, sup)
+            if self.answers:
+                res = self._with_devices(kind, inp, pref, sp, sup, out.get("extras") or {}, i)
+            else:
+                res = mc.simulate(self.sys, self.p, self.plant, self.x[kind], self.unexplained(i), inp, sp, sup)
             if not all(np.isfinite(np.asarray(res[key], float)).all() for key in ("T", "P", "Tw")):
                 raise RuntimeError(f"non-finite thermal {kind} trajectory")
             self.x[kind] = res["T"][-1].copy()
-            grid = res["P"] + float(Y["base"][i]) + float(Y["ev"][i]) - float(Y["solar"][i]) + float(Y["bat_p"][i])
+            grid = res["P"] + res.get("devices", 0.0) + float(Y["base"][i]) + float(Y["ev"][i]) - float(Y["solar"][i]) + float(Y["bat_p"][i])
             res["grid"] = grid
             self.last[kind] = res
             cum = self.cumulative[kind]
@@ -175,13 +189,40 @@ class ThermalReplay:
                 "under_kh_cum": round(cum["kh_under"], 6),
                 "over_kh_cum": round(cum["kh_over"], 6),
             }
+            if self.answers:
+                result[kind]["devices"] = self.devices.row(kind, self.x[kind], mc.NC)
         return result
 
+    def _with_devices(self, kind, inp, pref, sp, sup, extras, i):
+        """The same step a quarter at a time: what the heat pump has left for the rooms, how much fresh air comes in and
+        what the sun does depends on the devices, and those react to what happened a quarter ago."""
+        x, parts, extra = self.x[kind], [], []
+        for j in range(self.n_sub):
+            now = self.now + j * mc.DT
+            asked = self.devices.commands(extras, j) if kind == "mpc" else {}
+            own, power, off = self.devices.quarter(kind, now, x[:mc.NZ], pref, float(inp["T_o"][j]), asked)
+            want = np.full_like(sp[j:j + 1], 5.0) if off else sp[j:j + 1]          # cooling, or switched off: no heat
+            res = mc.simulate(self.sys, self.p, self.plant, x, self.unexplained(i),
+                              {**{key: value[j:j + 1] for key, value in inp.items()}, **own}, want, sup[j:j + 1])
+            x = res["T"][-1]
+            self.devices.warm(kind, x[:mc.NZ], pref)
+            if kind == "mpc":
+                self.devices.note(now, float(res["P"][0]))
+                self.devices.history += self.devices.x["mpc"]["minutes"]
+            parts.append(res)
+            extra.append(sum(power.values()))
+        return {"T": np.concatenate([parts[0]["T"][:1], *(part["T"][1:] for part in parts)]), "devices": np.asarray(extra),
+                **{key: np.concatenate([part[key] for part in parts]) for key in ("Q", "Qp", "P", "Tw")}}
+
     def report(self):
-        return {
+        found = {
             "baseline": {key: round(value, 6) for key, value in self.cumulative["base"].items()},
             "mpc": {key: round(value, 6) for key, value in self.cumulative["mpc"].items()},
         }
+        if self.x is not None and self.devices.on:
+            for name, kind in (("baseline", "base"), ("mpc", "mpc")):
+                found[name]["devices"] = self.devices.row(kind, self.x[kind], mc.NC)
+        return found
 
     def metadata(self):
         return {
