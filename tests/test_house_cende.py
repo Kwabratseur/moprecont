@@ -235,7 +235,7 @@ def test_the_battery_reserve_for_cold_starts_at_the_anticipation_time(monkeypatc
     def run(mc, ctx, **k):
         ctx = dict(ctx, T_o=np.where(ctx["grid"] < ctx["grid"][0] + 60 * 3600, ctx["t_out_now"], ctx["t_out_now"] - 12.0))
         seen.append(ctx)
-        return real(mc, ctx, **dict(k, members=8))
+        return real(mc, ctx, **dict(k, seed=1))      # as many draws of the weather as in a house: with 8, one in 25 begins hours early
     monkeypatch.setattr(ensemble, "run", run)
 
     def outlook(hours, cold="on"):
@@ -252,7 +252,7 @@ def test_the_battery_reserve_for_cold_starts_at_the_anticipation_time(monkeypatc
     assert out["cold_snap"]["reacts"] is True and out["acts_on"]["cold_snap"]["strength"] == 1.0
     starts[120] = out["battery"]["cold"]["from_t"]
     t0 = out["t0"]
-    assert starts[120] == t0 and 30 <= (starts[24] - t0) / 3600 <= 38, starts
+    assert starts[120] == t0 and round((starts[24] - t0) / 3600, 2) == 36, (starts, t0)
     # switched off: the battery does not react either
     out = outlook(120, "off")
     assert seen[-1]["cold_hours"] == 0 and "cold" not in out["battery"]
