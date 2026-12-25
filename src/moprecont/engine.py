@@ -333,10 +333,12 @@ class EngineCore:
         return unknown if power is None else power > float(cfg.get("hp_running_w") or 300.0)
 
     def _makes_hot_water(self, cfg):
-        """The hot-water signal, turned round when the temperatures showed that it is the other way round."""
+        """Is the tank being warmed now: from the temperatures, and where they do not tell from the hot-water signal."""
         says = self._sstate(cfg.get("dhw")) if cfg.get("dhw") else None
         says = None if says in (None, "", "unknown", "unavailable") else says == "on"
-        return tap_mod.making_hot_water(self._track.get("tap_signal"), says, self._hp_runs(self._snum, cfg))
+        tank = cfg.get("dhw_tank") or ((cfg.get("extras") or {}).get("boiler") or {}).get("tank")
+        return tap_mod.making_hot_water(self._track.get("tap_signal"), says, self._hp_runs(self._snum, cfg), time.time(),
+                                        self._snum(cfg.get("hp_outlet")), self._snum(tank))
 
     def live_heatflows(self, hass):
         """Heat balance now on the fitted model (heatflows.compute), from live HA states."""
@@ -368,11 +370,13 @@ class EngineCore:
         says = get(cfg.get("dhw")) if cfg.get("dhw") else None
         says = None if says is None else says == "on"
         tank_e = cfg.get("dhw_tank") or ((cfg.get("extras") or {}).get("boiler") or {}).get("tank")
-        tap = self._track.setdefault("tap_signal", {})
-        if self._hp_runs(f, cfg, None) is not None and tap_mod.follow(tap, time.time(), running, says, out_t, f(tank_e)):
+        t_tank, tap = f(tank_e), self._track.setdefault("tap_signal", {})
+        if self._hp_runs(f, cfg, None) is not None and tap_mod.follow(tap, time.time(), running, says, out_t, t_tank):
             self._track.pop("heating_water", None)       # what was learned with the signal the wrong way round is no good
             self._cv_memory.clear()
-        dhw = tap_mod.making_hot_water(tap, says, running) or (out_t is not None and sup is not None and running and out_t - sup > 8.0)
+        dhw = tap_mod.making_hot_water(tap, says, running, time.time(), out_t, t_tank)
+        if t_tank is None and None not in (out_t, sup) and running and out_t - sup > 8.0:
+            dhw = True                                   # no tank to look at: much hotter than asked for is for the tap
         q = None
         if cfg.get("hp_capacity_kw") and f(cfg.get("hp_capacity_kw")) is not None:
             q = f(cfg.get("hp_capacity_kw")) * 1000.0 if running else 0.0
@@ -425,6 +429,7 @@ class EngineCore:
             res["cv_buffer"] = None if delivered is None else round(hp_q - delivered, 1)   # + charging, − discharging
             if tap_mod.inverted(tap):
                 res["dhw_signal"] = "inverted"
+            res["dhw_votes"] = [f"{what} {'right' if right else 'wrong'}" for what, right in tap.get("votes") or []]
             known = cv_mod.learned(water)
             res["cv_water"] = known and {"litres": known["litres"], "w_per_k": round(known["u"], 1), "tau_h": known["tau_h"]}
         return res

@@ -33,7 +33,7 @@ import time
 
 import numpy as np
 
-from bench import houses, replay as R, run_pages
+from bench import houses, replay as R, run_pages, weather
 from bench.house_memory import Fitter, Memory
 from bench.run_pages import clean
 from bench.thermal_replay import ThermalReplay
@@ -113,28 +113,16 @@ def world(days, seed, scenario=None, house=None):
     house = house or houses.example()
     profile, _ = R.scenario_settings(scenario)
     Y = R.synthetic_year(days, STEP_S, seed, price_profile=profile, house=house)
-    rng, n = np.random.default_rng(seed + 7), Y["n"]
-    hour = np.arange(n) * STEP_S / 3600.0
-    hod, doy = hour % 24, hour / 24.0
-
-    def drift(points, keep, spread):                       # a slow random walk around zero
-        v = np.zeros(points)
-        for i in range(1, points):
-            v[i] = keep * v[i - 1] + rng.normal(0, spread * math.sqrt(1 - keep * keep))
-        return v
-    mean = 10.0 - 7.5 * np.cos((doy - 18) / 365.0 * 2 * np.pi) + np.interp(doy, np.arange(days + 2), drift(days + 2, .8, 3.0))
-    cloud = np.interp(hour, np.arange(days * 24 + 25), np.clip(.5 + drift(days * 24 + 25, .97, .32), .08, 1.0))
-    Y["t_out"] = mean + (1.2 + 2.6 * cloud) * np.cos((hod - 14.5) / 24.0 * 2 * np.pi)
-    panels, windows = houses.sun_curves(hour)
-    Y["solar"] = house["pv_kwp"] * 850.0 * panels * cloud           # 15 % is lost in heat, dirt and the inverter
-    Y["window_sun"] = house["window_sun_w"] / .6 * windows * cloud    # an upright window gets at most 0.6 kW per m2
+    air = weather.series(days, STEP_S, seed)
+    hour, Y["t_out"] = air["hour"], air["t_out"]
+    Y["solar"], Y["window_sun"] = weather.sun(hour, air["cloud"], house)
     if profile is None:
         with open(os.path.join(R.BENCH_DATA, "nl_dayahead_weeks.json"), encoding="utf-8") as fh:
             weeks = json.load(fh)
         at = hour.astype(int) % 168
         # the winter week in that file is one with extreme prices (the "price peak" scenario); the autumn
         # week is the more ordinary cold-season one
-        market = np.where(doy < 70, np.asarray(weeks["autumn"])[at], np.asarray(weeks["spring"])[at])
+        market = np.where(hour / 24.0 < 70, np.asarray(weeks["autumn"])[at], np.asarray(weeks["spring"])[at])
         Y["price"] = (market + .11) * 1.21
     Y["sell"] = Y["price"] / 1.21 - .11                 # delivering back pays the bare market price, without the taxes
     return Y

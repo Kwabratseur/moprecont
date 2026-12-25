@@ -44,6 +44,24 @@ def test_auto_probes_run_at_night_only():
     assert np.allclose(sp2[:, 0], 20.0)                       # zone 0 not probed
 
 
+def test_no_probe_asks_for_heat_in_a_house_that_is_too_warm():
+    """A probe holds a thermostat on the temperature of its room: in a warm night that would ask for heat at 24 degrees."""
+    grid = time.mktime(time.strptime("2026-07-06 00:00", "%Y-%m-%d %H:%M")) + 900 * np.arange(64)
+    N, sp = len(grid), np.full((64, 1), 18.0)
+    sp[28:] = 20.0                                            # from 7:00 on the day temperature
+    ctx = {"lower": sp - 1, "upper": np.full((N, 1), 28.0), "sp_cap": sp + 0.5}
+
+    def night(room):
+        held = {}
+        out, _ = learn.excitation(grid, sp, np.full(N, 35.0), ctx, [False], nc=1, th_offset=[0.3], default_offset=0.3,
+                                  scale=0.0, T_pred=np.full((N + 1, 1), room), session=None, probe={0}, held=held)
+        return out[learn.night(grid), 0], held
+    warm, held = night(24.0)
+    assert np.allclose(warm, 18.0) and not held
+    cool, held = night(19.8)                                  # a house that cools down from the day is still probed
+    assert (cool > 19.5).all() and held
+
+
 def test_channel_weights_follow_uncertainty():
     w = learn.channel_weights(None)
     assert w == {"supply": 1.0, "setpoint": 1.0, "slow": 1.0}

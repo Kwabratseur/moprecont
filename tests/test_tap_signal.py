@@ -76,9 +76,27 @@ def test_no_verdict_from_what_does_not_tell():
         assert not follow(rows + [(rows[-1][0] + 60, False, "rooms", 40, 52, 0)], WRONG)[0].get("votes")
 
 
-@pytest.mark.parametrize("says", [RIGHT, WRONG])
+def test_the_temperatures_go_before_the_signal():
+    colder = [(m * 60, True, "rooms", 35, 52, 8.0) for m in range(12)]
+    warming = [(m * 60, True, "tank", 58, 48 + m // 3, 4.5) for m in range(12)]
+    for on in (True, False, None):
+        track, _ = follow(colder, lambda *_: on)
+        assert tap.making_hot_water(track, on, True, T0 + 660, 35, 52) is False
+        assert tap.making_hot_water(track, on, True, T0 + 660, 54, 52) is bool(on)       # hotter than the tank: ask the signal
+        assert tap.making_hot_water(track, on, False, T0 + 660, 35, 52) is False         # standing still
+        track, _ = follow(warming, lambda *_: on)
+        assert tap.making_hot_water(track, on, True, T0 + 660, 58, 51) is True
+    track, _ = follow(colder[:3], lambda *_: True)                                       # the first minutes say nothing yet
+    assert tap.making_hot_water(track, True, True, T0 + 120, 35, 52) is True
+
+
+IDLE_TOO = lambda runs, what: what == "tank" or not runs
+
+
+@pytest.mark.parametrize("says", [RIGHT, WRONG, IDLE_TOO])
 def test_the_heat_balance_learns_the_heating_water_either_way(monkeypatch, says):
-    """With the signal the wrong way round every run for the rooms counted as hot water, so nothing was learned."""
+    """With the signal the wrong way round every run for the rooms counted as hot water, and with a signal that is on
+    while the heat pump stands still the cooling water was never looked at, so nothing was learned."""
     eng, seen = CendeEngine(T0), []
     clock = types.SimpleNamespace(**{k: getattr(engine_mod.time, k) for k in dir(engine_mod.time) if not k.startswith("_")})
     monkeypatch.setattr(engine_mod, "time", clock)
@@ -91,6 +109,7 @@ def test_the_heat_balance_learns_the_heating_water_either_way(monkeypatch, says)
         hf = eng.live_heatflows(types.SimpleNamespace(states=StatesView(eng.table)))
         seen.append((what if runs else None, hf))
     assert seen[-1][1].get("dhw_signal") == ("inverted" if says is WRONG else None)
+    assert seen[-1][1]["dhw_votes"] and all(vote.endswith("wrong" if says is WRONG else "right") for vote in seen[-1][1]["dhw_votes"])
     assert 100 <= seen[-1][1]["cv_water"]["litres"] <= 165 and 115 <= seen[-1][1]["cv_water"]["w_per_k"] <= 170
     later = seen[12 * 60:]
     assert all(hf["dhw"] == 4500 and hf["hp_out"] == 0 for what, hf in later if what == "tank")

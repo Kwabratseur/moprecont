@@ -85,7 +85,7 @@ def season_update(daily, now, cfg, summer=False, pending=None):
         if pend.get("to") == want and now - pend.get("t", 0) >= float(cfg["persist_h"]) * 3600:
             pending = None
             summer = want
-        else:
+        elif pend.get("to") != want:               # the wait began when this was first wanted, not at the last cycle
             pending = {"to": want, "t": now}
     else:
         pending = None

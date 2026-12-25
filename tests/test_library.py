@@ -15,7 +15,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 
 from bench import houses  # noqa: E402
-from bench.library import Library, LibraryError, flatten, reason, unfair  # noqa: E402
+from bench.library import Library, LibraryError, broken, flatten, reason, unfair  # noqa: E402
 from moprecont import simcase  # noqa: E402
 
 HOUSE = houses.normalize({"name": "Test house", "battery_kwh": 10, "battery_kw": 5, "rooms": [
@@ -124,6 +124,20 @@ def test_a_failed_replay_says_why(tmp_path, replays):
         lib.series([run_id])
 
 
+def test_a_replay_that_broke_a_limit_names_it_and_keeps_its_figures(tmp_path, replays):
+    report = json.loads((replays / "real.json").read_text())
+    out = tmp_path / "real.json"
+    out.write_text(json.dumps({**report, "ok": False, "violations": {"errors": [], "fuse": [], "comfort_hi": [0, 3, 5, 7, 9]}}))
+    lib = Library(tmp_path / "lib")
+    run_id = lib.keep_replay(str(replays / "real.jsonl"), str(out), str(replays / "real.log"), SETTINGS["real"], simcase.default_case(), None, "failed")
+    card = lib.card(run_id)
+    assert (card["status"], card["error"]) == ("failed", "limit not kept: a thermostat above what is allowed (cycle 0, 3, 5, 7, ...)")
+    assert lib.get(run_id)["report"]["mpc"] == report["mpc"] and not lib.get(run_id)["report"].get("stopped")
+    assert broken(None) is None and broken(report) is None
+    assert broken({"violations": {"errors": [[4, "ValueError: no roof"]], "fuse": [4]}}) == "ValueError: no roof"
+    assert broken({"violations": {"backup": [{"kind": "doubt"}], "fuse": [2]}}) == "limit not kept: a battery without its reserve; more power than the main fuse allows (cycle 2)"
+
+
 def test_the_reason_is_one_line():
     trace = """boptest 12 failed: ^^^^^
   File "fmi1.py", line 200, in __init__
@@ -199,6 +213,12 @@ def test_what_makes_two_tests_incomparable():
     assert why(scenario="official_winter_peak", version="2", settings={"goals.mode": "eco", "step_s": 1800.0}) == ["step", "prices", "wishes", "version"]
     plan = ({**card, "realized": False}, HOUSE, base[2])
     assert unfair(plan, plan) == ["plan"]
+    assert why(settings={"weather.month": 7}) == ["weather"] and why(settings={"weather.month": 1, "weather.spell": "cold"}) == ["weather"]
+    showers = {"devices.dhw.enabled": True, "devices.dhw.showers": 2, "devices.dhw.legionella_day": 6}
+    assert why(settings=showers) == ["devices"]                                                        # one house showers and the other does not
+    base[2].update(showers)
+    assert why(settings={"devices.dhw.showers": 4}) == ["devices"]
+    assert why(settings={"devices.dhw.legionella_day": 3}) == ["wishes"]
 
 
 def test_a_comparison_names_what_differs(tmp_path):
@@ -303,7 +323,14 @@ def test_a_replay_is_followed_kept_and_repeated_with_a_change(server):
     assert "scenario" in {d["key"] for d in both["differs"]} and both["unfair"][1] == ["plan", "prices"]
     assert set(get(f"{api}/series?points=50&ids={first['id']},{second['id']}")["series"]) == {first["id"], second["id"]}
 
-    for changes in ({"house": {"battery_kwh": 5}}, {"days": 0}, {"colour": 1}, {"scenario": "none"}, []):
+    assert get(api + "/again", {"id": first["id"], "name": "Summer", "changes": {"month": 7, "spell": "heat"}})["kind"] == "replay"
+    third = until(lambda: get(server + "/api/activity")["ended"][2:])[0]
+    summer = get(f"{api}/run?id={third['id']}")
+    assert summer["settings"]["weather.month"] == 7 and summer["settings"]["weather.spell"] == "heat"
+    assert get(f"{api}/compare?ids={first['id']},{third['id']}")["unfair"][1] == ["weather", "plan"]
+    assert get(server + "/api/case")["case"]["weather"] == {"month": 7, "spell": "heat"}               # as with every test that runs again: the page shows its case
+
+    for changes in ({"month": 13}, {"spell": "snow"}, {"house": {"battery_kwh": 5}}, {"days": 0}, {"colour": 1}, {"scenario": "none"}, []):
         assert call(api + "/again", {"id": first["id"], "changes": changes})[0] == 400
     for path in ("/run?id=../../etc", "/run", "/series?ids=x", "/other", "/compare"):
         assert call(api + path)[0] in (400, 404)
@@ -315,7 +342,7 @@ def test_a_replay_is_followed_kept_and_repeated_with_a_change(server):
     get(server + "/api/stop", {})
     gone = get(server + "/api/activity")["ended"][-1]
     assert (gone["id"], gone["status"], gone["run"]) == (None, "stopped", None) or gone["run"]["days_done"] >= 1
-    assert len(get(api)["runs"]) == (2 if gone["id"] is None else 3)
+    assert len(get(api)["runs"]) == (3 if gone["id"] is None else 4)
 
 
 def test_a_stored_test_can_only_be_looked_at():

@@ -133,6 +133,17 @@ The four newer capabilities default to off, preserving the original replay when 
 enabled. Their canonical case settings map to the existing engine decision cores and synthetic entities;
 no Home Assistant I/O is involved.
 
+With `--thermal` those four **answer** (`bench/devices.py`), quarter by quarter and in both houses: a tank that cools down,
+fills with heat and is emptied by showers, with the heat pump busy meanwhile; air that gets CO₂ and damp from people and
+fresh air from the fan, which also takes heat along; floors and fan coils that cool, and drip when the water is colder than the
+dew point; blinds that keep the sun out. The house without HeatMind has the same people, showers and weather, one tank
+temperature, one fan speed, blinds that close at night and a cooling that starts when it is two degrees too warm. The result
+is in `realized.<house>.devices` of every record and in the report: electricity, minutes under a cool shower, hours above
+the CO₂ limit, kelvin-hours more than two degrees too warm, hours in which pipes can drip. Without `--thermal` they are only asked for.
+
+`"weather": {"month": 7, "spell": "heat"}` in a case lets a replay begin on the first of another month, with four days of a cold snap
+(`cold`) or a heatwave (`heat`) from the third day on. Left out it is January, and a case and its digest stay as they were.
+
 Four optional goals follow what Home Assistant offers; left out, a case and its digest stay as they were:
 
 | `goals.` | What |
@@ -151,7 +162,7 @@ The synthetic plant has a fixed 10 kWh battery, so `capacity_kwh` is read-only i
 when converting them to stored-energy steps. Each live record contains `case` metadata, a `case_sha256`
 over the full canonical case, and `battery_telemetry`/`ev_telemetry`: actual engine read-back beside the
 simulated device command. Enabled capabilities add bounded `device_telemetry` with settings, requested
-commands, reasons and synthetic measured state; long plan and tank-prediction arrays are excluded.
+commands, reasons and the measured state; long plan and tank-prediction arrays are excluded.
 Requested commands are not presented as measured device follow-up. Slot/reserve commands require the
 compute-intensive 7-day outlook; start with `moprecont-replay --outlook` or the feed shows `no_schedule`
 instead of inventing a command. Independent battery/EV dispatch feedback remains roadmap work; opt-in
@@ -240,7 +251,9 @@ Home Assistant steers it.
 - **Research** is the replay page above, with the BOPTEST panel. The tab **HeatMind** there opens HeatMind's own pages for
   up to 40 moments of a replay: predicted against measured, the learned model, health, the energy flows and the Diorama.
   The tab **Goals** has all controls HeatMind has in Home Assistant, a time programme per room, a heating curve, and
-  learning at night. A replay in the library keeps its moments. The BOPTEST server starts with the app. All nine
+  learning at night. A run can begin in any month, with a cold snap or a heatwave, and with "Real comparison" hot water,
+  ventilation, cooling and blinds answer in both houses. A replay in the library keeps its moments. The BOPTEST server
+  starts with the app. All nine
   buildings can run a short experiment, or an official test: the two weeks with the highest or with an ordinary heat
   demand, at one of BOPTEST's three price scenarios. The page shows which day is being simulated and has a stop button.
 - **Library** keeps every BOPTEST test, replay and period of the twin, with its settings and the version that made it.

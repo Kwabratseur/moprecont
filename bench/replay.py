@@ -47,6 +47,7 @@ import numpy as np
 
 from bench import houses, run_pages
 from bench.house_memory import Learner
+from bench import weather
 from bench.thermal_replay import ThermalReplay
 from moprecont import controls, simcase
 from moprecont.core import mpc_core as mc
@@ -146,7 +147,7 @@ DEVICE_ENTITIES = {
 
 FUSE_W = 25.0 * 3 * 230.0
 BATTERY_MAX_W = 5000.0
-START = 1767225600.0        # 2026-01-01 00:00 UTC: the replay starts on 1 January, whatever today is
+START = float(weather.FIRST)        # 2026-01-01 00:00 UTC: a replay starts on 1 January, unless its case names a month
 
 
 @contextmanager
@@ -175,6 +176,14 @@ def load_case():
     return simcase.normalize_case(raw)
 
 
+def load_during(first):
+    """The case as it is now, with the weather the run began with: a calendar cannot jump."""
+    case = {**load_case(), "weather": first.get("weather")}
+    if case["weather"] is None:
+        del case["weather"]
+    return case
+
+
 def load_goals():
     return simcase.legacy_goals(load_case())
 
@@ -196,17 +205,19 @@ def year_sizes(house=None):
             "bat": house["battery_kwh"], "bat_w": house["battery_kw"] * 1000.0}
 
 
-def synthetic_year(days, step_s, seed=20261213, price_profile=None, house=None):
+def synthetic_year(days, step_s, seed=20261213, price_profile=None, house=None, case=None):
     """Seeded synthetic series for a full year: seasonal weather (cold winters, warm summers),
     dynamic tariffs with a daily peak, 3.9 kWp solar by season, base load with peaks, and
     logical device profiles — heat pump (4.3 kW th, weather curve, morning DHW), EV (75 kWh,
     weekday-evening 7.2 kW sessions) and a 10 kWh home battery (PV-surplus charge, evening
     discharge, 10 % floor). Deliberate sensor-outage stretches exercise the fallback paths.
-    ``house`` (bench.houses) replaces those sizes by its own; the weather and the people stay."""
+    ``house`` (bench.houses) replaces those sizes by its own; the weather and the people stay. A ``case``
+    with a ``weather`` starts in that month, with weather that has clouds, afternoons and perhaps a spell."""
+    chosen = (case or {}).get("weather")
     size = year_sizes(house)
     rng = np.random.default_rng(seed)
     n = int(days * 86400 / step_s)
-    hour = np.arange(n) * step_s / 3600.0
+    hour = weather.first_day(case) * 24.0 + np.arange(n) * step_s / 3600.0
     hod = hour % 24
     doy = (hour / 24.0) % 365.0
     # seasonal outdoor temperature: cold in Jan, warm in Jul
@@ -222,6 +233,10 @@ def synthetic_year(days, step_s, seed=20261213, price_profile=None, house=None):
     sun_elev = np.clip(np.sin((hod - 6) / 12 * np.pi), 0, None) * (hod >= 6) * (hod < 18)
     sun = sun_elev * np.clip(np.sin((doy - 80) / 365.0 * np.pi), 0.15, 1.0) * (1 + rng.normal(0, 0.05, n))
     solar = size["pv"] * sun
+    air = weather.series(days, step_s, seed, weather.first_day(case), chosen["spell"]) if chosen else None
+    if air:
+        t_out = air["t_out"]
+        solar, window_sun = weather.sun(hour, air["cloud"], house or {"pv_kwp": size["pv"] / 1000.0, "window_sun_w": 0.0})
     base = 400 + 500 * ((hod >= 7) & (hod < 9)) + 900 * ((hod >= 18) & (hod < 22)) + rng.normal(0, 40, n)
     base = base * size["use"]
 
@@ -291,7 +306,7 @@ def synthetic_year(days, step_s, seed=20261213, price_profile=None, house=None):
     indoor_temp = 21 + np.clip(t_out - 10, 0, 12) * 0.8
     indoor_rh = np.clip(45 + 4 * (t_out <= 15) + 4 * np.sin(hour / 24 * 2 * np.pi), 30, 70)
 
-    more = {} if house is None else {"window_sun": np.clip(house["window_sun_w"] * sun, 0, None)}
+    more = {} if house is None else {"window_sun": np.clip(house["window_sun_w"] * sun if air is None else window_sun, 0, None)}
     return {**more, "n": n, "t_out": t_out, "price": price, "solar": np.clip(solar, 0, None),
             "base": np.clip(base, 0, None), "ev": ev, "hp_off": hp_off, "hp_w": hp_w,
             "hp_out": hp_out, "ev_soc": ev_soc, "bat_soc": bat_soc, "bat_p": bat_p, "grid": grid,
@@ -302,6 +317,7 @@ SOURCE = "moprecont (replay)"
 
 
 class ReplayEngine(EngineCore):
+    device_entities = DEVICE_ENTITIES
     scout = False       # run cycles without the plan search: the same state for a fraction of the time
 
     def __init__(self, data=None, outlook=False, house=None):
@@ -381,20 +397,22 @@ def replay(days, step_s, seed=20261213, outlook=False, progress=None, goals=None
     DEFAULT_GOALS, not the configured goals file); returns (engine, outputs, series)."""
     case = simcase.normalize_case(goals)
     profile, _ = scenario_settings(case.get("scenario"))
-    Y = synthetic_year(days, step_s, seed, price_profile=profile, house=house)
+    Y = synthetic_year(days, step_s, seed, price_profile=profile, house=house, case=case)
+    began = weather.start(case)
     g = simcase.legacy_goals(case)
     eng = ReplayEngine(outlook=outlook, house=house)
-    eng.t0 = START
-    thermal_run = ThermalReplay(eng, step_s) if thermal else None
+    eng.t0 = began
+    thermal_run = ThermalReplay(eng, step_s, seed) if thermal else None
     eng.thermal_replay = thermal_run
     outs = []
     with sim_clock() as clk:
         for k in range(Y["n"]):
-            now = START + k * step_s
+            now = began + k * step_s
             clk["t"] = now
             states_at(eng, now, Y, k, step_s, g, case)
             if thermal_run is not None:
-                thermal_run.update_states(Y, k)
+                thermal_run.update_states(Y, k, case, now)
+                in_charge(eng, thermal_run.answers)
             out = eng.run_cycle()
             if thermal_run is not None and "error" not in out:
                 try:
@@ -637,16 +655,22 @@ def next_prediction(T, n_zones, step_s):
     return T[:n_zones, min(ahead, T.shape[1] - 1)].copy()
 
 
+def in_charge(eng, yes):
+    """HeatMind steers this house: devices move at once and not after the first hour of a plan, and it may try things to
+    learn from. A replay in which nothing answers stays a plan on paper."""
+    if yes:
+        eng.table["switch.mpc_heating_active"] = S("switch.mpc_heating_active", "on")
+
+
 def run_one(eng, clk, Y, k, step_s, case, thermal=None, learner=None):
     """One engine cycle on replay time; returns (output, realized) with ``realized`` in thermal mode."""
-    now = START + k * step_s
+    now = weather.start(case) + k * step_s
     clk["t"] = now
     states_at(eng, now, Y, k, step_s, simcase.legacy_goals(case), case)
     if thermal is not None:
-        thermal.update_states(Y, k)
+        thermal.update_states(Y, k, case, now)
     learning = learner is not None and bool(case["goals"].get("learn_days"))
-    if learning:                                # HeatMind is in charge here, so it may also try things to learn from
-        eng.table["switch.mpc_heating_active"] = S("switch.mpc_heating_active", "on")
+    in_charge(eng, learning or thermal is not None and thermal.answers)
     if learner is not None:
         learner.before(now, case["goals"].get("learn_days"))
     out = eng.run_cycle()
@@ -669,7 +693,7 @@ def cycle_result(eng, out, realized, Y, k, step_s, case, live=True, learner=None
     """What one cycle leaves behind, as far as it follows from that cycle alone: the feed row, the
     plan for the dashboard, the predicted temperatures, the KPIs and the failed invariants. Running
     totals need the cycles before it and are added in order by the Publisher."""
-    now = START + k * step_s
+    now = weather.start(case) + k * step_s
     if "error" in out:
         return {"k": k, "error": out["error"], "row": {"k": k, "n": Y["n"], "t": round(now), "error": out["error"]}}
     result = {"k": k, "kpi": out.get("kpi") or {}, "bad": check(out, eng.bat_w, eng.fuse_w), "realized": realized}
@@ -794,8 +818,8 @@ def cycle_result(eng, out, realized, Y, k, step_s, case, live=True, learner=None
 class Publisher:
     """Takes the results in chronological order: running totals, the live feed and the report."""
 
-    def __init__(self, live, n, step_s):
-        self.n, self.step_s, self.live = n, step_s, live
+    def __init__(self, live, n, step_s, began=START):
+        self.n, self.step_s, self.live, self.began = n, step_s, live, began
         self.feed = open(live, "w") if live else None
         self.started = time.perf_counter()
         self.violations = {"errors": [], "battery_power": [], "fuse": [], "backup": [], "comfort_lo": [],
@@ -834,7 +858,7 @@ class Publisher:
                 for name in r["bad"]:
                     self.violations[name].append(r["k"])
             if "pages" in r and self.live:
-                run_pages.keep(self.live + ".pages", r["k"], round(START + r["k"] * self.step_s), r["pages"])
+                run_pages.keep(self.live + ".pages", r["k"], round(self.began + r["k"] * self.step_s), r["pages"])
             self.published = r["k"] + 1
             if r["k"] % 24 == 0:
                 print(f"cycle {r['k']}/{self.n}: cost_plan so far {self.total['cost_plan']:.2f} EUR vs base "
@@ -893,7 +917,7 @@ class Publisher:
         with open(args.out, "w") as f:
             json.dump(report, f, indent=1)
         if self.feed:
-            self.feed.write(json.dumps({"k": self.published, "n": self.n, "t": round(START + self.published * self.step_s),
+            self.feed.write(json.dumps({"k": self.published, "n": self.n, "t": round(self.began + self.published * self.step_s),
                                         "done": True, "report": report}) + "\n")
             self.feed.close()
         return report
@@ -906,9 +930,9 @@ def _worker_start(year, step_s, outlook, live):
     """Once per worker process: the same synthetic year, and a first engine that sets up the RC model."""
     # a killed replay must not leave workers behind that wait for work forever
     threading.Thread(target=lambda: (multiprocessing.parent_process().join(), os._exit(1)), daemon=True).start()
-    days, seed, scenario, house = year
+    days, seed, scenario, house, case = year
     ReplayEngine(outlook=outlook, house=house)
-    _WORKER.update(Y=synthetic_year(days, step_s, seed, price_profile=scenario_settings(scenario)[0], house=house),
+    _WORKER.update(Y=synthetic_year(days, step_s, seed, price_profile=scenario_settings(scenario)[0], house=house, case=case),
                    step_s=step_s, live=live)
 
 
@@ -931,16 +955,16 @@ def replay_days(args, Y, workers, publish):
     with the engine as it stood that morning, to a worker. Every day therefore starts without the
     previous day's plan as a first guess (and with --outlook without the previous outlook), for any
     number of workers: the results are the same on one core and on many. Returns the incidents."""
-    step_s, n, live = args.step_s, Y["n"], bool(args.live)
+    step_s, n, live, first_case = args.step_s, Y["n"], bool(args.live), args.case
     per_day = max(1, int(round(86400 / step_s)))
     eng = ReplayEngine(outlook=args.outlook, house=args.house)
-    eng.t0 = START
+    eng.t0 = weather.start(first_case)
     if workers == 1 and not args.outlook:       # nothing to hand out: the scout's state is the engine's own
         with sim_clock() as clk:
             for k in range(n):
                 if k % per_day == 0:
                     eng.new_day()
-                case = load_case()
+                case = load_during(first_case)
                 out, _ = run_one(eng, clk, Y, k, step_s, case)
                 publish([cycle_result(eng, out, None, Y, k, step_s, case, live)])
         return eng._act.get("incidents") or []
@@ -956,7 +980,7 @@ def replay_days(args, Y, workers, publish):
             wait = False
 
     pool = ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn"), initializer=_worker_start,
-                               initargs=((args.days, args.seed, args.scenario, args.house), step_s, args.outlook, live))
+                               initargs=((args.days, args.seed, args.scenario, args.house, first_case), step_s, args.outlook, live))
     try:
         with sim_clock() as clk:
             for first in range(0, n, per_day):
@@ -964,7 +988,7 @@ def replay_days(args, Y, workers, publish):
                 snapshot = eng.snapshot()
                 cases = []
                 for k in range(first, min(first + per_day, n)):
-                    cases.append(load_case())
+                    cases.append(load_during(first_case))
                     run_one(eng, clk, Y, k, step_s, cases[-1])
                     collect(wait=False)
                 waiting.append(pool.submit(replay_day, snapshot, first, cases))
@@ -1008,24 +1032,25 @@ def main():
     if args.thermal and (args.step_s <= 0 or args.step_s % 900 != 0):
         raise SystemExit("--thermal requires --step-s to be a positive multiple of 900")
 
-    args.scenario = args.scenario or load_case().get("scenario")
+    args.case = load_case()
+    args.scenario = args.scenario or args.case.get("scenario")
     prof, sc_name = scenario_settings(args.scenario)
     if args.scenario:
         print(f"scenario {args.scenario} tags={sc_name['tags']} price: "
               f"min={prof.min():.3f} max={prof.max():.3f} mean={prof.mean():.3f} EUR/kWh")
 
-    Y = synthetic_year(args.days, args.step_s, args.seed, price_profile=prof, house=args.house)
+    Y = synthetic_year(args.days, args.step_s, args.seed, price_profile=prof, house=args.house, case=args.case)
     workers = max(1, min(args.workers, int((os.cpu_count() or 4) * 0.75), Y["n"]))
-    publisher = Publisher(args.live, Y["n"], args.step_s)
+    publisher = Publisher(args.live, Y["n"], args.step_s, weather.start(args.case))
     thermal, learner, incidents = None, None, []
     if args.thermal:                      # each cycle needs the temperatures the previous plan led to
         eng = ReplayEngine(outlook=args.outlook, house=args.house)
-        eng.t0 = START
-        thermal = eng.thermal_replay = ThermalReplay(eng, args.step_s)
+        eng.t0 = publisher.began
+        thermal = eng.thermal_replay = ThermalReplay(eng, args.step_s, args.seed)
         learner = Learner(eng, thermal, args.step_s)
         with sim_clock() as clk:
             for k in range(Y["n"]):
-                case = load_case()
+                case = load_during(args.case)
                 out, realized = run_one(eng, clk, Y, k, args.step_s, case, thermal, learner)
                 publisher.add([cycle_result(eng, out, realized, Y, k, args.step_s, case, bool(args.live), learner)])
         incidents = eng._act.get("incidents") or []

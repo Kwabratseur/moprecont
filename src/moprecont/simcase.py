@@ -224,7 +224,8 @@ NUMERIC = {
     "backup_hours", "grid_cap_w", "max_charge_w", "max_discharge_w",
 }
 EV_NUMERIC = {"target_pct", "min_pct", "opportunistic_pct", "cheap_price"}
-CANONICAL_KEYS = {"schema_version", "case_id", "scenario", "goals", "devices"}
+CANONICAL_KEYS = {"schema_version", "case_id", "scenario", "weather", "goals", "devices"}
+SPELLS = (None, "heat", "cold")
 
 
 def _copy(value):
@@ -431,6 +432,20 @@ def _validate_curve(raw):
     return out
 
 
+def _validate_weather(raw):
+    """In which month a run starts, and whether some days of heat or frost come after two ordinary ones. None: 1 January
+    with the smooth temperatures a replay always had."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or set(raw) - {"month", "spell"}:
+        raise ValueError("weather must have a month and perhaps a spell, or be null")
+    if type(raw.get("month")) is not int or not 1 <= raw["month"] <= 12:
+        raise ValueError("weather.month must be a whole number from 1 to 12")
+    if raw.get("spell") not in SPELLS:
+        raise ValueError("weather.spell must be heat, cold or null")
+    return {"month": raw["month"], "spell": raw.get("spell")}
+
+
 def curve_supply(case, t_out):
     """The water temperature of the heating curve at this outdoor temperature, None without one."""
     curve = case["goals"].get("heating_curve")
@@ -459,6 +474,9 @@ def _validate(case):
     scenario = case.get("scenario")
     if scenario is not None and (not isinstance(scenario, str) or not scenario or len(scenario) > 128):
         raise ValueError("scenario must be null or a non-empty string of at most 128 characters")
+    case["weather"] = _validate_weather(case.get("weather"))
+    if case["weather"] is None:
+        del case["weather"]                        # the same case as before this existed
     if not isinstance(case.get("goals"), dict):
         raise ValueError("goals must be an object")
     if not isinstance(case["goals"].get("setpoints", {}), dict):
@@ -566,7 +584,7 @@ def normalize_case(raw=None, base=None):
         raise ValueError(f"unknown case fields: {', '.join(unknown)}")
     device_input = {name: {} for name in DEVICE_DEFAULTS}
     if canonical:
-        for key in ("schema_version", "case_id", "scenario"):
+        for key in ("schema_version", "case_id", "scenario", "weather"):
             if key in raw:
                 out[key] = _copy(raw[key])
         goals = raw.get("goals") or {}
