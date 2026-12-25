@@ -74,6 +74,9 @@ def test_reserves_and_snap():
     fl = b.floors(s, 48, ev_h=ev)
     assert fl[0] == 4.0 and fl[20] == 1.0
     assert b.floors(s, 48, snap_strength=1.0)[0] > fl[0]
+    # a reserve that starts later: only those hours
+    late = b.floors(s, 48, snap_strength=np.r_[np.zeros(30), np.ones(18)])
+    assert np.allclose(late[:30], b.floors(s, 48)[:30]) and np.allclose(late[30:], b.floors(s, 48, snap_strength=1.0)[30:])
 
 
 def test_ledger_value():

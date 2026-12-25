@@ -203,6 +203,11 @@ def test_the_profiles_and_limits_are_those_of_the_page():
         house = {**houses.example("en"), key: high}
         assert houses.normalize(house)[key] == high
         assert houses.normalize({**house, key: low})[key] == low
+    # the anticipation time: the same limits as the slider in Home Assistant
+    from bench.local_house import CONTROLS
+    limits, entity = mcp_lab.VARIANT["properties"]["anticipation_h"], "number.mpc_heating_anticipation_hours"
+    assert (limits["minimum"], limits["maximum"]) == (CONTROLS[entity][1]["min"], CONTROLS[entity][1]["max"]) and entity in page
+    assert mcp_lab.change({"anticipation_h": 12, "profile": "sun"})[1]["controls"] == {"select.mpc_heating_profiel": "Zon", entity: 12}
 
 
 def test_without_the_app_it_says_so(mcp):

@@ -565,6 +565,7 @@ def states_at(eng, now, Y, i, step_s, goals, case=None):
         "person.resident_1": S("person.resident_1", goals["presence"]),
         "switch.mpc_heating_preheat": S("switch.mpc_heating_preheat", "on" if goals["preheat"] else "off"),
         "switch.mpc_heating_precool": S("switch.mpc_heating_precool", "on" if goals["precool"] else "off"),
+        "number.mpc_heating_anticipation_hours": S("number.mpc_heating_anticipation_hours", str(goals.get("anticipation_h", 120))),
         # the override switch means "someone is home" and wins over the person entity: "off" is away
         "switch.mpc_heating_presence_override": S("switch.mpc_heating_presence_override",
                                                   "on" if goals["presence"] == "home" else "off"),

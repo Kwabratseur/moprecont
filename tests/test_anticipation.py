@@ -1,4 +1,5 @@
 import sys, os
+import types
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 from moprecont import engine as eng
 
@@ -37,6 +38,41 @@ def test_anticipation_off():
     from moprecont.const import ENT_ANT_COLD, ENT_ANT_HEAT
     h, scale, pk = _run({ENT_ANT_COLD: "off", ENT_ANT_HEAT: "off"})
     assert pk == 0.0 and h == eng.PLAN_H
+
+
+def _hours(e, v):
+    e._st = lambda ent: types.SimpleNamespace(state=str(v), attributes={}) if ent.endswith("anticipation_hours") and v is not None else None
+    return e
+
+
+def test_the_anticipation_time_limits_how_far_the_plan_looks():
+    acts = {"cold_snap": {"strength": 0.0}, "heatwave": {"strength": 0.0}}
+    e = _E.__new__(_E); _E.__init__(e, {})
+    e._act["outlook"].pop("heatwave")
+    assert _hours(e, None)._ahead_h() == 120 and e._snap_horizon({}) == (72, 2.5)
+    # it is coming, but not within the hours the user wants to react ahead
+    e._act["outlook"]["acts_on"] = acts
+    assert _hours(e, 24)._snap_horizon({}) == (eng.PLAN_H, 1.0)
+    # within them: the plan looks no further than that either, and never less than usual
+    e._act["outlook"]["acts_on"] = {"cold_snap": {"strength": 1.0}}
+    assert _hours(e, 48)._snap_horizon({}) == (48, 2.5)
+    assert _hours(e, 30)._snap_horizon({}) == (eng.PLAN_H, 2.5)
+    # nonsense from the entity
+    assert [_hours(e, v)._ahead_h() for v in (-5, 500, "unavailable", 12)] == [0, 120, 120, 12]
+
+
+def test_another_anticipation_time_decides_again():
+    e = _E.__new__(_E); _E.__init__(e, {})
+    made = []
+    e.run_outlook = lambda cfg: made.append(1) or {"ahead_h": e._ahead_h()}
+    e._week = None
+    for v, n in ((None, 1), (None, 1), (24, 2), (24, 2), (12, 3)):
+        _hours(e, v)._maybe_outlook({}, summary := {})
+        assert len(made) == n and summary["outlook"]["ahead_h"] == (v or 120), (v, made)
+    # an outlook from before this setting existed is not made again for it
+    e._act["outlook"] = {"cold_snap": {}}
+    e._maybe_outlook({}, {})
+    assert len(made) == 3
 
 
 def test_pv_policy_override():

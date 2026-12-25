@@ -221,6 +221,62 @@ def test_two_cycles_and_outlook_stay_consistent():
 
 
 
+def test_the_battery_reserve_for_cold_starts_at_the_anticipation_time(monkeypatch):
+    """The whole week kept 20 kWh back for a cold night three days away; now the user says from when."""
+    from moprecont import const, ensemble
+    now = time.time()
+    eng = CendeEngine(now, dict(DATA, battery_capacity_kwh=32.0, battery_soc="sensor.battery_soc"))
+    eng.table["sensor.battery_soc"] = S("sensor.battery_soc", "60")
+    eng.set_states(eng.table)
+    eng.run_cycle()
+    seen = []
+    real = ensemble.run
+
+    def run(mc, ctx, **k):
+        ctx = dict(ctx, T_o=np.where(ctx["grid"] < ctx["grid"][0] + 60 * 3600, ctx["t_out_now"], ctx["t_out_now"] - 12.0))
+        seen.append(ctx)
+        return real(mc, ctx, **dict(k, members=8))
+    monkeypatch.setattr(ensemble, "run", run)
+
+    def outlook(hours, cold="on"):
+        eng.table[const.ENT_ANT_HOURS] = S(const.ENT_ANT_HOURS, str(hours))
+        eng.table[const.ENT_ANT_COLD] = S(const.ENT_ANT_COLD, cold)
+        eng.set_states(eng.table)
+        return eng.run_outlook(eng.cfg)
+
+    out = outlook(24)
+    assert out["ahead_h"] == 24 and out["cold_snap"]["strength"] == 1.0, out["cold_snap"]
+    assert out["cold_snap"]["reacts"] is False and out["acts_on"]["cold_snap"]["strength"] == 0.0
+    starts = {24: (out["battery"].get("cold") or {}).get("from_t")}
+    out = outlook(120)
+    assert out["cold_snap"]["reacts"] is True and out["acts_on"]["cold_snap"]["strength"] == 1.0
+    starts[120] = out["battery"]["cold"]["from_t"]
+    t0 = out["t0"]
+    assert starts[120] == t0 and 30 <= (starts[24] - t0) / 3600 <= 38, starts
+    # switched off: the battery does not react either
+    out = outlook(120, "off")
+    assert seen[-1]["cold_hours"] == 0 and "cold" not in out["battery"]
+    assert out["cold_snap"]["strength"] == 1.0 and out["cold_snap"]["reacts"] is False
+
+
+def test_the_same_price_for_buying_and_selling_when_the_sensor_is_late(monkeypatch):
+    """EnergyZero passes on the new hour minutes late: at 00:01 its state is still the price of 23:00."""
+    now = 1_800_000_000.0
+    monkeypatch.setattr(time, "time", lambda: now)
+    prices = [0.30, 0.20, 0.25, 0.28, 0.35, 0.22]
+    fc = [{"start": now + h * 3600, "value": v} for h, v in enumerate(prices)]
+
+    def sell(feed_in):
+        eng = CendeEngine(now, dict(DATA, price="sensor.all_in", feed_in_entity=feed_in))
+        eng.table["sensor.all_in"] = S("sensor.all_in", "0.24", forecast=fc)          # still the hour before
+        eng.table["sensor.sell"] = S("sensor.sell", "0.14")                            # and so is this one
+        eng.set_states(eng.table)
+        grid = now + np.arange(6) * 3600.0
+        return eng._sell_series(eng.cfg, grid, buy=np.array(prices))
+    assert np.allclose(sell("sensor.all_in"), prices)
+    assert np.allclose(sell("sensor.sell"), np.array(prices) - 0.10)
+
+
 def test_water_meter_is_sampled_and_checked():
     """A cumulative water meter (m³): litres per cycle, a 24 h summary and an ok health check."""
     now = time.time()

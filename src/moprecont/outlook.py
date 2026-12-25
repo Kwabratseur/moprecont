@@ -5,6 +5,9 @@ battery, EV and grid planning want to know what the heat pump will use this week
 pure computations the engine runs once an hour into ``summary["outlook"]``:
 
   cold_snap      cold-snap lookahead from the p10 outdoor temperature (raises the 36 h plan's terminal value)
+  events         what is coming: cold snap, heatwave, expensive and mild stretch
+  within         the same, but only what comes within the hours the user wants to react ahead
+  cold_ahead     per hour how much extra the battery keeps back for cold that is that close
   ev_windows     recommended EV charge windows per day (cheapest hours, penalised for heat-pump p90 load)
   battery_plan   greedy 7-day charge/discharge plan (only when a battery is configured) with expected saving
   island_matrix  autonomy if the grid fails at the start of each of the next 7 days (p10 and p50 weather)
@@ -20,6 +23,7 @@ from . import battery as bat_mod
 from .core import mpc_core as mc
 
 H = 3600.0
+AHEAD_MAX_H = 120.0          # the outlook's own windows end here: reacting to everything it sees
 
 OUTLOOK_DEFAULTS = {
     "snap_delta_k": 4.0, "snap_window_h": [24, 120], "snap_boost": 1.5, "snap_horizon_h": 72,
@@ -129,6 +133,43 @@ def mild_ahead(p50, cfg):
     if d < delta:
         return dict(out, strength=0.0)
     return dict(out, strength=round(min(1.0, (d - delta) / delta + 0.5), 2))
+
+
+def events(t_out, t_p10, t_p50, price_p50, cfg):
+    """The four events of the outlook, each with a strength 0-1, from the hourly series."""
+    return {"cold_snap": cold_snap(t_out, t_p10, cfg), "heatwave": heatwave(t_p50, cfg),
+            "price_stress": price_stress(price_p50, cfg), "mild": mild_ahead(t_p50, cfg)}
+
+
+def within(cfg, hours):
+    """``cfg`` with every event window cut off ``hours`` from now (the user's anticipation time): what
+    comes later is still reported, but the plan does not act on it yet. The windows that average over a
+    day and night (price, mild) are cut to whole days, or an evening alone would count as expensive."""
+    out = dict(cfg)
+    for k, by in (("snap_window_h", 1), ("heatwave_window_h", 1), ("stress_window_h", 24), ("mild_window_h", 24)):
+        w0, w1 = ocfg(cfg, k)
+        out[k] = [w0, w1 if hours >= w1 else w0 + max(0, int(hours) - w0) // by * by]
+    return out
+
+
+def cold_ahead(p10, t_out, past, hours, cfg):
+    """Per hour 0-1: how much extra the battery keeps back because it gets cold within ``hours``.
+
+    An hour counts as cold when its p10 is snap_delta_k below the temperature now and below that of the
+    same time in the past day (``past``: 24 hourly readings up to now, None where unknown), so an ordinary
+    night is no cold snap. The reserve starts ``hours`` before the first cold hour and ends with the last.
+    """
+    p = np.asarray([np.nan if v is None else float(v) for v in p10], float)
+    if t_out is None or hours <= 0 or not p.size:
+        return np.zeros(len(p))
+    ref = np.full(len(p), float(t_out))
+    if past is not None and len(past) == 24:
+        day = np.asarray([np.nan if v is None else float(v) for v in past], float)
+        ref = np.fmin(ref, np.resize(day, len(p)))
+    delta = float(ocfg(cfg, "snap_delta_k"))
+    s = np.nan_to_num(np.clip((ref - p - delta) / delta, 0.0, 1.0))
+    n = int(hours) + 1
+    return np.array([s[h:h + n].max() for h in range(len(s))])
 
 
 def plan_effect(ev, cfg, base_h=36):

@@ -21,6 +21,7 @@ VARIANT = {
         **{k: {"type": "number", "minimum": lo, "maximum": hi, "description": what} for k, (lo, hi, what) in SIZES.items()},
         "insulation": {"type": "integer", "minimum": 1, "maximum": 4, "description": "1 poor, 2 moderate, 3 good, 4 very good"},
         "profile": {"type": "string", "enum": list(PROFILES), "description": "How HeatMind weighs comfort against costs"},
+        "anticipation_h": {"type": "number", "minimum": 0, "maximum": 120, "description": "How many hours before it comes HeatMind reacts to cold, heat and expensive days in its 7-day outlook"},
         "wish_k": {"type": "number", "minimum": -5, "maximum": 5, "description": "Every room this much warmer (or cooler, when negative)"},
         "contract": {"type": "string", "enum": list(CONTRACTS), "description": "Energy contract: market prices, one price, or a day and a night price. The house in the app has market prices as it is"},
         **{k: {"type": "number", "minimum": -1, "maximum": 2, "description": what + ", in euro per kWh, for a fixed or day_night contract"}
@@ -101,6 +102,9 @@ def change(variant):
     if "profile" in v:
         out["controls"] = {"select.mpc_heating_profiel": PROFILES[v["profile"]]}
         words.append(v["profile"].replace("_", " "))
+    if "anticipation_h" in v:
+        out.setdefault("controls", {})["number.mpc_heating_anticipation_hours"] = v["anticipation_h"]
+        words.append(f"anticipates {v['anticipation_h']:g} h")
     if v.get("wish_k"):
         out["wish_k"] = v["wish_k"]
         words.append(f"{v['wish_k']:+g} °C")

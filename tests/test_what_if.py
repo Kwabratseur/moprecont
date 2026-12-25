@@ -349,6 +349,10 @@ def test_the_page_is_valid_and_knows_every_field():
         assert name + ":" in page
     for kind in W.CONTRACTS:
         assert kind + ":" in page
+    entity = re.search(r'const AHEAD = "(.*?)"', page)[1]
+    low, high = re.search(r'key: "ahead".*?lo: (\d+), hi: (\d+)', page).groups()
+    assert (lh.CONTROLS[entity][1]["min"], lh.CONTROLS[entity][1]["max"]) == (int(low), int(high))
+    assert W.check_change({"controls": {entity: 12}})["controls"] == {entity: 12}
 
 
 def test_the_examples_of_the_app_ask_what_exists():
