@@ -41,7 +41,7 @@ async function run(win, picture, say) {
   // the guide: every step points at something that is there
   const tour = "HM_TOUR.open(document)";
   await ask("LAB.guide() && true");
-  await until("the guide opens with its examples", `${tour}.card.querySelectorAll(".lijst")[1].children.length > 5`, 20);
+  await until("the guide opens with its examples", `[...${tour}.card.querySelectorAll(".lijst")].some(l => l.children.length > 5)`, 20);
   await ask(`${tour}.card.querySelector(".lijst button").click() || true`);
   const steps = await ask(`${tour}.count`);
   if (!(steps > 8)) throw new Error("the tour of the app has " + steps + " steps");
@@ -50,6 +50,9 @@ async function run(win, picture, say) {
     await ask(`${tour}.go(${i + 1}) || true`);
   }
   await until("the tour ends", `!${tour}`, 10);
+  await ask(`LAB.open("house"), LAB.explain(), true`);
+  await until("every field explains itself, in the app and in the page in it", `${tour}.explain && LAB.shown(document).length && LAB.shown(document).every(([d]) => HM_TOUR.open(d)) && window.HM_HELP.rows("lab-house").length > 20`, 30);
+  await ask(`HM_TOUR.close(document) || true`);
 
   // another house, and a Home Assistant with the first one: what is simulated and what is real may never mix
   const whatIf = "LAB.frames.whatif.contentWindow.document", rooms = `LAB.frames.diorama.contentWindow.HM_DIO.app.g.rooms.map(r => r.name).sort().join()`;

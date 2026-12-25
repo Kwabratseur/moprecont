@@ -55,6 +55,7 @@ def main():
                     "--add-data", f"{root / 'bench' / 'whatif.html'}{separator}bench",
                     "--add-data", f"{root / 'bench' / 'settings.html'}{separator}bench",
                     "--add-data", f"{root / 'bench' / 'moments.html'}{separator}bench",
+                    "--add-data", f"{root / 'bench' / 'help.js'}{separator}bench",
                     "--add-data", f"{pages}{separator}bench/web"]
         for module in MODULES.values():
             command += ["--hidden-import", module]

@@ -13,3 +13,15 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: pip install -e .[test]
       - run: pytest -q
+  explain:
+    # the walk through HeatMind Lab in Chromium: every field, button and label has an explanation, in both languages
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e .[test] playwright
+      - run: python -m playwright install --with-deps chromium
+      - run: python -m bench.get_dashboard
+      - run: pytest -q tests/test_explain_lab.py
