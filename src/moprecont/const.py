@@ -33,8 +33,8 @@ CONF_MASTER = "master"                            # master thermostat (climate/s
 CONF_BATTERY_SOC = "battery_soc"                  # home battery SoC sensor
 CONF_BATTERY_CAPACITY_KWH = "battery_capacity_kwh"  # home battery capacity (kWh, plain number)
 CONF_PRICE_FALLBACK = "price_fallback"            # reserve price sensor
-CONF_PRESENCE = "presence"                        # presence entity (person/binary_sensor/input_boolean/device_tracker)
-CONF_PRESENCE_OVERRIDE = "presence_override"      # manual override (input_boolean/switch); wins over the person entity
+CONF_PRESENCE = "presence"                        # who can tell (person/binary_sensor/input_boolean/device_tracker): any of them home = home
+CONF_PRESENCE_OVERRIDE = "presence_override"      # the switch "somebody is home" (input_boolean/switch): on counts as one more resident
 CONF_HOLIDAY_CALENDAR = "holiday_calendar"      # optional calendar.*: an event running now = away
 CONF_PRESENCE_AWAY_K = "presence_away_k"          # setpoint drop (K) when nobody is home (plain number)
 CONF_PRESENCE_AWAY_HOURS = "presence_away_hours"  # default duration (h) of the "I'm away" button

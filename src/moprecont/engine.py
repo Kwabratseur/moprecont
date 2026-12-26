@@ -31,6 +31,7 @@ from . import live as live_mod
 from . import outlook as outlook_mod
 from . import pareto as pareto_mod
 from . import plan as plan_mod
+from . import presence as home_mod
 from . import price as price_mod
 from . import trust as trust_mod
 from .house import StatesView, build_house, effective_config, entity_list
@@ -2526,7 +2527,7 @@ class EngineCore:
         from .const import (ENT_AWAY_HOURS, ENT_AWAY_K, ENT_BAND, ENT_BEZOEKERS, ENT_BOILER,
                             ENT_COMFORTKLASSE, ENT_CV_MODUS, ENT_LUCHT, ENT_NACHT,
                             ENT_NACHT_END, ENT_NACHT_MIN, ENT_NACHT_START, ENT_OFFSET,
-                            ENT_PRESENCE_OVERRIDE, ENT_PROFIEL, ENT_W_AIR, ENT_W_CALM,
+                            ENT_PROFIEL, ENT_W_AIR, ENT_W_CALM,
                             ENT_W_COMFORT, ENT_W_PRICE, ENT_W_SUN, PROFILES, ZONE_PREF_PREFIX)
         terms = dict((self._last_plan or {}).get("terms") or {})
         outlook = self._act.get("outlook") or {}
@@ -2559,7 +2560,7 @@ class EngineCore:
                          "comfort_class": ENT_COMFORTKLASSE, "night": ENT_NACHT,
                          "night_start": ENT_NACHT_START, "night_end": ENT_NACHT_END,
                          "night_min": ENT_NACHT_MIN, "offset": ENT_OFFSET, "visitors": ENT_BEZOEKERS,
-                         "presence_override": ENT_PRESENCE_OVERRIDE, "boiler": ENT_BOILER,
+                         "presence_override": home_mod.switch_of(cfg), "boiler": ENT_BOILER,
                          "away_k": ENT_AWAY_K, "away_hours": ENT_AWAY_HOURS,
                          "band": ENT_BAND, "w_comfort": ENT_W_COMFORT, "w_air": ENT_W_AIR,
                          "w_price": ENT_W_PRICE, "w_calm": ENT_W_CALM, "w_sun": ENT_W_SUN,
@@ -2650,21 +2651,19 @@ class EngineCore:
             out.append((sum(1 for v in vals if v) * 2 >= len(vals)) if vals else None)
         return out
     def _presence_adjust(self, sps, cfg):
-        """Presence-aware comfort. Priority: "ik ben weg" timer (presence_away_until) wins, then the
-        manual override (presence_override), then the configured presence entity (or auto person.*),
-        then — when presence_predict is on — the learned prediction. When nobody is home every zone
-        setpoint is lowered by presence_away_k; heavy thermal mass scales the drop down (min 25 %).
+        """Presence-aware comfort. "I am away" (the timer) and a running holiday come first. Otherwise
+        somebody is home when any person or device says so OR when the switch is on (presence.py). When
+        that is unknown, the learned pattern decides if presence_predict is on. When nobody is home every
+        zone setpoint is lowered by presence_away_k; heavy thermal mass scales the drop down (min 25 %).
         Without any presence signal nothing changes: heating stays manually switchable."""
         ent = cfg.get("presence")
-        from .const import ENT_PRESENCE_OVERRIDE
-        ov = cfg.get("presence_override") or ENT_PRESENCE_OVERRIDE
+        ov = home_mod.switch_of(cfg)
         persons = self._person_entities()
         now = time.time()
         away_until = float(self._act.get("presence_away_until") or 0)
         if away_until and away_until <= now:
             self._act.pop("presence_away_until", None)
             away_until = 0.0
-        present = None
         # optional holiday calendar (#96): an event running now = away, through the same away path
         hol_ent = cfg.get("holiday_calendar")
         hol = None
@@ -2673,29 +2672,19 @@ class EngineCore:
             if hst is not None and hst.state in ("on", "off"):
                 hol = {"entity": hol_ent, "active": hst.state == "on",
                        "until": hst.attributes.get("end_time"), "title": hst.attributes.get("message")}
-        if away_until:   # "ik ben weg" timer actief
-            present = False
+        present, by, who = home_mod.somebody_home(cfg, self._st, persons)
+        if away_until:
+            present, by = False, "timer"
         elif hol and hol["active"]:
-            present = False
-        elif ov:   # handmatige override (input_boolean/switch) wint boven de person-entiteit
-            st = self._st(ov)
-            if st is not None:
-                present = st.state == "on"
+            present, by = False, "holiday"
         ents = entity_list(ent)       # one entity or several (e.g. one person tracker per resident)
-        if present is None and ents:
-            known = [self._st(e) for e in ents]
-            known = [st for st in known if st is not None and st.state not in ("unavailable", "unknown", "")]
-            if known:     # anyone home = home
-                present = any(st.state not in ("not_home", "off", "away") for st in known)
-        if present is None and not ent and persons:
-            present = any((self._st(p) or None) and self._st(p).state == "home" for p in persons)
         # the Goals-page controls: the number entities when they exist (a host without them uses the
         # config), the prediction switch from the engine state (set by the presence_control service)
         from .const import ENT_AWAY_HOURS, ENT_AWAY_K
         predict_on = bool(self._act.get("presence_predict", cfg.get("presence_predict", True)))
         predicted = self._predict_presence(now) if predict_on else None
         if present is None and predicted is not None:
-            present = predicted
+            present, by = predicted, "pattern"
         ek, eh = _numv(self._state(ENT_AWAY_K)), _numv(self._state(ENT_AWAY_HOURS))
         away_k = float(ek if ek is not None else (cfg.get("presence_away_k") or 2.0))
         away_hours = float(eh if eh is not None and eh > 0 else (cfg.get("presence_away_hours") or 8.0))
@@ -2712,6 +2701,9 @@ class EngineCore:
                                  "auto": bool(not ent and persons),
                                  "persons": persons,
                                  "state": (", ".join(self._st(e).state for e in ents if self._st(e)) or None),
+                                 # who can tell (persons, phones, sensors), and what decided: switch, detected, timer,
+                                 # holiday or pattern (nobody could tell, so what is usual at this hour)
+                                 "detectors": who, "by": by,
                                  "override_entity": ov,
                                  "override_state": (self._st(ov).state if ov and self._st(ov) else None),
                                  "away_until": away_until or None, "away_active": bool(away_until),
