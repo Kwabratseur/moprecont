@@ -13,7 +13,7 @@ What HeatMind Lab (the app) and its research page get, in the order they are bui
 | 6 | HeatMind's own pages and controls everywhere, also for the real house | in 1.27.0 |
 | 7 | Devices that answer, in every season | in 1.28.0 |
 | 8 | The same devices in the simulated house of the app | in 1.29.0 |
-| 9 | Every field explains itself | in 1.30.0 |
+| 9 | Every field explains itself | in 1.31.0 |
 
 ## Step 0: your own house, or another one
 

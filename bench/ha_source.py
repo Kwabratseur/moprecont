@@ -35,6 +35,8 @@ ACTIONS = {"refresh": (), "outlook_now": (), "fit_now": (), "restore_model": (),
 COMMANDS = {"mpc_command": {"refit", "restore", "learn_on", "learn_off", "clear_override"}, "mpc_corr": {"scan", "accept", "reject", "reset"}}
 SLOW = {"refresh": 60, "outlook_now": 120, "fit_now": 300}      # seconds: Home Assistant answers when it is done
 KEEP_LINES = 200
+# a house can have a home switch of its own (presence_override); that one too is changed in Home Assistant only
+NOT_OURS = "this is not one of HeatMind's own controls: change it in Home Assistant"
 
 
 class HAError(ValueError):
@@ -179,10 +181,10 @@ class HomeAssistant:
         ids = [ids] if isinstance(ids, str) else ids
         field = SERVICES.get((domain, service), False)
         if field is False or not isinstance(ids, list) or not 1 <= len(ids) <= 40 or set(data) != {"entity_id", *([field] if field else [])}:
-            raise HAError("this is not one of HeatMind's controls")
+            raise HAError(NOT_OURS)
         for entity in ids:
             if not isinstance(entity, str) or not OWN.fullmatch(entity) or entity.split(".")[0] != domain:
-                raise HAError("this is not one of HeatMind's controls")
+                raise HAError(NOT_OURS)
         want = {"turn_on": "on", "turn_off": "off"}.get(service) if not field else data[field]
         if field and (isinstance(want, bool) or not isinstance(want, (str, int, float)) or len(str(want)) > 60):
             raise HAError(f"{field} is missing")

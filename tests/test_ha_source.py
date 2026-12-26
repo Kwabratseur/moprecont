@@ -235,6 +235,7 @@ def test_a_house_that_does_not_follow_is_not_called_done(allowed, ha):
     ("light", "turn_on", {"entity_id": "light.kitchen"}), ("switch", "turn_on", {"entity_id": "switch.garden_pump"}),
     ("switch", "turn_on", {"entity_id": ["switch.mpc_heating_active", "switch.garden_pump"]}),
     ("homeassistant", "turn_off", {"entity_id": "switch.mpc_heating_active"}), ("homeassistant", "restart", {}),
+    ("input_boolean", "toggle", {"entity_id": "input_boolean.somebody_home"}),
     ("climate", "set_temperature", {"entity_id": "climate.kitchen", "temperature": 30}), ("switch", "turn_on", {"entity_id": "all"}),
     ("switch", "turn_on", {}), ("switch", "turn_on", {"entity_id": "switch.mpc_heating_active", "area_id": "kitchen"}),
     ("number", "set_value", {"entity_id": "switch.mpc_heating_active", "value": 1}), ("number", "set_value", {"entity_id": "number.mpc_heating_band"}),

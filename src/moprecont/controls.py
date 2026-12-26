@@ -49,7 +49,7 @@ GROUPS = {
         "time.mpc_heating_nacht_start": _t("Night start", "23:00"),
         "time.mpc_heating_nacht_end": _t("Night end", "07:00"),
         "number.mpc_heating_nacht_min": _n("Night minimum", 18, 15, 22, .5, "°C"),
-        "switch.mpc_heating_presence_override": _s("Presence override", False),
+        "switch.mpc_heating_presence_override": _s("Somebody is home", True),
         "number.mpc_heating_away_k": _n("Away setback", 2, 0, 10, .5, "K"),
         "number.mpc_heating_away_hours": _n("Away duration", 8, .5, 720, .5, "h"),
         "number.mpc_heating_bezoekers": _n("Visitors", 0, 0, 20, 1),
