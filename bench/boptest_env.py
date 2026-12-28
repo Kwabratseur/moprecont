@@ -23,9 +23,11 @@ overwrite, only actuators.
 import contextlib
 import ctypes
 import hashlib
+import multiprocessing
 import os
 import platform
 import shutil
+import signal
 import sys
 import tarfile
 import tempfile
@@ -271,6 +273,89 @@ def ensure_spawn(testcase, cache_dir=None):
     os.environ["PATH"] = os.environ.get("PATH", "") + os.pathsep + os.path.join(folder, "bin")
 
 
+class Breakdown(RuntimeError):
+    """The simulator of a test case gave up, or stood still."""
+
+
+class Apart:
+    """A simulator in a process of its own, so that it can be stopped when it stands still.
+
+    At a switch its solver can also end up in steps of a microsecond: it does not fail, but half a minute in the building
+    then takes half an hour. Nothing inside a process can interrupt it. A step normally takes a few milliseconds
+    (EnergyPlus: seconds); one that takes longer than ``limit`` counts as a breakdown."""
+
+    LIMIT_S = 90.0
+
+    def __init__(self, make, error, limit=LIMIT_S):
+        ctx = multiprocessing.get_context("fork")        # the building is already loaded here; Linux only, like the buildings
+        self._pipe, there = ctx.Pipe()
+        self._limit, self._child = limit, ctx.Process(target=self._serve, args=(make, error, there, self._pipe))
+        self._child.start()
+        there.close()
+        self._answer("start")
+
+    @staticmethod
+    def _serve(make, error, pipe, other_end):
+        other_end.close()
+        os.setpgid(0, 0)                                  # EnergyPlus runs as a child of the simulator: they stop together
+        ctypes.CDLL(None).prctl(1, int(signal.SIGKILL))   # PR_SET_PDEATHSIG: do not outlive the run
+        sim, reply = None, None
+        while True:
+            try:
+                reply = (True, None)
+                if sim is None:
+                    sim = make()
+                else:
+                    name, args, named = pipe.recv()
+                    if name == "bye":
+                        return
+                    reply = (True, getattr(sim, name)(*args, **named))
+            except EOFError:
+                return
+            except error as err:
+                reply = (False, str(err))
+            pipe.send(reply)
+
+    def _answer(self, name):
+        try:
+            if self._pipe.poll(self._limit):
+                ok, value = self._pipe.recv()
+                if ok:
+                    return value
+                raise Breakdown(value)
+        except (EOFError, ConnectionError):
+            raise Breakdown(f"the simulator stopped during {name}") from None
+        self._kill()
+        raise Breakdown(f"{name} took longer than {self._limit:.0f} s")
+
+    def _kill(self):
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(self._child.pid, signal.SIGKILL)
+        self._child.kill()
+        self._child.join()
+
+    def __getattr__(self, name):
+        if name.startswith("_"):
+            raise AttributeError(name)
+
+        def call(*args, **named):
+            try:
+                self._pipe.send((name, args, named))
+            except (OSError, ValueError):
+                raise Breakdown("the simulator is gone") from None
+            return self._answer(name)
+        return call
+
+    def freeInstance(self):
+        with contextlib.suppress(Breakdown, OSError, ValueError):
+            if self._child.is_alive():
+                self.__getattr__("freeInstance")()
+                self._pipe.send(("bye", (), {}))
+                self._child.join(5.0)
+        self._kill()
+        self._pipe.close()
+
+
 class Simulator:
     """The simulator of a test case, which gets past a breakdown of its own solver.
 
@@ -430,8 +515,9 @@ class BoptestEnv:
         """Start at ``start_time``, after ``warmup_s`` seconds under the case's own control."""
         self.close()
         first = max(float(start_time) - warmup_s, 0.0)
-        self.fmu = Simulator(lambda: self._fmpy.instantiate_fmu(self.unzipdir, self.md, fmi_type="CoSimulation"),
-                             first, start_time + period_s, self._fmpy.fmi1.FMICallException, self.spec.get("spawn", False))
+        self.fmu = Simulator(lambda: Apart(lambda: self._fmpy.instantiate_fmu(self.unzipdir, self.md, fmi_type="CoSimulation"),
+                                           self._fmpy.fmi1.FMICallException),
+                             first, start_time + period_s, Breakdown, self.spec.get("spawn", False))
         for k in range(int(round((start_time - first) / self.integration_s))):
             self.fmu.doStep(first + k * self.integration_s, self.integration_s)
         self.t = float(start_time)

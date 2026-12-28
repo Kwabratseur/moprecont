@@ -110,8 +110,24 @@ def _f_or_none(v):
         return None
 
 
+def _glitch(state, v):
+    """A temperature that cannot be: a heat pump says once in a while that its tank is 97280 °C."""
+    return v is not None and (getattr(state, "attributes", None) or {}).get("unit_of_measurement") == "°C" and \
+        not week_mod.TEMP_RANGE[0] <= v <= week_mod.TEMP_RANGE[1]
+
+
 def _num(state):
-    return None if state is None else _numv(state.state)
+    v = None if state is None else _numv(state.state)
+    return None if _glitch(state, v) else v
+
+
+def _told_by(state, attribute=None):
+    """State or attribute as it is told (None when missing, unavailable or a glitch)."""
+    if state is None:
+        return None
+    if attribute:
+        return state.attributes.get(attribute)
+    return None if state.state in ("unavailable", "unknown", "") or _glitch(state, _numv(state.state)) else state.state
 
 
 def _told(attrs, grid):
@@ -167,6 +183,8 @@ class EngineCore:
         self._last_plan = None          # plan pieces of the last cycle, for the hourly pareto
         self.last_fit = None
         self._cv_memory, self._cv_heat = [], None      # the last minutes of the heating water; what it gives (time, W)
+        self._rest = []               # what the heat balance left over in the last quarter of an hour, [(time, W)]
+        self._made = []               # heat made for the rooms, [(time, W)] over the last hour (_heat_told)
         self._track = {"rmse_1h": [], "rmse_1h_n": 0, "holds": {}, "probes": {}, "fitted": False}
         self._weather_daily = {}       # weather.* entity -> (ts, daily forecast list), for the 7-day outlook
         self._weather_fc = {}          # weather.* entity -> (ts, hourly forecast list); HA 2026+ heeft geen 'forecast' attribuut meer
@@ -174,6 +192,7 @@ class EngineCore:
         self._cycle_ring = {}
         self._extras_cache = {}
         self._price_band = None
+        self._steps_of, self._steps = None, {}      # smallest step of each room's thermometer (_sensor_steps)
         self._week = None              # 8-day measured dataset (week.py), in memory, refreshed every WEEK_REFRESH_S
         self._week_t = 0.0
         self._week_busy = False
@@ -301,12 +320,7 @@ class EngineCore:
         self._dirty = True
     def _get(self, entity, attribute=None):
         """State or attribute from the snapshot (None when missing/unavailable)."""
-        st = self._st(entity) if entity else None
-        if st is None:
-            return None
-        if attribute:
-            return st.attributes.get(attribute)
-        return None if st.state in ("unavailable", "unknown", "") else st.state
+        return _told_by(self._st(entity) if entity else None, attribute)
     def _room_temps(self, get=None):
         """{room id: (T, source, extra error K)} along each room's fallback chain (heatflows.zone_temp):
         primary thermostat/sensor, extra sensors in tiers, then the wall-box model."""
@@ -341,6 +355,48 @@ class EngineCore:
         return tap_mod.making_hot_water(self._track.get("tap_signal"), says, self._hp_runs(self._snum, cfg), time.time(),
                                         self._snum(cfg.get("hp_outlet")), self._snum(tank))
 
+    def _heat_now(self, f, t_out, out_t, running):
+        """Heat the heat pump makes now (W): its own figure, else from its power; None without either."""
+        cfg = self.cfg
+        if cfg.get("hp_capacity_kw") and f(cfg.get("hp_capacity_kw")) is not None:
+            return f(cfg.get("hp_capacity_kw")) * 1000.0 if running else 0.0
+        if f(cfg.get("hp_power")) is not None and t_out is not None:
+            return max(f(cfg.get("hp_power")) - float(self._plant.get("standby", 50.0)), 0.0) * \
+                float(plan_mod.mc.cop(self._plant, np.array([out_t if out_t is not None else 35.0]), np.array([t_out]))[0])
+        return None
+
+    def _lasting_rest(self, now):
+        """Mean of what the heat balance left over in the last 24 hours (W), without the heat the house took up or gave off
+        by ending the day warmer or colder. None with less than half a day of it."""
+        ring = self._act.get("past_ring") or {}
+        pts = [v for t, v in ring.get("hf_rest") or [] if now - 86400 <= t <= now and v is not None]
+        if len(pts) < 48:
+            return None
+        rise = []
+        for r in self.house.get("rooms", []):
+            hist = ring.get(f"{r.get('name')}|T") or []
+            a, b = ring_mod.value_at(hist, now - 86400, tol=3600), ring_mod.value_at(hist, now, tol=3600)
+            if a is not None and b is not None:
+                rise.append(b - a)
+        heavy = float(np.sum(self._p["Cz"]) + np.sum(self._p["Cm"])) / 86400.0
+        return float(np.mean(pts)) - heavy * (float(np.mean(rise)) if rise else 0.0)
+
+    def _remember_heat(self, now, watts):
+        self._made = [m for m in self._made if now - 3600.0 <= m[0] <= now] + [(now, float(watts))]
+
+    def _heat_told(self, cfg, t_out, out_t, t_room, hot_water):
+        """Heat for the rooms, mean of the last hour (W): the pipes and radiators spread the bursts of the heat pump, and the
+        nightly fit learned the house from the same hourly means. None when nobody measures the heat pump."""
+        now, f = time.time(), self._snum
+        q = self._heat_now(f, t_out, out_t, self._hp_runs(f, cfg))
+        if q is None:
+            return None
+        if hot_water or (None not in (out_t, t_room) and out_t < t_room - 1.0):
+            q = 0.0
+        self._remember_heat(now, q)
+        ts = [m[0] for m in self._made] + [now + 1.0]    # every reading holds until the next one
+        return sum(m[1] * (b - a) for m, a, b in zip(self._made, ts, ts[1:])) / (ts[-1] - ts[0])
+
     def live_heatflows(self, hass):
         """Heat balance now on the fitted model (heatflows.compute), from live HA states."""
         from . import heatflows as hf_mod
@@ -349,12 +405,7 @@ class EngineCore:
             return None
 
         def get(e, attribute=None):
-            st = hass.states.get(e) if e else None
-            if st is None:
-                return None
-            if attribute:
-                return st.attributes.get(attribute)
-            return None if st.state in ("unavailable", "unknown", "") else st.state
+            return _told_by(hass.states.get(e) if e else None, attribute)
         cfg = self.cfg
         f = lambda e: _f_or_none(get(e)) if e else None
         chain = self._room_temps(get)
@@ -378,14 +429,8 @@ class EngineCore:
         dhw = tap_mod.making_hot_water(tap, says, running, time.time(), out_t, t_tank)
         if t_tank is None and None not in (out_t, sup) and running and out_t - sup > 8.0:
             dhw = True                                   # no tank to look at: much hotter than asked for is for the tap
-        q = None
-        if cfg.get("hp_capacity_kw") and f(cfg.get("hp_capacity_kw")) is not None:
-            q = f(cfg.get("hp_capacity_kw")) * 1000.0 if running else 0.0
-        elif f(cfg.get("hp_power")) is not None and t_out is not None:
-            tw = out_t if out_t is not None else 35.0
-            q = max(f(cfg.get("hp_power")) - float(self._plant.get("standby", 50.0)), 0.0) * \
-                float(mc.cop(self._plant, np.array([tw]), np.array([t_out]))[0])
-        q = q or 0.0
+        q = self._heat_now(f, t_out, out_t, running)
+        measured, q = q is not None, q or 0.0
         # Heat into the rooms comes from the emitters, not straight from the heat pump: with a buffer
         # (inline vessel) the pump can charge the CV water for an hour and the rooms draw on it for
         # hours after (the heat pump only circulates while the water is warm enough). So the room-side
@@ -395,6 +440,10 @@ class EngineCore:
         # A thermostat that says "idle" and a pump that runs in bursts hide that heat; the cooling of the water shows
         # it, so once that is learned (heating_water.py) it goes before the valves.
         now, t_room = time.time(), float(np.mean(list(temps.values()))) if temps else None
+        if None not in (out_t, t_room) and out_t < t_room - 1.0:
+            hp_q = 0.0                                   # water colder than the rooms warms nobody: starting up, or cooling
+        if measured:
+            self._remember_heat(now, hp_q)
         water = self._track.setdefault("heating_water", {})
         t_mean = None if out_t is None else out_t - (2.5 if hp_q > 500.0 else 0.0)   # it comes back about 5 K cooler
         cv_mod.sample(water, self._cv_memory, now, t_mean, hp_q, t_room, tap=bool(dhw))
@@ -425,6 +474,9 @@ class EngineCore:
                                     "solar": solar, "people": people},
                              sources=self._temp_sources)
         if res is not None:
+            self._rest = [r for r in self._rest if now - 900.0 <= r[0] <= now] + [(now, float(res["storage"]))]
+            lost = el * max(1.0 - float(np.atleast_1d(self._p["kI"])[0]), 0.0)
+            res.update({k: round(float(v), 1) for k, v in hf_mod.split_rest(res["storage"], self._lasting_rest(now), lost).items()})
             res["hp_out"] = round(hp_q, 1)
             res["emitters"] = None if delivered is None else round(delivered, 1)
             res["cv_buffer"] = None if delivered is None else round(hp_q - delivered, 1)   # + charging, − discharging
@@ -647,12 +699,45 @@ class EngineCore:
         dt = grid - grid[0]
         return base + (float(now_qv) - base) * np.exp(-dt / self.VENT_DECAY_S)
 
+    def _sensor_steps(self, names):
+        """Smallest step each room's thermometer showed in the last week (K): some round to half or whole degrees."""
+        if self._steps_of is not self._week:
+            steps = {}
+            for key, v in self._week.items():
+                if key.endswith("|T"):
+                    d = np.diff(np.unique(np.round(np.asarray(v, float)[np.isfinite(v)], 3)))
+                    steps[key[:-2]] = float(d.min()) if len(d) else 0.0
+            self._steps_of, self._steps = self._week, steps
+        out = np.zeros(plan_mod.mc.NZ)
+        for i, nm in enumerate(names[:len(out)]):
+            out[i] = self._steps.get(nm, 0.0)
+        return out
+
+    def _attic_excess(self, grid=None):
+        """How much warmer the attic is than outside (K): now, or per step of ``grid``. Its sensor now, going to the mean
+        of the last week in about six hours. Without a sensor 0: the nightly fit let the roof see the outdoor air."""
+        cfg, wk = self.cfg or {}, self._week or {}
+        zero = 0.0 if grid is None else np.zeros(len(grid))
+        ent = entity_list(cfg.get("t_attic") or (cfg.get("house") or {}).get("attic"))
+        if not ent or not (self.house or {}).get("attic_sensors"):
+            return zero
+        t_att, t_out = self._snum(ent[0]), self._snum(cfg.get("t_out"))
+        usual = 0.0
+        if wk.get("T_att") is not None and wk.get("T_o") is not None:
+            diff = np.asarray(wk["T_att"], float) - np.asarray(wk["T_o"], float)
+            usual = float(np.nanmean(diff)) if np.isfinite(diff).any() else 0.0
+        now = usual if t_att is None or t_out is None else t_att - t_out
+        if grid is None:
+            return now
+        return usual + (now - usual) * np.exp(-(np.asarray(grid, float) - float(grid[0])) / 21600.0)
+
     def _kalman_inputs(self, temps, t_out, inp):
         """Known heat into each room over the last step (W, NZ), for the Kalman prediction.
 
-        Radiators: UA · (T_water − T_room) per zone whose thermostat calls for heat, plus the passive
-        radiators of uncontrolled rooms while the heating water flows; sun, internal gains and
-        ventilation from the first step of the forecast inputs (AppDaemon fed the same to the filter).
+        Radiators: the measured heat of the last hour, shared over the rooms as in the nightly fit (split_heat). Where
+        nobody measures the heat pump: UA · (T_water − T_room) per zone whose thermostat calls for heat, plus the passive
+        radiators of uncontrolled rooms while the heating water flows. Sun, internal gains, linked appliances and
+        ventilation from the first step of the forecast inputs.
         None when the model or the estimator is not ready (the filter then predicts without inputs).
         """
         mc = plan_mod.mc
@@ -668,7 +753,8 @@ class EngineCore:
             tz = np.where(np.isfinite(tz), tz, Tm)
             out_t = _num(self._st(cfg.get("hp_outlet"))) if cfg.get("hp_outlet") else None
             sup = _num(self._st(cfg.get("supply_setpoint"))) if cfg.get("supply_setpoint") else None
-            if out_t is not None:
+            hot_water = self._makes_hot_water(cfg)       # then the outlet shows the water for the tank, and the rooms get none
+            if out_t is not None and not hot_water:
                 tw = out_t - 2.5
             else:
                 tw = float(mc.water_temp(self._plant, np.array([sup if sup is not None else 35.0]),
@@ -684,26 +770,31 @@ class EngineCore:
                 comp = None if pw is None else (30.0 if pw > float(cfg.get("hp_running_w") or 300.0) else 0.0)
             ua = np.asarray(self._plant.get("UA") or [], float)
             q = np.zeros(mc.NZ)
-            calling = False
+            valve = np.zeros(mc.NC)
             for i, z in enumerate(self.house.get("zones", [])[:mc.NC]):
                 act = get(z.get("climate"), "hvac_action") if z.get("climate") else None
-                on = (act == "heating") if act is not None else (tw > tz[i])
-                calling = calling or on
-                if on and flowing and i < len(ua):
-                    q[i] = float(ua[i]) * max(tw - tz[i], 0.0)
-            water = flowing and (calling or (comp is not None and comp > 5))
-            q[mc.NC:] = mc.passive_heat(self._plant, np.array(tw), tz[mc.NC:], 1.0 if water else 0.0)
+                valve[i] = (act == "heating") if act is not None else (tw > tz[i])
+            made = self._heat_told(cfg, float(t_out), out_t, float(np.mean(tz)), hot_water) if len(ua) == mc.NC else None
+            if made is not None:
+                q = mc.split_heat(self._plant, [max(made - float(self._plant.get("q_loss", 0.0)), 0.0)], [tw], [tz], [valve])[0]
+            elif flowing and not hot_water:
+                n = min(len(ua), mc.NC)
+                q[:n] = valve[:n] * ua[:n] * np.maximum(tw - tz[:n], 0.0)
+                water = valve.any() or (comp is not None and comp > 5)
+                q[mc.NC:] = mc.passive_heat(self._plant, np.array(tw), tz[mc.NC:], 1.0 if water else 0.0)
             first = lambda k, d=0.0: float(np.asarray(inp[k])[0]) if inp is not None and inp.get(k) is not None \
                 and len(inp[k]) else d
             sh_now = self._shower_now()
             if mc.SHOWER >= 0 and self._p is not None:
                 self._act["shower_b"] = round(float(np.atleast_1d(self._p["b"])[mc.SHOWER]), 0)
             tp_now = self._plant_now()
-            known, hv = mc.zone_heat_inputs(self._p, first("S"), first("I"), first("Qv", 60.0), Tm, Sh=sh_now, Tp=tp_now)
+            Iz = None if inp is None or inp.get("Iz") is None or not len(inp["Iz"]) else np.asarray(inp["Iz"][0], float)
+            known, hv = mc.zone_heat_inputs(self._p, first("S"), first("I"), first("Qv", 60.0), Tm, Iz=Iz, Sh=sh_now, Tp=tp_now)
             vent = np.asarray(hv, float).ravel()[:mc.NZ] * (float(t_out) - Tm)
             known = np.asarray(known, float).ravel()[:mc.NZ]
             self._sun_now = np.asarray(self._p["g"], float) * first("S")
             self._act["kalman_in"] = {"t": int(time.time()), "ok": True,
+                                      "rooms": [round(float(v)) for v in q],
                                       "radiators": round(float(q[:mc.NC].sum()), 0),
                                       "passive": round(float(q[mc.NC:].sum()), 0),
                                       "known": round(float(known.sum()), 0), "vent": round(float(vent.sum()), 0),
@@ -996,6 +1087,7 @@ class EngineCore:
         ventilation = _num(vent) or 0.0          # was _numv(State) -> always None -> 0 m³/h
         inp = fc.make_forecast_inputs(grid, t_out_series, price_series, solar_series,
                                       internal=internal, ventilation=ventilation)
+        inp["T_att"] = inp["T_o"] + self._attic_excess(grid)
         # gas price series (issue #109): from its own entity when configured, else a fixed ratio
         # of the electricity price (the bench uses 0.5)
         gas_e = cfg.get("price_gas")
@@ -1027,6 +1119,7 @@ class EngineCore:
         internal gains into its room; a cooling link (window, hood, fan) is a negative input in its
         room (learned contrast x the room's conductance). Both fade over 2 h along the horizon."""
         st = self._act.get("appl") or {}
+        self.house["appliance_links"] = []
         if not any(v == "accepted" for v in (st.get("decisions") or {}).values()):
             return
         mc = plan_mod.mc
@@ -1037,7 +1130,11 @@ class EngineCore:
                 for n in (a, b):
                     if isinstance(n, int) and n < mc.NZ:
                         G[n] += g
-        Iz0, moved = appl_mod.zone_heat(self.appliance_links(), rooms[:mc.NZ], G)
+        links = self.appliance_links()
+        names = {r["id"]: r.get("name") for r in self.house.get("rooms", [])}
+        # the nightly fit has to know the same heat, or it ends up in the room twice: as the appliance and as a constant
+        self.house["appliance_links"] = appl_mod.fit_links(links, names)
+        Iz0, moved = appl_mod.zone_heat(links, rooms[:mc.NZ], G)
         n = len(grid)
         fade = np.exp(-np.arange(n) * DT_S / 7200.0)
         inp["Iz"] = np.asarray(inp["Iz"], float) + fade[:, None] * np.asarray(Iz0, float)[None, :]
@@ -1163,9 +1260,11 @@ class EngineCore:
             init = self._shift_decisions() if getattr(self, "_plan_h", PLAN_H) == plan_h else None
             self._plan_h = plan_h
             plant_run, inp = self._with_storage(cfg, inp, n, grid)
+            if self._est is not None and self._week is not None:
+                self._est.set_resolution(self._sensor_steps(names))
             q_known = self._kalman_inputs(temps, t_out, inp)
             out = plan_mod.run_shadow_plan(self.house, self.floor_envelope, self.calibration,
-                                           temps, sps, t_out, t_out + 5.0, price=price,
+                                           temps, sps, t_out, t_out + self._attic_excess(), price=price,
                                            horizon_h=plan_h, est=self._est, p=self._p,
                                            plant=plant_run, inp=inp, grid=grid, sup_base=sup_base,
                                            d_slow=self._persistent_disturbance(names),
@@ -1175,6 +1274,7 @@ class EngineCore:
                                            q_known=q_known, q_sun=self._sun_now, passes=self.plan_passes)
             self._criteria = cr
             self._est, self._p = out["est"], out["p"]
+            self._fit_new_method()
             self._plant = {k: v for k, v in (out["plant"] or {}).items() if not str(k).startswith("storage_")}
             dec = (out.get("plan") or {}).get("decisions")
             self._prev_dec = (dec, time.time()) if dec else None
@@ -2391,10 +2491,15 @@ class EngineCore:
             return None
         first = lambda k, d=0.0: float(np.asarray(inp[k])[0]) if inp.get(k) is not None and len(inp[k]) else d
         inp0 = {"T_o": first("T_o", 10.0), "T_att": first("T_att", first("T_o", 10.0)),
-                "S": first("S"), "I": first("I"), "Qv": first("Qv")}
+                "S": first("S"), "I": first("I"), "Qv": first("Qv"),
+                "Iz": None if inp.get("Iz") is None or not len(inp["Iz"]) else np.asarray(inp["Iz"], float)[0],
+                "Sh": (self._act.get("kalman_in") or {}).get("shower") or 0.0, "Tp": self._plant_now()}
         res = (out.get("plan") or {}).get("res") or {}
         Q0 = np.asarray(res["Q"])[0] if res.get("Q") is not None and len(res["Q"]) else None
         now = time.time()
+        told = self._act.get("kalman_in") or {}
+        if told.get("ok") and told.get("rooms") and now - told.get("t", 0) < 1200:
+            Q0 = told["rooms"]           # what the filter was told; its "disturbance" is what comes on top of that
         ring = self._act.setdefault("past_ring", {})
         flows = net_mod.edge_flows(mc, self._p, np.asarray(self._est.T, float), inp0["T_o"], inp0["T_att"])
         for k, f in enumerate(flows):
@@ -2450,6 +2555,8 @@ class EngineCore:
                     vals[f"{nm}|d"] = round(float(d[i]), 0)
         except Exception:
             pass
+        if self._rest:
+            vals["hf_rest"] = round(float(np.mean([v for _t, v in self._rest])), 0)
         vals["sup_plan"] = summary.get("sup_now")
         pv = getattr(self, "_pv_raw", None)
         if pv is not None and len(pv):
@@ -3669,6 +3776,14 @@ class EngineCore:
             self._refit_pending = "na leermodus"
         self._track["last_command"] = {"cmd": cmd, "t": int(now)}
         return True
+    def _fit_new_method(self):
+        """After an update that changes how the model is fitted: one fit right away instead of the next night."""
+        tr = self._track
+        if tr.get("fitted") and int(tr.get("fit_method") or 1) < fitpipe_mod.METHOD and self._week is not None \
+                and tr.get("fit_method_tried") != fitpipe_mod.METHOD and not getattr(self, "_refit_pending", None):
+            tr["fit_method_tried"] = fitpipe_mod.METHOD
+            self._refit_pending = "nieuwe rekenwijze"
+
     def _fit_apply(self, res, stamp):
         """Second half of the fit, on the event loop: keep or reject the new model, record the attempt."""
         mc = plan_mod.mc
@@ -3697,7 +3812,7 @@ class EngineCore:
             self.last_fit = {"time": stamp, "epoch": t0, "reason": res.get("reason"), "score": sc_new,
                              "train": res["sc_train"], "plant_info": pinfo}
             tr["mismatch"] = 0
-            tr["fitted"] = True
+            tr["fitted"], tr["fit_method"] = True, fitpipe_mod.METHOD
             tr["fit_val"] = sc_new
             try:
                 ph = tr.setdefault("param_history", [])

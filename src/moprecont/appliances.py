@@ -265,7 +265,7 @@ def links(state, get_state):
         meta = (state.get("meta") or {}).get(key) or {}
         eid = (apps.get(name) or [meta.get("entity")])[0] or meta.get("entity")
         kind = meta.get("kind") or (apps.get(name) or [None, "power"])[1]
-        w, on = None, False
+        w, on, thr = None, False, None
         st = get_state(eid) if eid else None
         if kind == "power":
             try:
@@ -279,28 +279,46 @@ def links(state, get_state):
             on = st in ("on", "open")
         out.append({"appliance": name, "zone": zone, "kind": kind, "dir": meta.get("dir"),
                     "delta_k": meta.get("delta_k"), "window": meta.get("window"), "entity": eid,
-                    "w": None if w is None else round(w, 1), "on": on})
+                    "w": None if w is None else round(w, 1), "on": on, "min_w": thr})
     return out
+
+
+def warm_shares(links):
+    """{index in links: share}: an appliance that warms several rooms gives its heat once, by how much it warms each."""
+    by, out = {}, {}
+    for i, ln in enumerate(links):
+        if ln.get("kind") == "power" and ln.get("dir") != "koel":
+            by.setdefault(ln.get("entity") or ln.get("appliance"), []).append((i, max(float(ln.get("delta_k") or 0.0), 0.0)))
+    for rooms in by.values():
+        total = sum(k for _i, k in rooms)
+        out.update({i: k / total if total > 0 else 1.0 / len(rooms) for i, k in rooms})
+    return out
+
+
+def fit_links(links, names):
+    """What the week dataset needs to know the heat of linked appliances: [{entity, room (name), share, min_w}]."""
+    return [{"entity": links[i]["entity"], "room": names[links[i]["zone"]], "share": round(s, 3), "min_w": links[i].get("min_w") or 0.0}
+            for i, s in sorted(warm_shares(links).items()) if links[i].get("entity") and names.get(links[i]["zone"])]
 
 
 def zone_heat(links_now, room_ids, G_zone=None):
     """Per-room heat input (W) from the accepted links now, plus the electric power that moves out of
     the shared internal gains.
 
-    A power appliance that warms a room puts its live wattage in that room. A link that cools a room
+    A power appliance that warms a room puts its live wattage in that room (linked to several rooms: its share). A link that cools a room
     (fan, hood, open window) is a negative input: its learned contrast times the room's conductance to
     the rest of the house (G_zone, W/K), applied while it is on. Returns (Iz list, moved_w).
     """
     Iz = [0.0] * len(room_ids)
     moved = 0.0
-    pos = {r: i for i, r in enumerate(room_ids)}
-    for ln in links_now:
+    pos, share = {r: i for i, r in enumerate(room_ids)}, warm_shares(links_now)
+    for k, ln in enumerate(links_now):
         i = pos.get(ln["zone"])
         if i is None or not ln.get("on"):
             continue
         if ln.get("kind") == "power" and ln.get("dir") != "koel" and ln.get("w") is not None:
-            Iz[i] += float(ln["w"])
-            moved += float(ln["w"])
+            Iz[i] += float(ln["w"]) * share[k]
+            moved += float(ln["w"]) * share[k]
         elif ln.get("dir") == "koel" and ln.get("delta_k") is not None and G_zone is not None:
             Iz[i] += float(ln["delta_k"]) * float(G_zone[i])      # delta_k < 0 -> negative watts
     return Iz, moved

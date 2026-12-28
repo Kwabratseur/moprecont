@@ -80,7 +80,8 @@ class Fitter:
             return False
         eng, data = self.eng, self.memory.dataset(now)
         args = (mc, data, eng._p, dict(eng._plant), fitdata.caps(eng.cfg), dict(eng.cfg),
-                {"fitted": bool(eng._track.get("fitted")), "mismatch": eng._track.get("mismatch", 0)}, reason)
+                {"fitted": bool(eng._track.get("fitted")), "mismatch": eng._track.get("mismatch", 0),
+                 "method": eng._track.get("fit_method") or 1}, reason)
 
         def run():
             try:

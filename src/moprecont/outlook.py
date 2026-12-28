@@ -340,7 +340,7 @@ def island_matrix(sysd, p, plant, x0, d0, inp, T_o50_h, T_o10_h, pv10_h, cfg, so
             try:
                 inp_d = dict(inp)
                 inp_d["T_o"] = np.repeat(np.asarray(T_o, float)[k0:k0 + 24], mc.STEPS_PER_H)
-                inp_d["T_att"] = inp_d["T_o"] + 3.0
+                inp_d["T_att"] = inp_d["T_o"] + float(np.mean(np.asarray(inp["T_att"], float) - np.asarray(inp["T_o"], float)))
                 inp_d["S"] = np.zeros(24 * mc.STEPS_PER_H) if pv is None else \
                     np.repeat(np.asarray(pv, float)[k0:k0 + 24], mc.STEPS_PER_H)
                 a = mc.autonomy(sysd, p, plant, x0, d0, inp_d,

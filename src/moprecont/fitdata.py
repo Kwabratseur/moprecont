@@ -367,6 +367,10 @@ def build(week, cfg, house, mc, plant):
         except Exception:
             pass
     d["avail"] = av
+    names = [r["name"] for r in list(zones) + list(unc)]
+    if any(f"Iz|{nm}" in week for nm in names):          # linked appliances: out of the shared gains, into their room
+        d["Iz"] = np.column_stack([np.nan_to_num(col(f"Iz|{nm}")) for nm in names])
+        d["I"] = np.maximum(d["I"] - d["Iz"].sum(axis=1), 0.0)
     d["internal"] = internal_check(I_raw, cap)
     if d["internal"] is not None and d.get("w") is not None:
         d["internal"]["down_weighted"] = round(float(np.mean(d["w"] < 1)), 3)
