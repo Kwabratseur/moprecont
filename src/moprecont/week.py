@@ -84,6 +84,8 @@ def week_spec(cfg, house):
             ("master_on", cfg.get("master"), _on_map)]
     for i, e in enumerate(_as_list(cfg.get("internal_gains"))):
         spec.append((f"I#{i}", e, st))
+    for i, ln in enumerate(house.get("appliance_links") or []):
+        spec.append((f"A#{i}", ln["entity"], st))
     for z in house.get("zones", []):
         if z.get("climate"):
             spec.append((f"{z['name']}|T", z["climate"], attr("current_temperature")))
@@ -142,6 +144,13 @@ def build_week(rows_by_entity, cfg, house, end, days=8):
     if parts:
         out["I"] = np.nansum(np.vstack(parts), axis=0)
         out["I"][np.all(np.isnan(np.vstack(parts)), axis=0)] = np.nan
+    # appliances linked to a room: their heat there, while they are on
+    for i, ln in enumerate(house.get("appliance_links") or []):
+        w = out.pop(f"A#{i}", None)
+        if w is not None:
+            w = np.nan_to_num(w)
+            key = f"Iz|{ln['room']}"
+            out[key] = out.get(key, 0.0) + np.where(w >= ln["min_w"], np.maximum(w, 0.0), 0.0) * ln["share"]
     # 'sup' = the supply setpoint read back, the measured outlet where there is none
     if "sup_sp" in out or "outlet" in out:
         sp = out.get("sup_sp", np.full(len(grid), np.nan))

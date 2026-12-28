@@ -75,9 +75,10 @@ def build_network(mc, p, plant, est, inp0, rooms, Q0=None, measured=None, cfg=No
         mc: configured core module.
         p, plant: fitted model and plant parameters.
         est: Kalman estimator (est.T = all node temperatures, est.d = disturbance per room).
-        inp0: inputs now: {"T_o", "T_att", "S", "I", "Qv"} (floats).
+        inp0: inputs now: {"T_o", "T_att", "S", "I", "Qv"} (floats), and where known Iz (W per room from linked
+            appliances), Sh (hot water drawn, W) and Tp (excess temperature of the tank, K).
         rooms: house rooms in model order (controlled first): {"id", "name"}.
-        Q0: emitter heat per controlled zone now (W), from the plan's first step.
+        Q0: emitter heat per room now (W) as the filter was told it, else the plan's first step (controlled rooms).
         measured: room name -> measured temperature (uncontrolled rooms show it next to the model).
         week: the 8-day dataset (mean ventilation for the key figures).
         history: parameter history (param_summary per fit).
@@ -94,7 +95,8 @@ def build_network(mc, p, plant, est, inp0, rooms, Q0=None, measured=None, cfg=No
     flows = edge_flows(mc, p, T, T_o, T_att)
     edges = [{"a": a, "b": b, "G": round(G, 1), "kind": kind, "flow": f}
              for (a, b, G, kind), f in zip(edges_raw, flows)]
-    _known, hv = mc.zone_heat_inputs(p, S, I, Qv, T[:mc.NZ])
+    known, hv = mc.zone_heat_inputs(p, S, I, Qv, T[:mc.NZ], Iz=inp0.get("Iz"), Sh=inp0.get("Sh"), Tp=inp0.get("Tp"))
+    inside = np.asarray(known, float) - np.asarray(p["g"], float) * S - np.asarray(p["b"], float)
     Cs = np.concatenate([p["Cz"], p["Cm"]])
     gsum = np.zeros(mc.NX)
     for a, b, G, _ in edges_raw:
@@ -123,14 +125,15 @@ def build_network(mc, p, plant, est, inp0, rooms, Q0=None, measured=None, cfg=No
         if room:
             nd["inputs"] = {"radiator": round(float(rad[i])),
                             "zon": round(float(p["g"][i] * S)),
-                            "intern": round(float(p["kI"][0] * mc.INT_SHARE[i] * I)),
+                            "intern": round(float(inside[i])),
                             "ventilatie": round(float(hv * (T_o - T[i]))),
                             "constant (b)": round(float(p["b"][i])),
                             "storing (Kalman)": round(float(d[i]) - from_water[i]) if i < len(d) else 0}
             if i < len(from_water) and from_water[i] >= 0.5:
                 nd["inputs"]["verwarmingswater"] = round(from_water[i])
             if i >= mc.NC:
-                nd["inputs"].pop("radiator")
+                if not nd["inputs"]["radiator"]:
+                    nd["inputs"].pop("radiator")
                 m = measured.get(r.get("name"))
                 nd["measured"] = None if m is None else round(float(m), 2)
         nodes.append(nd)

@@ -26,9 +26,10 @@ def _series_from_points(points, grid, default):
 def weather_to_t_out(attrs, grid, measured=None):
     """HA weather entity attributes -> outdoor temperature per grid step.
 
-    Without forecast points the series is flat at the entity's current temperature, else at the
-    measured outdoor temperature (``measured``), and only without either at 10 °C. Houses without a
-    weather entity used to be planned at 10 °C whatever the outdoor sensor said."""
+    The forecast starts at the measured outdoor temperature (``measured``) and goes to its own values in about six
+    hours. Without forecast points the series is flat at the entity's current temperature, else at the measured one,
+    and only without either at 10 °C. Houses without a weather entity used to be planned at 10 °C whatever the
+    outdoor sensor said."""
     fc = (attrs or {}).get("forecast") or []
     pts = []
     for f in fc:
@@ -51,7 +52,11 @@ def weather_to_t_out(attrs, grid, measured=None):
         base = None
     if base is None or base != base:
         base = 10.0
-    return _series_from_points(pts, grid, base)
+    out = _series_from_points(pts, grid, base)
+    if pts and len(out) and measured is not None and np.isfinite(measured):
+        # the forecast is for the region and in whole hours; the house sees its own street now
+        out = out + float(np.clip(measured - out[0], -5.0, 5.0)) * np.exp(-(np.asarray(grid, float) - float(grid[0])) / 21600.0)
+    return out
 
 
 def price_to_series(attrs, grid, default=0.30):
@@ -110,7 +115,7 @@ def make_forecast_inputs(grid, t_out_series, price_series, solar_series,
     """Per-step disturbance inputs for the optimiser (replaces the constant make_inputs)."""
     n = len(grid)
     return {"T_o": np.asarray(t_out_series, float)[:n] if len(t_out_series) >= n else np.full(n, float(t_out_series[0] if len(t_out_series) else 10.0)),
-            "T_att": np.asarray(t_out_series, float)[:n] + 5.0 if len(t_out_series) >= n else np.full(n, 15.0),
+            "T_att": np.asarray(t_out_series, float)[:n] if len(t_out_series) >= n else np.full(n, float(t_out_series[0] if len(t_out_series) else 10.0)),
             "S": np.asarray(solar_series, float)[:n] if len(solar_series) >= n else np.full(n, float(solar_series[0] if len(solar_series) else 0.0)),
             "I": (np.asarray(internal, float)[:n] if np.ndim(internal) and len(internal) >= n
                   else np.full(n, float(np.asarray(internal, float).ravel()[0]) if np.ndim(internal) else float(internal))),

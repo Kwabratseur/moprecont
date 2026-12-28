@@ -8,6 +8,7 @@ import os
 import pickle
 import shutil
 import sys
+import time
 import zipfile
 from concurrent.futures import ProcessPoolExecutor
 
@@ -292,6 +293,39 @@ def test_a_breakdown_of_the_simulator_is_repeated_stricter():
     assert [f.freed for f in Fragile.made[1:]] == [True, True, False]
     sim.close()
     assert Fragile.made[-1].freed
+
+
+class Slow(Fragile):
+    """Stands still at the third step for as long as the tolerance is not strict enough."""
+
+    def doStep(self, t, dt):
+        self.steps += 1
+        if self.steps == 3 and self.tolerance > self.needs:
+            time.sleep(60.0)
+
+    def getReal(self, refs):
+        return [self.tolerance, float(self.steps)]
+
+
+@pytest.mark.skipif(not boptest_env.runs_here(), reason="the buildings run on Linux")
+def test_a_simulator_that_stands_still_is_stopped_and_repeated_stricter():
+    sim = boptest_env.Simulator(lambda: boptest_env.Apart(lambda: Slow(2e-6), Fragile.Broken, limit=0.5),
+                                0.0, 900.0, boptest_env.Breakdown)
+    child, began = sim._fmu._child, time.monotonic()
+    _drive(sim)
+    assert not child.is_alive() and time.monotonic() - began < 20.0
+    assert sim.restarts == 2 and sim.getReal(["any"]) == [pytest.approx(1e-6), 4.0]
+    child = sim._fmu._child
+    sim.close()
+    assert not child.is_alive()
+
+
+@pytest.mark.skipif(not boptest_env.runs_here(), reason="the buildings run on Linux")
+def test_an_error_of_the_simulator_comes_back_from_its_own_process():
+    sim = boptest_env.Simulator(lambda: boptest_env.Apart(lambda: Fragile(2e-6), Fragile.Broken), 0.0, 900.0, boptest_env.Breakdown)
+    _drive(sim)
+    assert sim.restarts == 2
+    sim.close()
 
 
 def test_a_simulator_that_keeps_breaking_down_says_so():

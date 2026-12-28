@@ -261,6 +261,7 @@ def unpack(theta):
     return p
 
 
+HOUSE_B_SIGMA = 200.0    # W: the constant gains of all rooms together (see house_b_sigma)
 SHOWER_B_SIGMA = 500.0   # W: the shower room's constant gain (pipes, hot-water cupboard) may be large
 
 
@@ -803,6 +804,8 @@ def drive_rows(sys, p, data):
         known = known + shower_gain(p, np.asarray(data["Sh"], float))
     if data.get("Tp") is not None:
         known = known + plant_gain(p, np.asarray(data["Tp"], float))
+    if data.get("Iz") is not None:                       # heat of appliances linked to a room
+        known = known + np.nan_to_num(np.asarray(data["Iz"], float))
     q = pad_q(data["Qrad"]) + known + hv * data["T_o"][:, None]
     rows = np.outer(data["T_o"], Bd[:, 0]) + np.outer(data["T_att"], Bd[:, 1]) + q @ Bd[:, 2:].T
     if getattr(sys, "sun", None) is not None:
@@ -930,7 +933,7 @@ def estimate_tau(Tz, T_o, Q=None, dt=None, min_dT=3.0, min_pts=8, q_max=300.0, w
     dt = DT if dt is None else float(dt)
     Tz = np.asarray(Tz, float)
     T_o = np.asarray(T_o, float)
-    Tm = np.nanmean(Tz[:, :NC], axis=1)
+    Tm = nanmean0(Tz[:, :NC], axis=1)
     n = min(len(Tm), len(T_o))
     if n < min_pts + 1:
         return None
@@ -953,6 +956,12 @@ def estimate_tau(Tz, T_o, Q=None, dt=None, min_dT=3.0, min_pts=8, q_max=300.0, w
     if not (1800.0 < tau < 30 * 86400.0):
         return None
     return {"tau_s": tau, "tau_h": tau / 3600.0, "n": int(ok.sum())}
+
+
+def house_b_sigma():
+    """How much constant heat (W) the rooms together may gain or lose unmeasured: as much as one room, for a big building half a
+    kelvin of its loss."""
+    return max(HOUSE_B_SIGMA, 0.5 * float(H_AIR_PRIOR.sum() + H_FLOOR_PRIOR))
 
 
 def residuals(theta, data, starts, L, theta0, sig, w_prior, h_target=None, w_h=0.0,
@@ -989,6 +998,14 @@ def residuals(theta, data, starts, L, theta0, sig, w_prior, h_target=None, w_h=0
         r = r * np.asarray(data["w"], float)[starts[:, None] + 1 + np.arange(L)[None, :]][:, :, None]
     r = np.where(np.isnan(r), 0.0, r).ravel()
     extra = [w_prior * (theta - theta0) / sig]
+    if NZ > 1:
+        # heat can end up in another room than the model thinks; that all rooms together gain or lose many hundreds of
+        # watts that nobody measures is unlikely, and it lets the fit trade heat loss against a constant (in a week of
+        # the same weather they look alike)
+        b = np.array(p["b"], float)
+        if SHOWER >= 0:
+            b[SHOWER] = 0.0
+        extra.append(np.array([w_prior * float(b.sum()) / house_b_sigma()]))
     if h_target:
         # anchor to the measured heat-loss coefficient (soft, about 20 % tolerance)
         extra.append(np.array([w_h * math.log(model_h(p) / h_target) / 0.2]))
@@ -1101,6 +1118,7 @@ def score(p, data, starts=None, L=4 * 24, leads=(4, 24)):
 def fit_plant(data, plant=None):
     """Stooklijn, emitter UA, buffer loss and COP from measured heat-pump data (15-min arrays)."""
     plant = dict(plant or DEFAULT_PLANT)
+    plant["q_loss"] = min(float(plant["q_loss"]), DEFAULT_PLANT["q_loss"])      # up to 1.31 this could hold 800 W of radiators
     run = (data["Qhp"] > 500) & (data["dhw"] < 0.05) & ~np.isnan(data["Tw_meas"]) & ~np.isnan(data["sup_sp"])
     # diagnostics: how many 15-minute steps pass each condition
     info = {"steps": int(len(run)), "heat_on": int((data["Qhp"] > 500).sum()), "no_tapwater": int((data["dhw"] < 0.05).sum()),
@@ -1163,7 +1181,11 @@ def fit_plant(data, plant=None):
             ua = np.where(ua < 10, np.median(ua[ua >= 10]) if (ua >= 10).any() else 40.0, ua)
             ua = np.clip(ua, 10.0, 400.0)
             plant["UA"] = [float(v) for v in ua]
-            plant["q_loss"] = float(min(coef[NC], 800.0))
+            # what the valves do not explain: radiators without a valve, thermostats that already say "idle", and pipes. The
+            # first two warm the house (split_heat gives them their share); only what is left can be lost on the way
+            known = np.where(np.isfinite(data["Tz"][:, NC:NZ]), data["Tz"][:, NC:NZ], 20.0)
+            passive = np.nan_to_num((passive_ua(plant) * np.maximum(Tw[:, None] - known, 0)).sum(axis=1))
+            plant["q_loss"] = float(np.clip(coef[NC] - passive[run].mean() if run.any() else coef[NC], 0.0, DEFAULT_PLANT["q_loss"]))
         info["emitter_n"] = int(len(yb))
     s, sol = data.get("solcast"), data["S"]
     if s is not None:
@@ -1361,39 +1383,44 @@ def gating_curve(dx, on, min_on=20):
             "x90": round(float((math.log(9) - a) / b), 2), "slope": round(float(b), 2)}
 
 
+def split_heat(plant, heat, Tw, Tz, valve):
+    """Share the heat of the heating system (W) over the rooms: what the open valves and the radiators without a valve can give
+    first, by size and by how much warmer the water is than the room. What is more than that came out of radiators that said
+    "idle" (a pump that runs on, a valve that lags, a thermostat without a state) and goes to all of them by size.
+
+    Args: heat (n,), Tw (n,) water, Tz (n, NZ) rooms (NaN = unknown), valve (n, NC) 0..1. Returns (n, NZ)."""
+    heat, Tz = np.maximum(np.nan_to_num(np.asarray(heat, float)), 0.0), np.asarray(Tz, float)
+    if np.isnan(Tz).any():
+        known = np.isfinite(Tz)
+        mean = np.where(known, Tz, 0.0).sum(axis=1) / np.maximum(known.sum(axis=1), 1)
+        Tz = np.where(known, Tz, mean[:, None])
+    v, leak = np.nan_to_num(np.asarray(valve, float)), float(plant.get("leak", 0.0))
+    size = np.concatenate([np.asarray(plant["UA"], float), passive_ua(plant)])
+    every = np.nan_to_num(size * np.maximum(np.asarray(Tw, float)[:, None] - Tz, 0.0))
+    can = every * np.concatenate([v + leak * (1 - v), np.ones((len(heat), NZ - NC))], axis=1)
+    total, all1 = can.sum(axis=1), every.sum(axis=1)
+    first = np.minimum(heat, total)
+    part = lambda w, t: np.divide(w, np.where(t > 0, t, 1.0)[:, None])
+    # water that is not warmer than the rooms says nothing about the shares: by size alone
+    rest = np.where(all1[:, None] > 0, part(every, all1), size / size.sum())
+    return part(can, total) * first[:, None] + rest * (heat - first)[:, None]
+
+
 def measured_emitter_heat(plant, data):
     """Split measured space-heating heat over the zones by valve-weighted emitter capacity."""
     space = np.where(data["dhw"] < 0.05, data["Qhp"], 0.0)
     space = np.convolve(np.nan_to_num(space), np.ones(4) / 4, mode="same")     # 1 h smoothing for the buffer
     Tw = water_temp(plant, data["sup_sp"], data["T_o"])
-    leak = float(plant.get("leak", 0.0))
-    v = np.nan_to_num(data["valve"])
-    w = (v + leak * (1 - v)) * np.asarray(plant["UA"]) * np.maximum(Tw[:, None] - data["Tz"][:, :NC], 0)
-    w = np.nan_to_num(w)
-    tot = w.sum(axis=1)
-    usable = np.maximum(space - plant["q_loss"], 0)
-    # heat delivered while no valve reports "heating" (buffer discharging, valve state lagging, or no valve
-    # information at all) still ends up in the house: split it by emitter capacity instead of dropping it
-    ua = np.asarray(plant["UA"], float)
-    upa = passive_ua(plant)
-    if upa.any():
-        # passive radiators (no valve) take their share whenever the heating water flows
-        tz_u = np.asarray(data["Tz"][:, NC:NZ], float)
-        fill = np.nanmean(np.asarray(data["Tz"][:, :NC], float), axis=1)
-        tz_u = np.where(np.isfinite(tz_u), tz_u, fill[:, None])
-        wp = np.nan_to_num(upa * np.maximum(Tw[:, None] - tz_u, 0))
-        w = np.concatenate([w, wp], axis=1)
-        ua = np.concatenate([ua, upa])
-        tot = w.sum(axis=1)
-    frac = np.where(tot[:, None] > 0, np.divide(w, np.where(tot > 0, tot, 1.0)[:, None]), ua / ua.sum())
-    return frac * usable[:, None]
+    return split_heat(plant, np.maximum(space - plant["q_loss"], 0), Tw, data["Tz"][:, :NZ], data["valve"])
 
 
 # ----------------------------------------------------------------------------- Kalman filter
 class Estimator:
     """Kalman filter on [T_z, T_m, d_z]; d_z are heat disturbances (W) per zone, random walk."""
 
-    def __init__(self, p, q_temp=0.03, q_mass=0.01, q_dist=40.0, r_meas=0.12):
+    GATE = 3.0                      # a reading further off than this many standard deviations counts less
+
+    def __init__(self, p, q_temp=0.06, q_mass=0.01, q_dist=15.0, r_meas=0.12):
         """Create the filter for parameter set ``p``.
 
         Args:
@@ -1409,7 +1436,13 @@ class Estimator:
         # an unmeasured room's disturbance is not observable: no random walk for it (stays 0)
         self.Qn = np.diag([q_temp ** 2] * NZ + [q_mass ** 2] * NF
                           + [q_dist ** 2 if MEASURED[z] else 0.0 for z in range(NZ)])
+        self.r_meas = float(r_meas)
         self.R = np.eye(NZ) * r_meas ** 2
+
+    def set_resolution(self, step):
+        """Smallest step each thermometer can show (K, NZ): a sensor that rounds to whole degrees is off by up to half of it."""
+        step = np.nan_to_num(np.asarray(step, float).ravel()[:NZ])
+        self.R = np.diag(self.r_meas ** 2 + np.clip(step, 0.0, 2.0) ** 2 / 12.0)
 
     def set_model(self, p):
         """Rebuild the augmented system [T, d] for new parameters (after a refit)."""
@@ -1456,8 +1489,11 @@ class Estimator:
         if ok.any():
             H = self.H[ok]
             S = H @ Pp @ H.T + self.R[np.ix_(ok, ok)]
-            K = Pp @ H.T @ np.linalg.inv(S)
             e = y[ok] - H @ xp
+            # a jump the house cannot make (a sensor in the sun, a bad value) is followed with care, not at once
+            far = np.abs(e) / np.maximum(self.GATE * np.sqrt(np.diag(S)), 1e-9)
+            S[np.diag_indices_from(S)] += np.diag(self.R)[ok] * (np.maximum(far, 1.0) ** 2 - 1.0)
+            K = Pp @ H.T @ np.linalg.inv(S)
             innov[ok] = e
             xp = xp + K @ e
             Pp = (np.eye(len(xp)) - K @ H) @ Pp

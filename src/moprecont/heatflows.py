@@ -88,6 +88,7 @@ def compute(mc, p, rooms, temps, t_out, t_att=None, Tm=None, qv=0.0, gains=None,
     gains: {"heating", "water", "dhw", "electric", "solar", "people"} in W; "water" is the part of "heating" that
     comes out of the heating water and not straight from the heat pump.
     """
+    r = lambda v, n=1: round(float(v), n)                 # plain numbers: they end up in the attributes of a sensor
     gains = dict(gains or {})
     ids = [r["id"] for r in rooms][:mc.NZ]
     T = np.array([temps.get(i, np.nan) for i in ids], float)
@@ -103,16 +104,16 @@ def compute(mc, p, rooms, temps, t_out, t_att=None, Tm=None, qv=0.0, gains=None,
         q = float(G) * (node(a) - node(b))
         if kind == "gevel/ramen":
             walls += q
-            per_zone[ids[a]] = round(q, 1)
+            per_zone[ids[a]] = r(q, 1)
         elif kind in ("dak", "plafond"):
             roof += q
-            per_zone[ids[a]] = round(per_zone.get(ids[a], 0.0) + q, 1)
+            per_zone[ids[a]] = r(per_zone.get(ids[a], 0.0) + q, 1)
         elif kind == "kruipruimte":
             floor += q
         elif kind in ("binnen", "vloer/plafond") and isinstance(a, int) and isinstance(b, int):
-            flows[f"{ids[a]}>{ids[b]}"] = round(q, 1)
+            flows[f"{ids[a]}>{ids[b]}"] = r(q, 1)
         elif kind == "vloer tussen":
-            between[f"massa{a - mc.NZ}>massa{b - mc.NZ}"] = round(q, 1)
+            between[f"massa{a - mc.NZ}>massa{b - mc.NZ}"] = r(q, 1)
     t_in = float(np.mean(T))
     vent = RHO_C * float(qv or 0.0) * (t_in - t_out)
     losses = walls + roof + floor + vent
@@ -124,20 +125,34 @@ def compute(mc, p, rooms, temps, t_out, t_att=None, Tm=None, qv=0.0, gains=None,
     total = g_heat + g_el + g_sun + g_ppl
     srcs = sources or {}
     return {"flows": flows, "between_floors": between, "per_zone": per_zone,
-            "gains": round(g_el + g_sun + g_ppl, 1), "losses": round(losses, 1),
-            "storage": round(total - losses, 1),
-            "gain_solar": round(g_sun, 1), "gain_electric": round(g_el, 1), "gain_people": round(g_ppl, 1),
-            "gain_heating": round(g_heat, 1), "gain_water": round(g_water, 1), "dhw": round(float(gains.get("dhw") or 0.0), 1),
-            "walls": round(walls, 1), "windows": 0.0, "roof": round(roof, 1), "floor": round(floor, 1),
-            "vent": round(vent, 1), "infil": 0.0, "roofwin": 0.0,
-            "dT": round(t_in - t_out, 2), "t_in": round(t_in, 2), "t_out": round(t_out, 2),
-            "model_h": round(float(mc.model_h(p)), 1), "basis": "gefit RC-model",
+            "gains": r(g_el + g_sun + g_ppl, 1), "losses": r(losses, 1),
+            "storage": r(total - losses, 1),
+            "gain_solar": r(g_sun, 1), "gain_electric": r(g_el, 1), "gain_people": r(g_ppl, 1),
+            "gain_heating": r(g_heat, 1), "gain_water": r(g_water, 1), "dhw": r(float(gains.get("dhw") or 0.0), 1),
+            "walls": r(walls, 1), "windows": 0.0, "roof": r(roof, 1), "floor": r(floor, 1),
+            "vent": r(vent, 1), "infil": 0.0, "roofwin": 0.0,
+            "dT": r(t_in - t_out, 2), "t_in": r(t_in, 2), "t_out": r(t_out, 2),
+            "model_h": r(float(mc.model_h(p)), 1), "basis": "gefit RC-model",
             "t_sources": {k: v[0] for k, v in srcs.items()},
-            "sources": [{"name": n, "w": round(max(v, 0.0), 1)} for n, v in
+            "sources": [{"name": n, "w": r(max(v, 0.0), 1)} for n, v in
                         (("Warmtepomp", g_heat - g_water), ("Verwarmingswater", g_water), ("Elektriciteit binnen", g_el), ("Zon door ramen", g_sun),
                          ("Mensen", g_ppl))],
-            "sinks": [{"name": n, "w": round(max(v, 0.0), 1)} for n, v in
+            "sinks": [{"name": n, "w": r(max(v, 0.0), 1)} for n, v in
                       (("Gevel en ramen", walls), ("Dak", roof), ("Vloer / kruipruimte", floor), ("Ventilatie", vent))]}
+
+
+def split_rest(rest, lasting, outside=0.0):
+    """What the heat balance leaves over now (W, + = more comes in than goes out), as {stored, outside, unexplained}.
+
+    Heat that is left over now and comes back later the same day went into the floors, walls and furniture: over a day that
+    is zero by itself. Only what stays on the same side for a whole day (``lasting``, the mean of 24 hours) is not storage.
+    Of that, ``outside`` is known: electricity that the nightly fit found not to warm the rooms (drain water, a shed, a
+    cooker hood). The rest nobody can explain. Without a day of history everything counts as stored."""
+    if lasting is None or rest * lasting <= 0:
+        return {"stored": rest, "outside": 0.0, "unexplained": 0.0}
+    stays = min(abs(rest), abs(lasting)) * (1.0 if rest > 0 else -1.0)
+    out = min(max(stays, 0.0), max(float(outside or 0.0), 0.0))
+    return {"stored": rest - stays, "outside": out, "unexplained": stays - out}
 
 
 def people_w(n_people, hour):

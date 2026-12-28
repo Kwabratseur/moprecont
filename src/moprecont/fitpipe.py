@@ -22,6 +22,7 @@ import time
 
 import numpy as np
 
+METHOD = 2                      # how heat is told to the fit: 2 (1.32) = all measured heat, radiators that say "idle" included
 N_VAL = 2 * 96                  # validation window: the last 2 days
 
 
@@ -61,7 +62,8 @@ def run(mc, data, p_old, plant_old, caps, cfg, state, reason="nacht", now=None):
         p_old, plant_old: the current model.
         caps: fitdata.caps(cfg).
         cfg: effective config (h_reference).
-        state: {"fitted": bool (a fitted model exists), "mismatch": rejections in a row}.
+        state: {"fitted": bool (a fitted model exists), "mismatch": rejections in a row, "method": the METHOD the
+            current model was fitted with (default: this one)}.
 
     Returns:
         dict: ok, error, accepted, p_new, plant, pinfo, sc_new, sc_train, th, gate, fan_fit, rec.
@@ -158,8 +160,11 @@ def run(mc, data, p_old, plant_old, caps, cfg, state, reason="nacht", now=None):
     # a new model has to be clearly better (a 2-day validation has a few % noise): >= 5 % open loop, or
     # >= 10 % closed loop while open loop is at most 10 % worse; after 3 rejections 2 % / 5 %
     thr = (0.95, 0.9) if int(state.get("mismatch") or 0) < 3 else (0.98, 0.95)
+    # a model of an older method was learned from other heat than it is told now; the first of the new method replaces it
+    # unless it is clearly worse
+    switch = int(state.get("method") or METHOD) < METHOD and new < 1.05 * old
     accepted = bool(math.isfinite(new) and (
-        new < thr[0] * old or not fitted
+        new < thr[0] * old or not fitted or switch
         or (math.isfinite(cl_new) and cl_new < thr[1] * cl_old and new < 1.1 * old)))
     rec = {"t": int(t0), "reason": reason, "accepted": accepted,
            "val_new": round(new, 3) if math.isfinite(new) else None,
@@ -234,4 +239,6 @@ def plant_from_json(d, default, nc):
         d = {k: v for k, v in d.items() if k != "th_offset"}
     plant = dict(default)
     plant.update(d)
+    # up to 1.31 the heat of radiators that say "idle" was learned as a loss of up to 800 W
+    plant["q_loss"] = min(float(plant.get("q_loss") or 0.0), float(default.get("q_loss", 250.0)))
     return plant

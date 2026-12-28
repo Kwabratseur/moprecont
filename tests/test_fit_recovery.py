@@ -100,8 +100,9 @@ def test_fit_without_excitation_stays_prior_dominated():
     d = _dataset(excited=False)
     p_fit, sc = mc.fit_building(d, iters=25)
     unc = sc["unc"]
-    # with constant inputs the heat-loss coefficient is confounded with the bias: barely learned
-    assert unc["k_env"] > 0.8, unc
+    # with constant inputs the heat-loss coefficient is confounded with the bias: barely learned. (Not nothing: the
+    # rooms together cannot hide more than one room's constant gain, so steady heat does say something about the loss.)
+    assert unc["k_env"] > 0.65, unc
     # while the excited run learns it - this contrast is why the learning mode varies setpoints
     _, sc_exc = mc.fit_building(_dataset(excited=True), iters=25)
     assert sc_exc["unc"]["k_env"] < unc["k_env"], (sc_exc["unc"], unc)
