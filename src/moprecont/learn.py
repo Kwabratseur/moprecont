@@ -33,6 +33,7 @@ import time as _time
 import numpy as np
 
 DT = 900
+DAY_STEPS = 86400 // DT
 BLOCK = 2 * 3600
 PROBE_BLOCK = 2 * 3600          # a thermostat-probe setpoint is held this long
 PROBE_TARGET = 40               # cycling quarters a zone needs in the fit before its switching point counts
@@ -311,8 +312,9 @@ def _apply(mc, opt, ctx, grid, inp, fixed, price, *, sysd, p, plant, x0, d0, tra
     pf_new = float(np.atleast_1d(res.get("Pfan", 0.0))[0])
     pf_old = float(np.atleast_1d(opt["res"].get("Pfan", 0.0))[0])
     dP = float(res["P"][0] + pf_new - opt["res"]["P"][0] - pf_old)
-    pr = float(np.atleast_1d(price)[0])
-    acc["cost_eur"] = round(float(acc.get("cost_eur", 0.0)) + dP * pr * DT / 3.6e6, 3)
+    # what it costs to make this heat now and not later in the day: heat left out now is only put off, it is not a saving
+    cost = dP * float(pr[0] - np.mean(pr[:DAY_STEPS])) * DT / 3.6e6
+    acc["cost_eur"] = round(float(acc.get("cost_eur", 0.0)) + cost, 3)
     acc["kwh"] = round(float(acc.get("kwh", 0.0)) + dP * DT / 3.6e6, 3)
     acc["steps"] = int(acc.get("steps", 0)) + 1
     master_off = None
@@ -339,7 +341,7 @@ def _apply(mc, opt, ctx, grid, inp, fixed, price, *, sysd, p, plant, x0, d0, tra
                 "text": f"Autoleermodus ({reason}, prijsfactor {pf:.1f}): {var}; vandaag € {float(acc['cost_eur']):.2f} van € {budget:.2f}"
                         + (f", master thermostat-offset {master_off:.1f} K" if master_off else "")
                         + (f"; thermostaatproef in zone {', '.join(str(z) for z in night_probe)}" if night_probe else "")}
-    info.update({"result": result, "boost": round(boost, 2), "cost_step": round(dP * pr * DT / 3.6e6, 4),
+    info.update({"result": result, "boost": round(boost, 2), "cost_step": round(cost, 4),
                  "planned": planned(grid, opt, new)})
     return new, info, master_off
 

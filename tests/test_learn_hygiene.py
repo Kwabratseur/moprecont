@@ -126,3 +126,35 @@ def test_status_groups_and_thermostats():
     st = learn.status({"Cz": 0.2, "g": 0.5, "Cm": 0.9}, [40, 5, 30])
     by = {s["key"]: s["state"] for s in st}
     assert by == {"Cz": "geleerd", "g": "leert", "Cm": "onbekend", "th0": "geleerd", "th1": "onbekend", "th2": "leert"}
+
+
+def test_heat_that_is_only_put_off_is_no_saving():
+    """Learning that skips a quarter of heating "saved" that whole quarter, 16 euro a week in a real house, so the budget
+    of the day never ran out. What it costs is making the same heat at another price."""
+    from moprecont import house as house_mod, plan
+    mc = plan.mc
+    rooms = [{"name": n, "floor": i, "controlled": True, "climate": f"climate.{i}"} for i, n in enumerate(("Living", "Bedroom"))]
+    p, plant = plan.build_model(house_mod.build_house({"rooms": rooms}))
+    now, n = 1_796_000_400, 144
+    grid = np.arange(now, now + n * 900, 900.0)
+
+    def cost(price):
+        inp = {"T_o": np.full(n, 5.0), "T_att": np.full(n, 5.0), "S": np.zeros(n), "I": np.full(n, 300.0), "Qv": np.full(n, 60.0),
+               "Iz": np.zeros((n, mc.NZ)), "price": price}
+        est = mc.Estimator(p)
+        est.init(np.array([18.5, 17.5]))                                        # cold: the heat pump runs
+        ctx = plan.build_ctx(n, [20.0, 19.0], band=1.5, price=price)
+        sp, sup = np.tile([20.0, 19.0], (n, 1)), np.full(n, 35.0)
+        res, terms = mc.evaluate_plan((est.Ad, est.Bd), p, plant, est.T, est.d, inp, sp, sup, ctx)
+        track = {"learn": learn.start_session(3, now)}
+        new, info, _m = learn.apply(mc, {"sp": sp, "sup": sup, "res": res, "terms": terms}, ctx, grid, inp, np.array([False, False]), price,
+                                    sysd=(est.Ad, est.Bd), p=p, plant=plant, x0=est.T, d0=est.d, track=track, auto_cfg={"on": False},
+                                    active=True, now=now + 3600)
+        return track["learn"]["cost_eur"], track["learn"]["kwh"], info["cost_step"]
+    flat = cost(np.full(n, .25))
+    assert abs(flat[1]) > .02 and abs(flat[0]) < 1e-9 and flat[2] == 0                 # it does change the heating, for nothing
+    dear = np.full(n, .25)
+    dear[:4] = .45
+    eur, kwh, _step = cost(dear)
+    later = dear[:96].mean()
+    assert abs(kwh) > .02 and abs(eur - kwh * (.45 - later)) < 1e-3                       # the price now against that of the day

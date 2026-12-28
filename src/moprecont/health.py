@@ -303,7 +303,7 @@ def checks(cfg, lv, week=None, track=None):
             qm = sum(q) / len(q)
             _chk(out, "fit", "ok" if qm <= 1.5 else "warn",
                  f"Model gefit (6 u-fout {qm:.2f} K gemiddeld)",
-                 f"{len(q)} zones, {track.get('fit_val', {}).get('score', '?')} score.",
+                 f"{len(q)} kamers vergeleken.",
                  "" if qm <= 1.5 else "Boven 1.5 K: MPC stuurt niet actief (vangnet). Kijk naar missende sensoren of een veranderde huistopologie.")
     r1 = track.get("rmse_1h_mean")
     if r1 is not None and track.get("rmse_1h_n", 0) >= 8:
