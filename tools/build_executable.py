@@ -60,8 +60,8 @@ def main():
                     "--add-data", f"{pages}{separator}bench/web"]
         for module in MODULES.values():
             command += ["--hidden-import", module]
-        for name, distribution, package in packages():               # the extensions that are installed here come along
-            print(f"with the extension {name}: {distribution}")
+        for tab, distribution, package in packages():                # the extensions that are installed here come along
+            print(f"with the extension {tab}: {distribution}")
             command += ["--collect-all", package, "--copy-metadata", distribution]
         for library in sorted(args.boptest_lib.glob("*.so*")) if args.boptest_lib else []:
             command += ["--add-data", f"{library.resolve()}{separator}boptest-lib"]

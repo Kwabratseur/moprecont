@@ -135,3 +135,27 @@ def test_every_page_and_script_goes_into_the_packages():
     build = (root / "tools" / "build_executable.py").read_text(encoding="utf-8")
     files = [path.name for path in (root / "bench").iterdir() if path.suffix in (".html", ".js")]
     assert "answers.js" in files and [name for name in files if f"'{name}'" not in build] == []
+
+
+def test_the_packaged_app_takes_the_installed_extensions_along(monkeypatch, tmp_path):
+    from bench import extensions
+    from tools import build_executable
+
+    def build(command):
+        seen.extend(command)
+        made = tmp_path / command[command.index("--name") + 1]
+        made.mkdir()
+        (made / (made.name + (".exe" if os.name == "nt" else ""))).touch()
+
+    seen = []
+    pages = Path(build_executable.__file__).resolve().parents[1] / "bench" / "web" / "heatmind-dashboard.js"
+    there = Path.is_file
+    monkeypatch.setattr(Path, "is_file", lambda self: self == pages or there(self))
+    monkeypatch.setitem(sys.modules, "PyInstaller", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "PyInstaller.__main__", SimpleNamespace(run=build))
+    monkeypatch.setitem(sys.modules, "fmpy", SimpleNamespace())
+    monkeypatch.setattr(extensions, "packages", lambda: [("trial", "trial-pack", "trial_pack")])
+    monkeypatch.setattr(sys, "argv", ["build", "--kind", "app", "--dist", str(tmp_path), "--work", str(tmp_path / "work")])
+    assert build_executable.main() == 0
+    at = seen.index("trial_pack")
+    assert seen[at - 1:at + 3] == ["--collect-all", "trial_pack", "--copy-metadata", "trial-pack"]
