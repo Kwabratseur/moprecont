@@ -1,0 +1,110 @@
+{
+ "cat": {
+  "name": {"nl": "Mopper", "en": "Grumbles"},
+  "intro": {"nl": "Ik ben Mopper. Ik woon hier. Jij blijkbaar ook. Van mij mag je aan de thermostaat zitten, zolang ik er niets van merk.", "en": "I'm Grumbles. I live here. Apparently so do you. You may touch the thermostat, as long as I don't notice."},
+  "map": {
+   "nl": ["Acht hoofdstukken. Voor een thermostaat. Ik kan een deur openen door ernaar te kijken.", "Kies maar iets. Ik vind er toch wel wat van.", "Sterren verzamelen. Vroeger vingen we muizen.", "Ik heb al deze missies al gewonnen. Liggend.", "Je mag ook gewoon niets doen. Ik doe dat al jaren, met uitstekende resultaten."],
+   "en": ["Eight chapters. For a thermostat. I open doors by staring at them.", "Pick one. I'll disapprove either way.", "Collecting stars. We used to catch mice.", "I have already won all of these. Lying down.", "You could also do nothing. I've done it for years, with excellent results."]
+  },
+  "poke": {
+   "nl": ["Niet aaien. Verwarmen.", "Dat was mijn rug. Die was net warm.", "Raak me nog eens aan en ik ga op je toetsenbord liggen.", "Ik spin niet. Dat is de warmtepomp.", "Eén aai is een cadeau. Twee is overlast.", "Heb jij soms ook een thermostaat waar ik aan mag zitten?", "Ik onthoud dit."],
+   "en": ["Don't pet. Heat.", "That was my back. It had just warmed up.", "Touch me again and I'll go and lie on your keyboard.", "I'm not purring. That's the heat pump.", "One stroke is a gift. Two is harassment.", "Do you have a thermostat I can fiddle with?", "I will remember this."]
+  },
+  "wait": {
+   "nl": ["Even geduld. Het huis beleeft eerst een gewone dag. Zoals ik, maar dan met minder dutjes.", "De muren worden opgewarmd. Ik ook graag."],
+   "en": ["One moment. The house lives an ordinary day first. Like mine, with fewer naps.", "The walls are being warmed up. Me next, please."]
+  },
+  "plan": [
+   {"if": {"start_h_min": 6}, "nl": ["Om {start} pas aan? Vloeren worden niet warm van goede bedoelingen.", "{start}. Dan sta ik al een uur boos naast je bed."], "en": ["Not until {start}? Good intentions don't heat floors.", "{start}. By then I'll have been glaring next to your bed for an hour."]},
+   {"if": {"start_h_max": 1}, "nl": ["Aan om {start}. Dat is geen nacht, dat is een pauze.", "Je zet hem uit en meteen weer aan. Ik doe dat met deuren."], "en": ["Back on at {start}. That's not a night, that's a break.", "Off and straight back on. I do that with doors."]},
+   {"if": {"day_k_min": 1.5}, "nl": ["{day} graden erbij. Eindelijk iemand met smaak. En met een te grote portemonnee.", "Lekker. Zo hoort een kat te leven. De planten zijn het oneens."], "en": ["{day} degrees extra. Finally, someone with taste. And too much money.", "Lovely. This is how a cat should live. The plants disagree."]},
+   {"if": {"day_k_max": -0.5}, "nl": ["Kouder dan gewenst. Ik wens jou ook van alles.", "Doe de koelkast maar open, dan wordt het hier nog wat warmer."], "en": ["Colder than people want. I also want things for you.", "Open the fridge, it might warm the place up."]},
+   {"if": {"night_k_min": 4}, "nl": ["{night} graden lager. Ik heb een vacht, maar geen contract.", "{night} graden eraf. Dan slaap ik op jouw gezicht."], "en": ["{night} degrees lower. I have fur, not a contract.", "{night} degrees off. Then I'm sleeping on your face."]},
+   {"if": {}, "nl": ["Hm. Ik heb slechtere plannen gezien. Gisteren nog.", "Als jij het zegt. Ik noteer wel wie het bedacht heeft.", "Zou kunnen. Ik zou eerst even gaan liggen."], "en": ["Hm. I've seen worse plans. Only yesterday.", "If you say so. I'm noting whose idea this was.", "Could be. I'd lie down first."]}
+  ],
+  "run": [
+   {"if": {"low_max": -1.5, "home_min": 1}, "mood": "cold", "nl": ["{low} graden te koud. Mijn waterbak heeft een ijsbaan.", "Ik zie mijn adem. Die ruikt naar vis, maar toch.", "Ik heb de dierenbescherming gebeld. Ze zetten je in de wacht.", "Zelfs de spin is verhuisd."], "en": ["{low} degrees too cold. My water bowl is an ice rink.", "I can see my breath. It smells of fish, but still.", "I called animal welfare. You're on hold.", "Even the spider has moved out."]},
+   {"if": {"low_max": -0.5, "home_min": 1}, "mood": "cold", "nl": ["Er is iemand thuis en het is koud. Dat ben ik. Ik ben iemand.", "Frisjes. Ik ga op de router liggen, dat is de enige die hier werkt.", "Dit is geen kamertemperatuur. Dit is gangtemperatuur.", "Mijn linkerpoot is officieel een ijslolly."], "en": ["Someone is home and it is cold. That's me. I am someone.", "Chilly. I'll lie on the router, the only one here doing its job.", "This is not room temperature. This is hallway temperature.", "My left paw is officially an ice lolly."]},
+   {"if": {"low_max": -1.5, "home_max": 0, "night_min": 1}, "mood": "sleep", "nl": ["Zzz… wie heeft de deken… zzz… oh, ik.", "Koud, maar iedereen slaapt. Ik klaag morgen wel. Uitgebreid.", "Ik lig op je voeten. Voor de warmte, niet uit liefde."], "en": ["Zzz… who took the blanket… zzz… oh, me.", "Cold, but everyone is asleep. I'll complain tomorrow. At length.", "I'm on your feet. For the heat, not out of love."]},
+   {"if": {"home_max": 0, "night_max": 0}, "mood": "smug", "nl": ["Niemand thuis. Eindelijk. Ik zit op het aanrecht.", "Jullie zijn weg, de verwarming ook. Typisch, wie blijft hier zitten? Precies.", "Ik heb iets van tafel geduwd. Zwaartekracht werkt nog."], "en": ["Nobody home. Finally. I'm on the worktop.", "You're out, the heating is out. And who is left here? Exactly.", "I pushed something off the table. Gravity still works."]},
+   {"if": {"low_min": 1.2}, "mood": "warm", "nl": ["Warm. Bijna goed. Laat me nu met rust.", "Ik smelt. Katten zijn vloeibaar, dat is bekend, maar dit is overdreven.", "Voor deze temperatuur gaan mensen met het vliegtuig."], "en": ["Warm. Nearly right. Now leave me alone.", "I'm melting. Cats are liquid, that's well known, but this is a bit much.", "People take planes for this temperature."]},
+   {"if": {"t_out_max": -4}, "mood": "cold", "nl": ["{out} graden buiten. Ik wilde naar buiten. Nu niet meer. Nu weer wel. Nee.", "Het kattenluik is vanaf nu decoratie."], "en": ["{out} degrees outside. I wanted out. Now I don't. Now I do. No.", "The cat flap is now purely decorative."]},
+   {"if": {"dearer_min": 0.03}, "mood": "angry", "nl": ["Je bent nu duurder dan een doodgewone thermostaat. Het verschil is {snacks} brokjes.", "Dit gaat van mijn brokjesbudget af, hè?"], "en": ["You now cost more than a plain thermostat. The difference is {snacks} pieces of kibble.", "This is coming out of my kibble budget, isn't it?"]},
+   {"if": {"night_min": 1}, "mood": "sleep", "nl": ["Zzz…", "Midden in de nacht. Tijd om door de gang te rennen.", "Zzz… nog vijf uurtjes…", "Ik hoorde de warmtepomp. Of een muis met ambitie."], "en": ["Zzz…", "Middle of the night. Time to run through the hallway.", "Zzz… five more hours…", "I heard the heat pump. Or a mouse with ambition."]},
+   {"if": {}, "mood": "grumpy", "nl": ["Het is… acceptabel. Vertel het niet door.", "Geen klachten. Dat baart me zorgen.", "Ik zoek iets om over te klagen. Even geduld.", "Het zonnetje schuift. Ik schuif mee. Dat heet zonne-energie.", "Precies goed. Ik vertrouw het niet."], "en": ["It is… acceptable. Tell no one.", "No complaints. That worries me.", "I'm looking for something to complain about. One moment.", "The patch of sun moves. I move along. That's called solar energy.", "Just right. I don't trust it."]}
+  ],
+  "end": [
+   {"nl": ["Nul sterren. Ik heb ook weleens naast de bak gezeten. Begraven en doorgaan.", "Nul. Op de positieve kant: ik heb gelijk gekregen."], "en": ["No stars. I've missed the litter tray too. Bury it and move on.", "Zero. On the bright side: I was right."]},
+   {"nl": ["Eén ster. Het is een begin. Een klein, teleurstellend begin.", "Eén ster. Die krijgt de vuilnisbak ook, en die ruikt interessanter."], "en": ["One star. It's a start. A small, disappointing start.", "One star. So does the bin, and it smells more interesting."]},
+   {"nl": ["Twee sterren. Ik heb bijna met mijn staart gezwiept.", "Twee. Keurig. Ik zou er wakker van liggen, als ik dat deed."], "en": ["Two stars. I nearly flicked my tail.", "Two. Decent. It would keep me awake, if anything did."]},
+   {"nl": ["Drie sterren. Ik zeg het één keer: goed gedaan. Ontkennen heeft zin.", "Drie sterren. Ik ga nu op je schoot liggen. Beweeg niet. Nooit meer."], "en": ["Three stars. I'll say it once: well done. I will deny it.", "Three stars. I'm going to sit on your lap. Don't move. Ever again."]}
+  ]
+ },
+ "chapters": [
+  {
+   "id": 1,
+   "title": {"nl": "Jij bent de thermostaat", "en": "You are the thermostat"},
+   "about": {"nl": "Een appartement uit 1974 en één vaste stroomprijs. HeatMind mag nog niet helpen.", "en": "An apartment from 1974 and one fixed price for power. HeatMind may not help yet."},
+   "missions": [
+    {
+     "id": "1.1", "house": "apartment", "month": 1, "days": 2, "price": 0.28,
+     "fixed": {"night_k": 5, "night_from": 23},
+     "controls": {"night_to": {"min": 0, "max": 8, "step": 0.5, "start": 7}},
+     "limits": [{"cold_h_max": 4}, {"cold_h_max": 2.5, "saved_pct_min": 2.5}, {"cold_h_max": 1.5, "saved_pct_min": 4}],
+     "reward": "plat",
+     "players": {"good": {"night_to": 3}, "mistake": {"night_to": 7}, "careful": {"night_to": 0}},
+     "title": {"nl": "Warm op tijd", "en": "Warm on time"},
+     "idea": {"nl": "Een huis reageert traag.", "en": "A house reacts slowly."},
+     "story": {"nl": "Om 23:00 gaat de verwarming uit. Om 7:00 moet het warm zijn, anders krijg ík het te horen. Wanneer zet jij hem weer aan?", "en": "The heating goes off at 23:00. By 7:00 it has to be warm, or I'll never hear the end of it. When do you turn it back on?"},
+     "hints": [
+      {"if": {"cold_h_min": 4.01}, "nl": "Om 7:00 aanzetten is niet om 7:00 warm. De muren zijn ook koud, en die zijn nog trager dan ik. Begin uren eerder.", "en": "On at 7:00 is not warm at 7:00. The walls are cold too, and they are even slower than I am. Start hours earlier."},
+      {"if": {"saved_pct_max": 2.49}, "nl": "Lekker warm, maar je stookte de halve nacht door. Durf iets later te beginnen.", "en": "Nice and warm, but you heated half the night. Dare to start a little later."},
+      {"if": {}, "nl": "Bijna. Schuif een half uurtje. Ja, ik heb ook andere dingen te doen. Slapen.", "en": "Close. Move it by half an hour. Yes, I have other things to do. Sleeping."}
+     ],
+     "learned": {"nl": "Een huis is traag: de muren moeten mee opwarmen. Hoe kouder ze worden, hoe eerder je moet beginnen.", "en": "A house is slow: the walls have to warm up too. The colder they get, the earlier you have to start."}
+    },
+    {
+     "id": "1.2", "house": "apartment", "month": 1, "days": 2, "price": 0.28, "home": [[7, 9], [17, 23]],
+     "fixed": {"night_from": 23, "away_from": 9},
+     "controls": {"night_k": {"min": 0, "max": 5, "step": 1, "start": 2}, "night_to": {"min": 0, "max": 8, "step": 0.5, "start": 3}, "away_to": {"min": 9, "max": 17, "step": 0.5, "start": 17}},
+     "limits": [{"cold_h_max": 5}, {"cold_h_max": 3.5, "saved_pct_min": 5.5}, {"cold_h_max": 3, "saved_pct_min": 7}],
+     "reward": "warmte",
+     "players": {"good": {"night_k": 5, "night_to": 2.5, "away_to": 12}, "mistake": {"night_k": 5, "night_to": 7, "away_to": 17}, "careful": {"night_k": 0, "night_to": 3, "away_to": 17}},
+     "title": {"nl": "Overdag niemand thuis", "en": "Nobody home"},
+     "idea": {"nl": "Hoe langer koel, hoe meer je spaart, en hoe eerder je weer moet beginnen.", "en": "The longer it is cool, the more you save, and the sooner you have to start again."},
+     "story": {"nl": "Iedereen is van 9:00 tot 17:00 weg. Behalve ik, maar dat telt blijkbaar niet. Koel het huis 's nachts én overdag, zonder dat de mensen het merken.", "en": "Everyone is out from 9:00 to 17:00. Except me, but apparently I don't count. Cool the house at night and by day, without the people noticing."},
+     "hints": [
+      {"if": {"cold_h_min": 5.01}, "nl": "Ze kwamen thuis en hielden hun jas aan. Overdag eerder beginnen. En na een koele dag is er 's nachts minder warmte over, dus dan ook eerder.", "en": "They came home and kept their coats on. Start earlier by day. And after a cool day less heat is left at night, so start earlier then too."},
+      {"if": {"saved_pct_max": 5.49}, "nl": "Netjes warm, voor niemand. Dieper en langer verlagen, dan houd je geld over voor tonijn.", "en": "Perfectly warm, for nobody. Lower and for longer, and there will be money left for tuna."},
+      {"if": {}, "nl": "Dag en nacht vechten om dezelfde warmte. Begin de ene iets eerder en de andere niet.", "en": "Day and night fight over the same heat. Start one of them a bit earlier, and leave the other."}
+     ],
+     "learned": {"nl": "Warmte uit de muren kun je maar één keer opmaken. Koel je ook overdag, dan moet je 's nachts eerder beginnen.", "en": "You can use the heat in the walls only once. If you also cool by day, you have to start earlier at night."}
+    },
+    {
+     "id": "1.3", "house": "apartment", "month": 2, "spell": "cold", "days": 4, "price": 0.28,
+     "fixed": {"night_from": 23},
+     "controls": {"night_k": {"min": 0, "max": 5, "step": 1, "start": 3}, "night_to": {"min": 0, "max": 8, "step": 0.5, "start": 3}, "day_k": {"min": -2, "max": 3, "step": 0.5, "start": 0}},
+     "limits": [{"cold_h_max": 20}, {"cold_h_max": 17, "coldest_min": -1.75}, {"cold_h_max": 17, "coldest_min": -1.75, "saved_pct_min": -3}],
+     "players": {"good": {"night_k": 0, "day_k": 1}, "mistake": {"night_k": 3, "night_to": 3}, "careful": {"night_k": 0, "day_k": 3}},
+     "title": {"nl": "Koudegolf", "en": "Cold snap"},
+     "idea": {"nl": "Een warmtepomp heeft een grens.", "en": "A heat pump has a limit."},
+     "story": {"nl": "Over twee dagen wordt het ijskoud en dan redt de warmtepomp het niet meer. Zelfs een gewone thermostaat krijgt het huis niet warm. Ik blijf vier dagen onder de deken. Regel het.", "en": "In two days it gets freezing cold, and then the heat pump cannot keep up. Even an ordinary thermostat fails to keep this place warm. I'm staying under the blanket for four days. Sort it out."},
+     "hints": [
+      {"if": {"cold_h_min": 20.01}, "nl": "Die mooie truc met de nacht? Vergeet hem. Als de pomp al voluit draait, haalt hij niets meer in. Laat de nacht warm.", "en": "That lovely trick with the night? Forget it. When the pump already runs flat out, it never catches up. Keep the night warm."},
+      {"if": {"coldest_max": -1.76}, "nl": "Beter. Maar warmte die er al in zit, hoeft de pomp niet meer te maken. Zet het huis iets warmer dan gewenst, nu het nog kan.", "en": "Better. But the pump doesn't have to make heat that is already inside. Make the house a bit warmer than people want, while you still can."},
+      {"if": {"saved_pct_max": -3.01}, "nl": "Heerlijk warm. En duur. Het kan met minder, zegt men. Ik vind van niet.", "en": "Gloriously warm. And dear. It can be done with less, they say. I disagree."},
+      {"if": {}, "nl": "Schuif nog een half graadje. Ik wacht hier wel. Onder de deken.", "en": "Move it by half a degree. I'll wait here. Under the blanket."}
+     ],
+     "learned": {"nl": "Bij grote kou draait de warmtepomp voluit en haalt hij niets meer in. Warmte die je van tevoren in huis stopt, helpt je erdoorheen.", "en": "In a hard frost the heat pump runs flat out and never catches up. Heat that you put into the house beforehand gets you through."}
+    }
+   ]
+  },
+  {"id": 2, "title": {"nl": "Stroom heeft een prijs", "en": "Electricity has a price"}, "about": {"nl": "Elk uur een andere prijs, en een vloer die warmte onthoudt.", "en": "Another price every hour, and a floor that remembers heat."}},
+  {"id": 3, "title": {"nl": "Zon en batterij", "en": "Sun and battery"}, "about": {"nl": "Eigen stroom bewaren. Mopper ligt al op de omvormer.", "en": "Keeping your own power. Grumbles is already lying on the inverter."}},
+  {"id": 4, "title": {"nl": "De auto en het net", "en": "The car and the grid"}, "about": {"nl": "Alles tegelijk aan, en het wordt heel donker.", "en": "Everything on at once, and it gets very dark."}},
+  {"id": 5, "title": {"nl": "HeatMind komt erbij", "en": "HeatMind joins"}, "about": {"nl": "Iemand die vooruit kijkt. Mopper vertrouwt hem niet.", "en": "Someone who looks ahead. Grumbles does not trust it."}},
+  {"id": 6, "title": {"nl": "Storingsdienst", "en": "On call"}, "about": {"nl": "Sensoren die liegen. De kat was het niet.", "en": "Sensors that lie. It was not the cat."}},
+  {"id": 7, "title": {"nl": "Wat koop je eerst?", "en": "What to buy first?"}, "about": {"nl": "Isolatie, panelen of tonijn. Er is een voorkeur.", "en": "Insulation, panels or tuna. There is a preference."}},
+  {"id": 8, "title": {"nl": "Je eigen huis", "en": "Your own house"}, "about": {"nl": "Alles wat je leerde, op het huis waar je echt woont.", "en": "Everything you learned, on the house you really live in."}}
+ ]
+}

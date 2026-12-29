@@ -53,6 +53,12 @@ def main():
             until("and moves to another house", lambda: call("/api/house").get("born") == 2 and call("/api/house")["state"] == "running"
                   and {z["name"] for k in ("zones", "uncontrolled") for z in call("/local/house/mpc.json")[k]} == names, 120)
             call("/api/house/stop", {})
+            assert b"poes" in call("/app/game")
+            call("/api/game/start", {"mission": "1.1", "lang": "en"})
+            until("a mission of the game is ready", lambda: call("/api/game/status").get("state") == "ready", 120)
+            call("/api/game/set", {"values": {"night_to": 3}})
+            call("/api/game/speed", {"x": 14400})
+            assert until("and can be won", lambda: (s := call("/api/game/status")).get("state") == "done" and s, 180)["stars"] == 3
             call("/api/restart?days=0.25&step_s=3600&workers=2", {})
             report = until("a replay on two cores finishes", lambda: call("/api/status")["done"] and call("/api/status")["report"], 120)
             assert report["ok"] is True and report["house"]["name"] == other["name"], report

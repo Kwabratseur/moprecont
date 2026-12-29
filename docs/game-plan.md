@@ -5,6 +5,8 @@ planning investments. It is built on the branch `game` and joins `main` when it 
 
 **Principle:** the simulator stays as it is. The game stands around it, and the Diorama is the board you play on.
 
+How each chapter is built, part by part, stands in [game-build.md](game-build.md).
+
 ## Rules for the design
 
 1. **First by hand, then automatic.** You run the house yourself for four chapters. HeatMind is a reward, not the start.
@@ -13,6 +15,9 @@ planning investments. It is built on the branch `game` and joins `main` when it 
 4. **Locks only inside the game.** The other tabs of HeatMind Lab stay open for research.
 5. **Never the real house.** The game cannot control Home Assistant. A copy of your own house is only read.
 6. **No hurry.** Plan a day, let it run, look back, try again. Time stops when you want.
+7. **Funny, always.** Grumbles the cat (Mopper in Dutch) lives in every house and finds it too warm, too cold, too dear, too dirty or
+   too complicated. His jokes react to what really happens, and between them he gives the real tips. He never laughs at the player's ability, only at
+   the situation, and he is proven wrong now and then.
 
 ## How a mission goes
 
@@ -50,11 +55,12 @@ something to win; the final limits follow from playing.
 | Mission | Idea | Assignment |
 |---|---|---|
 | 1.1 Warm on time | A house reacts slowly | Warm at seven, without heating all night |
-| 1.2 The night | Cooler at night saves, starting too late costs comfort | Find the best night |
+| 1.2 Nobody home | The longer it is cool the more you save, and the sooner you have to start again | Cool it at night and by day, unnoticed |
 | 1.3 Cold snap | A heat pump has a limit | Keep everyone warm for four days |
 
-*Tried:* three degrees lower until 4:00 saves 5 %, until 6:00 7 % but with three times as much cold. In the cold snap even
-"always at the wish" is too cold, and a lower night makes it nearly twice as bad: the lesson of 1.2 turns around.
+*Measured, of the heating costs:* heating back on at 3:00 instead of 7:00 saves 4.9 % with one hour too cold, against 10.9 % with nineteen.
+With the days off as well (1.2) the best night starts earlier, at 2:30, because the walls keep less heat; 7.2 %. In the cold snap even
+"always at the wish" is too cold for 22 hours, and a lower night makes it 33: the lesson turns around. One degree warmer beforehand brings it to 17.
 
 ### 2. Electricity has a price
 *House:* new house with floor heating, without battery and car. *Views:* + Time.
@@ -179,7 +185,7 @@ Everything before step 7 stays on the branch: no release on PyPI, nothing in Hom
 | Step | What | Ready when |
 |---|---|---|
 | 0 | Branch, fence, player and test app | An empty game tab starts from an installed test app |
-| 1 | Chapter 1, stars, progress, look back | **Go or stop: is it fun?** |
+| 1 | Chapter 1, the cat, stars, progress, look back | **Go or stop: is it fun?** |
 | 2 | Chapters 2 and 3 | Played through |
 | 3 | Chapter 4 | Played through |
 | 4 | Chapters 5 and 6 | Played through, results of HeatMind included |

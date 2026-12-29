@@ -147,6 +147,17 @@ def test_the_whole_app_explains_itself(lab):
     page.select_option("#snel", "1")
     lab.ask("/api/queue/add", {"kind": "replay", "query": "days=0.5&step_s=3600", "tests": None})
 
+    game = lab.open("game", "/app/game", ".missie")
+    lab.look(game)
+    game.evaluate("SPEL.begin('1.1')")
+    lab.until(lambda: any(f.query_selector("#sp-go") for f in game.child_frames), 60)
+    board = next(f for f in game.child_frames if f.query_selector("#sp-go"))
+    unknown = """d => [...d.querySelectorAll('#paneel button, #paneel input, #paneel label, #paneel p, #paneel li, #paneel span')].filter(e => { const f = HM_HELP.lookup(d, 'diorama', e); return !f || f.row.wide; }).map(e => e.id || e.textContent)"""
+    assert page.evaluate(f"() => LAB.shown(document).filter(([d]) => d.getElementById('sp-go')).flatMap(([d]) => ({unknown})(d))") == []
+    board.evaluate("() => { document.getElementById('sp-snel').click(); document.getElementById('sp-go').click(); }")
+    game.wait_for_selector("#uitslag:not([hidden])", timeout=90000)
+    lab.look(game)
+
     what_if = lab.open("whatif", "/app/whatif", "#voet button")
     lab.look(what_if)
     what_if.evaluate("WATALS.example(() => ({V: {battery_kwh: [0, 20]}, from: 'app', days: 0.25, name: 'x'}))")

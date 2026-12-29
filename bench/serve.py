@@ -23,6 +23,7 @@ from urllib.parse import parse_qs, urlparse
 from bench.boptest_ui import BOPTEST_ARGUMENT_KEYS, BoptestJobs, BoptestUIError
 from bench.ha_source import FILES as HA_FILES, HAError, HomeAssistant
 from bench import app_settings, houses
+from bench.game_ui import FILES as GAME_FILES, GameRunner
 from bench.house_ui import FILES as HOUSE_FILES, HouseBook, HouseRunner
 from bench.library import KEEP_S, Library, LibraryError, now, reason
 from bench.mcp_common import DEFAULT_DATA as MCP_DEFAULT_DATA
@@ -49,6 +50,7 @@ HA = None
 BOOK = None
 LIBRARY = None
 WHATIF = None
+GAME = None
 SETTINGS = None
 MCP = None                                   # the server of the app, when the app started it (bench/desktop_app.py)
 QUEUE = None
@@ -58,6 +60,7 @@ LIBRARY_UI = os.path.join(BENCH, "library.html")
 WHATIF_UI = os.path.join(BENCH, "whatif.html")
 SETTINGS_UI = os.path.join(BENCH, "settings.html")
 MOMENTS_UI = os.path.join(BENCH, "moments.html")
+GAME_UI = os.path.join(BENCH, "game.html")
 
 
 def dashboard():
@@ -827,6 +830,12 @@ class H(BaseHTTPRequestHandler):
                 return self._json({"error": str(exc)}, 502)
         if path.startswith("/local/house/") and path[13:] in HOUSE_FILES:
             return self._file(HOUSE.file(path[13:]), "application/json")
+        if path.startswith("/game/house/") and path[12:] in GAME_FILES:
+            return self._file(GAME.file(path[12:]), "application/json")
+        if path == "/api/game":
+            return self._json(GAME.overview())
+        if path == "/api/game/status":
+            return self._json(GAME.status())
         if path == "/api/whatif/engines":                             # this one looks at PyPI, so only when it is asked for
             try:
                 published, error = WHATIF.engines.published(), None
@@ -917,6 +926,7 @@ class H(BaseHTTPRequestHandler):
             "/app/whatif": (WHATIF_UI, "text/html; charset=utf-8"),
             "/app/settings": (SETTINGS_UI, "text/html; charset=utf-8"),
             "/app/moments": (MOMENTS_UI, "text/html; charset=utf-8"),
+            "/app/game": (GAME_UI, "text/html; charset=utf-8"),
             "/app/answers.js": (os.path.join(BENCH, "answers.js"), "text/javascript; charset=utf-8"),
             "/app/help.js": (os.path.join(BENCH, "help.js"), "text/javascript; charset=utf-8"),
             "/app/heatmind-dashboard.js": (dashboard(), "text/javascript; charset=utf-8"),
@@ -935,7 +945,7 @@ class H(BaseHTTPRequestHandler):
             return self._json({"error": "cross-origin or invalid host request"}, 403)
         parsed = urlparse(self.path)
         path = parsed.path
-        if path.startswith(("/api/house/", "/api/houses/", "/api/library/", "/api/whatif/", "/api/queue/", "/api/settings/")) or path in {"/api/ha/connect", "/api/ha/disconnect", "/api/ha/control", "/api/ha/call", "/api/ha/command"}:
+        if path.startswith(("/api/house/", "/api/houses/", "/api/library/", "/api/whatif/", "/api/queue/", "/api/settings/", "/api/game/")) or path in {"/api/ha/connect", "/api/ha/disconnect", "/api/ha/control", "/api/ha/call", "/api/ha/command"}:
             try:
                 length = int(self.headers.get("Content-Length") or 0)
                 if not 0 <= length <= (share.MAX_BYTES if path == "/api/library/import" else 65_536):
@@ -962,6 +972,8 @@ class H(BaseHTTPRequestHandler):
                     result = queue_post(path[11:], raw)
                 elif path.startswith("/api/settings/"):
                     result = settings_post(path[14:], raw)
+                elif path.startswith("/api/game/"):
+                    result = GAME.command(path[10:], raw)
                 elif path.startswith("/api/whatif/"):
                     result = what_if_post(path[12:], raw)
                 else:
@@ -1050,7 +1062,7 @@ class H(BaseHTTPRequestHandler):
 
 def main(argv=None, ready=None):
     """Serve until interrupted; ``ready(server)`` is called once the port is open."""
-    global BOPTEST, HOUSE, HA, BOOK, LIBRARY, WHATIF, QUEUE, SETTINGS
+    global BOPTEST, HOUSE, HA, BOOK, LIBRARY, WHATIF, QUEUE, SETTINGS, GAME
     parser = argparse.ArgumentParser(prog="moprecont-replay")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--bind", default="127.0.0.1", choices=["127.0.0.1", "localhost"])
@@ -1083,6 +1095,7 @@ def main(argv=None, ready=None):
     configure(args.data)
     BOOK = HouseBook(RUNTIME)
     HOUSE = HouseRunner(RUNTIME, dict(os.environ, PYTHONPATH=_pythonpath()), BOOK)
+    GAME = GameRunner(RUNTIME, dict(os.environ, PYTHONPATH=_pythonpath()))
     HA = HomeAssistant(RUNTIME)
     LIBRARY = Library(args.mcp_data)
     LIBRARY.busy = lambda: {boptest_now().get("run_id")}
@@ -1123,6 +1136,7 @@ def main(argv=None, ready=None):
             stop_replay()
         leave_house()
         HOUSE.stop()
+        GAME.stop()
         WHATIF.close()
         server.server_close()
     return 0

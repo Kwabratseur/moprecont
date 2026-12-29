@@ -25,3 +25,12 @@ jobs:
       - run: python -m playwright install --with-deps chromium
       - run: python -m bench.get_dashboard
       - run: pytest -q tests/test_explain_lab.py
+  fence:
+    # the branch game may not touch the simulator or the controller; goes when that branch joins main
+    if: github.ref == 'refs/heads/game'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: python3 tools/game_fence.py

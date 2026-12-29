@@ -1,0 +1,165 @@
+"""The game: every mission can be won and is not won by accident, the simulator around it is the ordinary one, and the
+progress is kept. Scripted players do what a person could do; their plans are in missions.json."""
+import json
+import os
+import re
+import sys
+import time
+
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
+
+from bench import game, game_ui, local_house as L, replay as R  # noqa: E402
+
+BOOK = game.load()
+MISSIONS = [m for c in BOOK["chapters"] for m in c.get("missions", [])]
+LANGS = {"nl", "en"}
+
+
+# ------------------------------------------------------------------ the texts
+def texts(node, where=""):
+    """Every {nl, en} in the book."""
+    if isinstance(node, dict):
+        if set(node) & LANGS:
+            yield where, node
+        for key, value in node.items():
+            yield from texts(value, f"{where}/{key}")
+    elif isinstance(node, list):
+        for i, value in enumerate(node):
+            yield from texts(value, f"{where}/{i}")
+
+
+def test_every_text_is_there_in_both_languages():
+    found = list(texts(BOOK))
+    assert len(found) > 60
+    for where, text in found:
+        assert text.get("nl") and text.get("en"), where
+        if isinstance(text["nl"], list):
+            assert len(text["nl"]) == len(text["en"]) >= 1 and all(text["nl"] + text["en"]), where
+            for nl, en in zip(text["nl"], text["en"]):
+                assert max(len(nl), len(en)) <= 130, f"too long for a cat: {nl}"
+                assert set(re.findall(r"{\w+}", nl)) == set(re.findall(r"{\w+}", en)), where
+
+
+def test_the_cat_always_has_something_to_say():
+    cat = BOOK["cat"]
+    assert len(cat["end"]) == 4
+    for kind in ("plan", "run"):
+        assert cat[kind][-1]["if"] == {} and all(line["if"] for line in cat[kind][:-1])
+    assert all(line["mood"] in {"cold", "warm", "sleep", "smug", "angry", "grumpy", "happy"} for line in cat["run"])
+
+
+# ------------------------------------------------------------------ the missions
+@pytest.mark.parametrize("one", MISSIONS, ids=lambda m: m["id"])
+def test_a_mission_can_be_won_and_not_by_accident(one):
+    got = {}
+    for name, values in {**one["players"], "nothing": {}}.items():
+        score, got[name], _ = game.play(one, values)
+        assert got[name] == 3 or game.hint(one, score) is not None                          # there is always a next step
+    assert got["good"] == 3 and got["mistake"] <= 1 and got["nothing"] <= 1 and 1 <= got["careful"] <= 2, got
+
+
+@pytest.mark.parametrize("one", MISSIONS, ids=lambda m: m["id"])
+def test_leaving_the_heating_off_never_wins(one):
+    off = {**one, "controls": {"night_k": {"min": 0, "max": 9, "step": 1, "start": 0}, "day_k": {"min": -9, "max": 0, "step": 1, "start": 0}}, "fixed": {}}
+    score, stars, _ = game.play(off, {"day_k": -6})
+    assert score["saved_pct"] > 10 and stars == 0
+
+
+def test_watching_does_not_change_the_result():
+    one = {**MISSIONS[0], "days": 1}
+    seen, unseen = (game.play(one, one["players"]["good"], unseen=how)[0] for how in (False, True))
+    assert seen == unseen
+
+
+def test_the_house_without_a_player_is_the_ordinary_one():
+    """The wish as the setpoint, all day: exactly the thermostat next to it."""
+    one = {**MISSIONS[1], "days": 1}
+    score, _, house = game.play(one, {"night_k": 0})
+    assert score["cost"] == score["cost_ref"] and score["cold_h"] == score["cold_h_ref"] and score["owed"] == 0
+    assert house.thermal.x["mpc"].tolist() == house.thermal.x["base"].tolist()
+    assert isinstance(house, L.LocalHouse) and L.LocalHouse.plan is not game.GameHouse.plan
+
+
+def test_values_are_checked():
+    one = MISSIONS[1]
+    assert game.check_values(one, {"night_k": 4})["night_k"] == 4 and game.check_values(one, {})["night_from"] == 23
+    for bad in ({"night_k": 6}, {"night_k": True}, {"night_k": "3"}, {"night_from": 20}, [], {"other": 1}):
+        with pytest.raises(game.GameError):
+            game.check_values(one, bad)
+
+
+def test_the_plan_of_a_day():
+    plan = {"night_k": 3, "night_from": 23, "night_to": 5, "away_from": 9, "away_to": 13, "day_k": 1}
+    assert [game.offset(plan, h) for h in (22.75, 23, 0, 4.75, 5, 9, 12.75, 13)] == [1, -3, -3, -3, 1, -3, -3, 1]
+    assert game.offset({"night_k": 0, "night_from": 23, "night_to": 5, "away_to": 13}, 2) == 0
+
+
+# ------------------------------------------------------------------ the tab
+def until(what, seconds=60):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        found = what()
+        if found:
+            return found
+        time.sleep(.05)
+    raise AssertionError("waited too long")
+
+
+def test_playing_through_the_server(tmp_path):
+    """Start, set, run and finish; the attempt counts once, opens the next mission and gives its view."""
+    it = game_ui.GameRunner(str(tmp_path), dict(os.environ, PYTHONPATH=os.pathsep.join([os.path.join(ROOT, "src"), ROOT])))
+    first = MISSIONS[0]["id"]
+    try:
+        assert it.open_missions() == [first] and it.views() == ["huis"] and it.status() == {"state": "empty"}
+        with pytest.raises(game.GameError, match="locked"):
+            it.command("start", {"mission": MISSIONS[1]["id"]})
+        with pytest.raises(game.GameError, match="no mission"):
+            it.command("speed", {"x": 3600})
+        it.command("start", {"mission": first, "lang": "nl"})
+        until(lambda: it.status().get("state") == "ready")
+        assert all(os.path.isfile(it.file(name)) for name in game_ui.FILES) and it.file("status.json") is None
+        it.command("set", {"values": {"night_to": 99}})
+        until(lambda: it.status().get("error"))
+        it.command("set", {"values": MISSIONS[0]["players"]["good"]})
+        for bad in (True, -1, 1e9, "fast"):
+            with pytest.raises(game.GameError):
+                it.command("speed", {"x": bad})
+        it.command("speed", {"x": game.SPEEDS[-1]})
+        until(lambda: it.status().get("rows"))
+        it.command("speed", {"x": 0})
+        until(lambda: it.status()["state"] == "paused")
+        it.command("speed", {"x": game.SPEEDS[-1]})
+        done = until(lambda: (s := it.status())["state"] == "done" and s)
+        assert done["stars"] == 3 and len(done["rows"]) == MISSIONS[0]["days"] * game.DAY and len(done["rows"][0]) == len(done["keys"])
+        it.status()
+        assert it.progress()["missions"][first] == {"stars": 3, "score": done["score"], "values": done["values"], "attempts": 1}
+        assert it.open_missions() == [m["id"] for m in MISSIONS[:2]] and it.views() == ["huis", MISSIONS[0]["reward"]]
+    finally:
+        it.stop()
+    again = game_ui.GameRunner(str(tmp_path))
+    assert again.progress()["missions"][first]["stars"] == 3
+    worse = {"mission": first, "attempt": 2, "stars": 1, "score": {"saved_pct": 1}, "values": {}}
+    again._count(worse)
+    assert again.progress()["missions"][first]["stars"] == 3 and again.progress()["missions"][first]["attempts"] == 2
+    again.command("forget", {})
+    assert again.open_missions() == [first]
+
+
+def test_damaged_progress_is_a_new_player(tmp_path):
+    for text in ("", "[]", "{", '{"missions": 3, "attempts": 1}', '{"missions": {"1.1": {"stars": 9}}, "attempts": 1}'):
+        (tmp_path / "game.json").write_text(text)
+        assert game_ui.GameRunner(str(tmp_path)).progress()["missions"] == {}
+
+
+def test_the_book_is_valid_and_unique():
+    ids = [m["id"] for m in MISSIONS]
+    assert len(ids) == len(set(ids)) >= 3 and [c["id"] for c in BOOK["chapters"]] == list(range(1, 9))
+    for one in MISSIONS:
+        assert len(one["limits"]) == 3 and one["hints"][-1]["if"] == {}
+        for values in one["players"].values():
+            game.check_values(one, values)
+    json.dumps(BOOK, allow_nan=False)
+    assert R.BENCH_DATA in game.MISSIONS

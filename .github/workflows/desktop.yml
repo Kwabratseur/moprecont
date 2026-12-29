@@ -12,7 +12,7 @@ on:
       - "pyproject.toml"
       - ".github/workflows/desktop.yml"
   push:
-    branches: [main]
+    branches: [main, game]          # game: test packages under another name, never a release
     paths: *paths
   workflow_dispatch:
     inputs:
@@ -31,6 +31,10 @@ permissions:
 concurrency:
   group: desktop-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:                                                # the test app of the branch game can stand next to the ordinary one
+  APP_NAME: ${{ github.ref_name == 'game' && 'HeatMind Lab Game' || 'HeatMind Lab' }}
+  APP_FILE: ${{ github.ref_name == 'game' && 'heatmind-lab-game' || 'heatmind-lab' }}
 
 jobs:
   package:
@@ -77,16 +81,21 @@ jobs:
         run: |
           version=$(python -c "import re;print(re.search(r'__version__ = \"(.+)\"', open('../src/moprecont/__init__.py').read()).group(1))")
           npm ci --no-audit --no-fund
-          npx --no-install electron-builder --publish never -c.extraMetadata.version="$version"
+          names=()
+          if [ "$APP_FILE" = heatmind-lab-game ]; then
+            names=(-c.extraMetadata.name="$APP_FILE" -c.extraMetadata.productName="$APP_NAME" -c.appId=io.github.kwabratseur.heatmindlabgame
+                   -c.linux.executableName="$APP_FILE" '-c.artifactName=HeatMind-Lab-Game-test-${version}-${os}-${arch}.${ext}')
+          fi
+          npx --no-install electron-builder --publish never -c.extraMetadata.version="$version" "${names[@]}"
       - name: Open the app
         working-directory: desktop
         run: |
           # Linux and Windows runners have no graphics card, so there Chromium draws WebGL with the processor
           smoke="--smoke=$PWD/out/smoke-${{ matrix.name }}.png" flags=(--use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader)
           case "${{ matrix.name }}" in
-            linux) xvfb-run -a -s "-screen 0 1500x950x24" ./out/linux-unpacked/heatmind-lab --no-sandbox "${flags[@]}" "$smoke" ;;
-            windows) "./out/win-unpacked/HeatMind Lab.exe" "${flags[@]}" "$smoke" ;;
-            macos) "./out/mac-arm64/HeatMind Lab.app/Contents/MacOS/HeatMind Lab" "$smoke" ;;
+            linux) xvfb-run -a -s "-screen 0 1500x950x24" "./out/linux-unpacked/$APP_FILE" --no-sandbox "${flags[@]}" "$smoke" ;;
+            windows) "./out/win-unpacked/$APP_NAME.exe" "${flags[@]}" "$smoke" ;;
+            macos) "./out/mac-arm64/$APP_NAME.app/Contents/MacOS/$APP_NAME" "$smoke" ;;
           esac
       - if: ${{ !cancelled() }}
         run: cat desktop/out/smoke-*.log || true
@@ -124,7 +133,7 @@ jobs:
       - run: python3 tools/smoke_app.py "$(find /opt -name moprecont-app -type f)"      # downloads and runs a BOPTEST building
       - run: |
           Xvfb :99 -screen 0 1500x950x24 & sleep 2
-          DISPLAY=:99 heatmind-lab --no-sandbox --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader --smoke="$PWD/smoke-fedora.png" || { cat smoke-fedora.log; exit 1; }
+          DISPLAY=:99 "$APP_FILE" --no-sandbox --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader --smoke="$PWD/smoke-fedora.png" || { cat smoke-fedora.log; exit 1; }
           cat smoke-fedora.log
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
