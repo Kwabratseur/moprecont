@@ -74,9 +74,9 @@ leaves every day at 8:00 and is back at 18:00, 30 kWh emptier. The player says f
 
 | Mission | House | Three stars | Plan that wins | Result |
 |---|---|---|---|---|
-| 5.1 Hand over the keys | that of 4.2, the same days | car full, 15 euros cheaper | HeatMind for battery and car, car to 90 % | 16.94 euros (battery by itself 11.80), by hand 12.45 |
+| 5.1 Hand over the keys | that of 4.2, the same days | car full, 15 euros cheaper | HeatMind for battery and car, car to 90 % | 17.00 euros (battery by itself 12.03), by hand 12.45 |
 | 5.2 What do you want, anyway? | semi-detached without car and battery, January | all three guests satisfied | Comfort, Cheap, Balance | 3 of 3; three times Balance: 1 |
-| 5.3 Cold on the way, nobody home | the same, cold spell, away from hour 8 to 64 | at most 2.5 h too cold, 3.10 euros cheaper | warm again after 46 hours | 3.28 euros, 2.25 h (40 hours: 3.03; the full 56 hours: 8 h cold) |
+| 5.3 Cold on the way, nobody home | the same, cold spell, away from hour 8 to 64 | at most 2.5 h too cold, 3.10 euros cheaper | warm again after 46 hours | 3.34 euros, 2.25 h (40 hours: 2.99; the full 56 hours: 8 h cold) |
 
 1. *HeatMind plans for real* (`"smart": true`), every half hour; in the quarters in between it carries out its plan. The player
    only sets what a person sets in HeatMind (`AIMS`): profile, battery, car, and how long everybody is away. The look at the week
@@ -96,6 +96,10 @@ leaves every day at 8:00 and is back at 18:00, 30 kWh emptier. The player says f
    HeatMind still steers the same way.
 8. *Time line:* whether the house heats more or less than the neighbours, with below it what battery and car did.
    Views: Choices, Twin, Week. *Cat:* jealous of somebody who looks ahead and does not need petting.
+
+**Which clock.** A mission starts at midnight of the computer it runs on, while the sun of the simulator follows UTC. The results and
+the tests use Dutch time (`game.ZONE`). On UTC they differ by some dimes and all three stars stay within reach; far from Europe the sun
+rises at an odd hour, which is to be solved in the simulator before the game goes to players there.
 
 **The window of the board** (all chapters, asked by the player of chapter 4): Flat, Time, Power and the other views show the mission
 from its first hour to its last, instead of 12 hours back and 36 ahead. What was lived grows from left to right; price, weather, sun,

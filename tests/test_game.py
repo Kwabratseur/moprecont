@@ -18,6 +18,17 @@ MISSIONS = [m for c in BOOK["chapters"] for m in c.get("missions", [])]
 LANGS = {"nl", "en"}
 
 
+@pytest.fixture(autouse=True, scope="module")
+def dutch_clock():
+    """On the clock the missions were weighed on, whatever the clock of this computer."""
+    was = os.environ.get("TZ")
+    os.environ["TZ"] = game.ZONE
+    time.tzset()
+    yield
+    os.environ.pop("TZ") if was is None else os.environ.update(TZ=was)
+    time.tzset()
+
+
 # ------------------------------------------------------------------ the texts
 def texts(node, where=""):
     """Every {nl, en} in the book."""

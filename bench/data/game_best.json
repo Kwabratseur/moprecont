@@ -10,20 +10,20 @@
      "car_pct": 90.0
     },
     "score": {
-     "cost": 81.25,
+     "cost": 81.195,
      "cost_ref": 98.193,
-     "owed": 11.282,
-     "saved_eur": 16.94,
-     "sold_kwh": 0.64,
-     "peak_kw": 17.28,
+     "owed": 11.344,
+     "saved_eur": 17.0,
+     "sold_kwh": 0.56,
+     "peak_kw": 17.25,
      "peak_kw_ref": 13.23,
      "short_kwh": 0.0,
      "blown": 0,
-     "saved_pct": 17.25,
-     "dear_pct": -0.2,
+     "saved_pct": 17.31,
+     "dear_pct": -2.1,
      "cold_h": 0.0,
      "cold_h_ref": 0.0,
-     "coldest": -0.36,
+     "coldest": -0.39,
      "coldest_ref": -0.15
     },
     "guests": []
@@ -36,20 +36,20 @@
      "car_pct": 70.0
     },
     "score": {
-     "cost": 77.944,
+     "cost": 77.788,
      "cost_ref": 93.488,
-     "owed": 10.141,
-     "saved_eur": 15.54,
-     "sold_kwh": 2.59,
-     "peak_kw": 17.26,
+     "owed": 10.365,
+     "saved_eur": 15.7,
+     "sold_kwh": 2.47,
+     "peak_kw": 17.63,
      "peak_kw_ref": 13.23,
-     "short_kwh": 11.7,
+     "short_kwh": 11.8,
      "blown": 0,
-     "saved_pct": 16.63,
-     "dear_pct": -0.2,
+     "saved_pct": 16.79,
+     "dear_pct": -2.1,
      "cold_h": 0.0,
      "cold_h_ref": 0.0,
-     "coldest": -0.36,
+     "coldest": -0.39,
      "coldest_ref": -0.15
     },
     "guests": []
@@ -62,20 +62,20 @@
      "car_pct": 90.0
     },
     "score": {
-     "cost": 86.395,
+     "cost": 86.164,
      "cost_ref": 98.193,
-     "owed": 13.07,
-     "saved_eur": 11.8,
+     "owed": 13.348,
+     "saved_eur": 12.03,
      "sold_kwh": 0.0,
-     "peak_kw": 12.65,
+     "peak_kw": 12.84,
      "peak_kw_ref": 13.23,
      "short_kwh": 0.0,
      "blown": 0,
-     "saved_pct": 12.01,
-     "dear_pct": -3.6,
+     "saved_pct": 12.25,
+     "dear_pct": 0.6,
      "cold_h": 0.0,
      "cold_h_ref": 0.0,
-     "coldest": -0.34,
+     "coldest": -0.36,
      "coldest_ref": -0.15
     },
     "guests": []
@@ -88,20 +88,20 @@
      "car_pct": 60
     },
     "score": {
-     "cost": 89.318,
+     "cost": 89.086,
      "cost_ref": 91.125,
-     "owed": 1.185,
-     "saved_eur": 1.81,
+     "owed": 1.463,
+     "saved_eur": 2.04,
      "sold_kwh": 0.0,
-     "peak_kw": 13.31,
+     "peak_kw": 13.22,
      "peak_kw_ref": 13.23,
      "short_kwh": 19.2,
      "blown": 0,
-     "saved_pct": 1.98,
-     "dear_pct": -3.6,
+     "saved_pct": 2.24,
+     "dear_pct": 0.6,
      "cold_h": 0.0,
      "cold_h_ref": 0.0,
-     "coldest": -0.34,
+     "coldest": -0.36,
      "coldest_ref": -0.15
     },
     "guests": []
@@ -115,38 +115,38 @@
      "profile_3": "Balans"
     },
     "score": {
-     "cost": 40.846,
+     "cost": 40.851,
      "cost_ref": 44.103,
-     "owed": -0.111,
-     "saved_eur": 3.26,
+     "owed": -0.085,
+     "saved_eur": 3.25,
      "sold_kwh": 0.0,
      "happy": 3,
      "guest_1": 1,
      "guest_2": 1,
      "guest_3": 1,
-     "saved_pct": 7.39,
-     "dear_pct": 4.8,
-     "cold_h": 22.5,
+     "saved_pct": 7.38,
+     "dear_pct": 5.5,
+     "cold_h": 21.75,
      "cold_h_ref": 0.0,
-     "coldest": -0.8,
+     "coldest": -0.89,
      "coldest_ref": -0.15
     },
     "guests": [
      {
-      "coldest": -0.34,
-      "saved_eur": 0.59,
+      "coldest": -0.3,
+      "saved_eur": 0.56,
       "over": true,
       "happy": true
      },
      {
-      "coldest": -0.8,
+      "coldest": -0.89,
       "saved_eur": 1.48,
       "over": true,
       "happy": true
      },
      {
       "coldest": -0.68,
-      "saved_eur": 1.08,
+      "saved_eur": 1.13,
       "over": true,
       "happy": true
      }
@@ -159,18 +159,18 @@
      "profile_3": "Balans"
     },
     "score": {
-     "cost": 41.042,
+     "cost": 40.979,
      "cost_ref": 44.103,
-     "owed": -0.227,
-     "saved_eur": 3.06,
+     "owed": -0.238,
+     "saved_eur": 3.12,
      "sold_kwh": 0.0,
      "happy": 1,
      "guest_1": 0,
      "guest_2": 0,
      "guest_3": 1,
-     "saved_pct": 6.94,
-     "dear_pct": 1.5,
-     "cold_h": 22.5,
+     "saved_pct": 7.08,
+     "dear_pct": 6.6,
+     "cold_h": 22.75,
      "cold_h_ref": 0.0,
      "coldest": -0.83,
      "coldest_ref": -0.15
@@ -178,19 +178,19 @@
     "guests": [
      {
       "coldest": -0.83,
-      "saved_eur": 1.14,
+      "saved_eur": 1.16,
       "over": true,
       "happy": false
      },
      {
-      "coldest": -0.37,
-      "saved_eur": 0.43,
+      "coldest": -0.35,
+      "saved_eur": 0.51,
       "over": true,
       "happy": false
      },
      {
-      "coldest": -0.66,
-      "saved_eur": 1.26,
+      "coldest": -0.67,
+      "saved_eur": 1.21,
       "over": true,
       "happy": true
      }
@@ -203,38 +203,38 @@
      "profile_3": "Balans"
     },
     "score": {
-     "cost": 41.18,
+     "cost": 41.195,
      "cost_ref": 44.103,
-     "owed": -0.165,
-     "saved_eur": 2.92,
+     "owed": -0.218,
+     "saved_eur": 2.91,
      "sold_kwh": 0.0,
      "happy": 2,
      "guest_1": 1,
      "guest_2": 0,
      "guest_3": 1,
-     "saved_pct": 6.63,
-     "dear_pct": 3.1,
-     "cold_h": 14.25,
+     "saved_pct": 6.59,
+     "dear_pct": 3.9,
+     "cold_h": 13.25,
      "cold_h_ref": 0.0,
-     "coldest": -0.67,
+     "coldest": -0.69,
      "coldest_ref": -0.15
     },
     "guests": [
      {
-      "coldest": -0.34,
-      "saved_eur": 0.59,
+      "coldest": -0.3,
+      "saved_eur": 0.56,
       "over": true,
       "happy": true
      },
      {
-      "coldest": -0.67,
-      "saved_eur": 0.95,
+      "coldest": -0.68,
+      "saved_eur": 1.08,
       "over": true,
       "happy": false
      },
      {
-      "coldest": -0.67,
-      "saved_eur": 1.23,
+      "coldest": -0.69,
+      "saved_eur": 1.06,
       "over": true,
       "happy": true
      }
@@ -247,38 +247,38 @@
      "profile_3": "Balans"
     },
     "score": {
-     "cost": 40.992,
+     "cost": 40.979,
      "cost_ref": 44.103,
-     "owed": -0.167,
-     "saved_eur": 3.11,
+     "owed": -0.257,
+     "saved_eur": 3.12,
      "sold_kwh": 0.0,
      "happy": 1,
      "guest_1": 0,
      "guest_2": 0,
      "guest_3": 1,
-     "saved_pct": 7.06,
-     "dear_pct": 3.4,
-     "cold_h": 19.5,
+     "saved_pct": 7.08,
+     "dear_pct": 4.5,
+     "cold_h": 18.0,
      "cold_h_ref": 0.0,
-     "coldest": -0.71,
+     "coldest": -0.69,
      "coldest_ref": -0.15
     },
     "guests": [
      {
-      "coldest": -0.71,
-      "saved_eur": 0.93,
-      "over": true,
-      "happy": false
-     },
-     {
-      "coldest": -0.65,
-      "saved_eur": 0.85,
+      "coldest": -0.69,
+      "saved_eur": 0.66,
       "over": true,
       "happy": false
      },
      {
       "coldest": -0.68,
-      "saved_eur": 1.17,
+      "saved_eur": 1.08,
+      "over": true,
+      "happy": false
+     },
+     {
+      "coldest": -0.68,
+      "saved_eur": 1.13,
       "over": true,
       "happy": true
      }
@@ -293,16 +293,16 @@
      "away_k": 5.0
     },
     "score": {
-     "cost": 44.101,
+     "cost": 44.041,
      "cost_ref": 47.382,
-     "owed": 2.556,
-     "saved_eur": 3.28,
-     "sold_kwh": 0.26,
-     "saved_pct": 6.92,
-     "dear_pct": 7.8,
+     "owed": 2.593,
+     "saved_eur": 3.34,
+     "sold_kwh": 0.3,
+     "saved_pct": 7.05,
+     "dear_pct": 8.1,
      "cold_h": 2.25,
      "cold_h_ref": 1.25,
-     "coldest": -0.68,
+     "coldest": -0.73,
      "coldest_ref": -0.75
     },
     "guests": []
@@ -314,13 +314,13 @@
      "away_k": 5.0
     },
     "score": {
-     "cost": 42.65,
+     "cost": 42.643,
      "cost_ref": 47.382,
-     "owed": 4.667,
-     "saved_eur": 4.73,
-     "sold_kwh": 0.26,
-     "saved_pct": 9.99,
-     "dear_pct": 16.2,
+     "owed": 4.607,
+     "saved_eur": 4.74,
+     "sold_kwh": 0.36,
+     "saved_pct": 10.0,
+     "dear_pct": 16.3,
      "cold_h": 8.0,
      "cold_h_ref": 1.25,
      "coldest": -2.75,
@@ -335,14 +335,14 @@
      "away_k": 5.0
     },
     "score": {
-     "cost": 44.354,
+     "cost": 44.393,
      "cost_ref": 47.382,
-     "owed": 1.916,
-     "saved_eur": 3.03,
-     "sold_kwh": 0.26,
-     "saved_pct": 6.39,
-     "dear_pct": 13.9,
-     "cold_h": 2.25,
+     "owed": 1.886,
+     "saved_eur": 2.99,
+     "sold_kwh": 0.3,
+     "saved_pct": 6.31,
+     "dear_pct": 12.5,
+     "cold_h": 2.5,
      "cold_h_ref": 1.25,
      "coldest": -0.68,
      "coldest_ref": -0.75
@@ -356,16 +356,16 @@
      "away_k": 5
     },
     "score": {
-     "cost": 45.191,
+     "cost": 45.374,
      "cost_ref": 47.382,
-     "owed": -0.464,
-     "saved_eur": 2.19,
+     "owed": -0.498,
+     "saved_eur": 2.01,
      "sold_kwh": 0.0,
-     "saved_pct": 4.62,
-     "dear_pct": 0.1,
-     "cold_h": 1.75,
+     "saved_pct": 4.24,
+     "dear_pct": -1.4,
+     "cold_h": 1.0,
      "cold_h_ref": 1.25,
-     "coldest": -0.7,
+     "coldest": -0.68,
      "coldest_ref": -0.75
     },
     "guests": []

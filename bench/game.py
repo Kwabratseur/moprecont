@@ -26,6 +26,7 @@ from moprecont import simcase
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MISSIONS = os.path.join(HERE, "data", "missions.json")
+ZONE = "Europe/Amsterdam"           # the missions are weighed on a Dutch clock: the sun of the simulator follows UTC, so it rises an hour earlier on a computer that runs on UTC
 BEST = os.path.join(HERE, "data", "game_best.json")          # what HeatMind made of its missions, see record()
 STEP_S, DAY = L.STEP_S, 86400 // L.STEP_S
 HISTORY = 96                             # quarters before the start: a day to look back on
@@ -521,6 +522,9 @@ def record(only=(), path=BEST, book=None):
     read them. Needed again when such a mission changes, or when HeatMind steers differently (a test tells)."""
     jobs = [(one, name) for c in (book or load())["chapters"] for one in c.get("missions", []) if one.get("smart") and (not only or one["id"] in only) for name in (*one["players"], "nothing")]
     kept = {}
+    if hasattr(time, "tzset"):
+        os.environ["TZ"] = ZONE
+        time.tzset()
     if only:
         with open(path, encoding="utf-8") as fh:
             kept = {k: v for k, v in json.load(fh)["missions"].items() if k not in only}
