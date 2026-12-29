@@ -109,7 +109,7 @@ class GameRunner:
             raise game.GameError("the game stopped") from None
 
     def command(self, action, raw):
-        """start {mission, lang}, set {values}, speed {x} or forget (the progress)."""
+        """start {mission, lang}, set {values}, speed {x}, call {do, what, when} or forget (the progress)."""
         with self.lock:
             if action == "start":
                 lang, name = raw.get("lang", "en"), raw.get("mission")
@@ -131,6 +131,8 @@ class GameRunner:
                 if isinstance(x, bool) or not isinstance(x, (int, float)) or not 0 <= x <= game.SPEEDS[-1]:
                     raise game.GameError(f"x must be a number from 0 to {game.SPEEDS[-1]:.0f}")
                 self._send({"cmd": "speed", "x": x})
+            elif action == "call":
+                self._send({"cmd": "call", **{key: str(raw.get(key) or "") for key in ("do", "what", "when")}})
             elif action == "forget":
                 self.stop()
                 if os.path.isfile(self.path):

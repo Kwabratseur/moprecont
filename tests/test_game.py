@@ -57,6 +57,7 @@ def test_every_text_is_there_in_both_languages():
 def test_the_cat_always_has_something_to_say():
     cat = BOOK["cat"]
     assert len(cat["end"]) == 4
+    assert set(cat["service"]) == {"silent", "silentout", "cold", "high", "right", "none", "lying", "fault", "nothing", "cat", "sent", "called"}
     for kind in ("plan", "run", "ai", "rules"):
         assert cat[kind][-1]["if"] == {} and all(line["if"] for line in cat[kind][:-1])
     assert all(line["mood"] in {"cold", "warm", "sleep", "smug", "angry", "grumpy", "happy"} for line in cat["run"])
@@ -77,7 +78,7 @@ def test_a_mission_can_be_won_and_not_by_accident(one):
             score = kept[name]["score"]
             got[name] = game.stars(one, score)
         else:
-            score, got[name], _ = game.play(one, values)
+            score, got[name], _ = game.play(one, values, calls=one.get("calls", {}).get(name, ()))
         assert got[name] == 3 or game.hint(one, score) is not None                          # there is always a next step
     assert got["good"] == 3 and got["mistake"] <= 1 and got["nothing"] <= 1 and 1 <= got["careful"] <= 2, got
 
@@ -384,3 +385,82 @@ def test_the_board_shows_the_whole_mission():
             assert set(doc["zones"][0]["T_plan"][1:]) == {None} and None not in doc["zones"][0]["sp_plan"]
             assert doc["battery"]["plan_t0"] + 3600 * len(doc["battery"]["plan"]["grid_w"]) == begin + 72 * 3600
             assert doc["past"]["P"][:lived] == [r[house.ROWS.index("hp")] for r in house.rows]
+
+
+# ------------------------------------------------------------------ chapter 6: things that break
+FAULTY = [m for m in MISSIONS if m.get("faults")]
+
+
+@pytest.mark.parametrize("one, turn", [(m, t) for m in FAULTY for t in range(1, max(len(f["what"]) for f in m["faults"] if isinstance(f["what"], list)))], ids=lambda v: v if isinstance(v, int) else v["id"])
+def test_every_room_that_may_break_can_be_won(one, turn):
+    """What breaks is in another room every attempt; the first of them is played above."""
+    _, stars, house = game.play(one, {}, calls=one["calls"]["good"], turn=turn)
+    assert stars == 3 and house.faults[-1]["what"] == one["faults"][-1]["what"][turn]
+
+
+def test_a_thermostat_that_lies_makes_its_room_cold():
+    """It shows the wish; the room is as much colder as it reads too high. The neighbours have no such trouble."""
+    one = {**game.mission("6.2", BOOK), "days": 1}
+    _, _, house = game.play(one, {}, turn=1)
+    assert house.faults[0]["what"] == "kitchen" and house.news == [["cold", 0]]
+    at, wish = list(house.thermal.zone_names).index("Kitchen"), 20.5
+    evening = [(t["mpc"]["Kitchen"], t["base"]["Kitchen"], house.told[house.first + i]["kitchen"]) for i, t in enumerate(house.temps) if 72 <= i < 88]
+    for true, next_door, says in evening:
+        assert says == pytest.approx(wish, abs=.4) and true == pytest.approx(says - 2.5, abs=.01) and next_door == pytest.approx(wish, abs=.4)
+    assert house.wish[at] == wish
+
+
+def test_the_board_shows_what_the_sensors_say_and_afterwards_the_truth():
+    one = {**game.mission("6.1", BOOK), "days": 1}
+    _, _, house = game.play(one, {}, unseen=False)
+    now, then = ({z["name"]: z["T"] for z in doc["zones"]} for doc in (house.files()["mpc.json"], house.review()["doc"]))
+    assert now["Second bedroom"][-1] is None and then["Second bedroom"][-1] < 18.2 and None not in then["Second bedroom"]
+    assert now["Second bedroom"][20] is not None and now["Kitchen"][-1] == pytest.approx(then["Kitchen"][-1], abs=.01)
+    assert house.seen["outside"] is None and house.service()["faults"] and [n[:2] for n in house.news][:2] == [["silent", "outside"], ["silent", "second_bedroom"]]
+
+
+def test_calling_somebody():
+    """The cat walks for free and tells what he feels; a mechanic costs money, also when there is nothing to mend; the cat himself is a fault too."""
+    one = {**game.mission("6.3", BOOK), "days": 1}
+    _, _, house = game.play(one, {}, calls=[[16, "cat", "kitchen"], [18, "cat", "living_room"], [20, "fix", "living_room", "now"], [22, "fix", "outside", "morning"]])
+    assert [(r["what"], r["verdict"]) for r in house.reports] == [("kitchen", "right"), ("living_room", "lying")]
+    assert [(v["what"], v["found"], v["eur"]) for v in house.visits] == [("living_room", "cat", 190)]
+    assert house.score()["repair_eur"] == 285 and house.score()["wrong"] == 1 and house.asked[0]["at"] == 33            # the visit of tomorrow is paid already
+    _, _, house = game.play({**one, "days": 1}, {}, calls=[[1, "cat", "bathroom"]])
+    living = [t["mpc"]["Living room"] for t in house.temps]
+    assert min(living[60:]) > 20.4                                                                                    # nobody lies against it any more
+    fresh = game.GameHouse(one)
+    fresh.first = fresh.k
+    fresh.seen = {"kitchen": 20.0, "outside": 1.0}
+    for bad in (("cat", "outside"), ("cat", "garage"), ("fix", "kitchen", "never"), ("fix", "garage"), ("dog", "kitchen"), (None, None)):
+        with pytest.raises(game.GameError):
+            fresh.call_for(*bad)
+    fresh.call_for("fix", "kitchen")
+    with pytest.raises(game.GameError, match="already"):
+        fresh.call_for("fix", "kitchen", "morning")
+    with pytest.raises(game.GameError, match="nobody"):
+        game.GameHouse(MISSIONS[0]).call_for("cat", "kitchen")
+
+
+def test_the_game_stops_when_something_happens(tmp_path):
+    it = game_ui.GameRunner(str(tmp_path), dict(os.environ, PYTHONPATH=os.pathsep.join([os.path.join(ROOT, "src"), ROOT])))
+    (tmp_path / "game.json").write_text(json.dumps({"attempts": 4, "missions": {m["id"]: {"stars": 1, "attempts": 1} for m in MISSIONS if m["id"] < "6.1"}}))
+    try:
+        it.command("start", {"mission": "6.1", "lang": "en"})
+        until(lambda: it.status().get("state") == "ready")
+        it.command("set", {"values": {}})
+        hours = []
+        for _ in range(2):
+            it.command("speed", {"x": game.SPEEDS[-1]})
+            until(lambda: it.status()["state"] == "running")
+            stopped = until(lambda: (s := it.status())["state"] == "paused" and s)
+            hours.append(stopped["service"]["hours"])
+        assert hours == [8, 10] and stopped["outside"] is None and stopped["service"]["faults"] is None
+        silent = [s["id"] for s in stopped["service"]["sensors"] if s["says"] is None]
+        assert len(silent) == 2 and "outside" in silent
+        it.command("call", {"do": "fix", "what": silent[0], "when": "now"})
+        assert until(lambda: it.status()["service"]["asked"])[0]["eur"] == 120
+        it.command("call", {"do": "fix", "what": "garage"})
+        assert "no such sensor" in until(lambda: it.status().get("error"))
+    finally:
+        it.stop()

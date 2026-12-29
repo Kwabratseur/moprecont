@@ -43,6 +43,9 @@ AIMS = {"battery_on": "switch.mpc_heating_battery_control", "car_on": "switch.mp
         "profile": "select.mpc_heating_profiel", "away_k": "number.mpc_heating_away_k"}
 OUTLOOK_H = 6                           # hours between two looks at the week ahead; every hour, as in a real house, doubles the waiting
 CAR_FULL, CAR_AWAY = .9, (8, 18)         # what "full" is for a car, and when it is out, every day
+VISIT_H = 1                              # hours before somebody who comes right away is there
+CAT_H = 1                                # hours a cat needs to walk to a room, lie down and have an opinion
+FELT_K = .7                              # how far a thermostat has to be off before a cat notices
 DEAR_H = 5                               # the dearest hours of a day, counted apart
 
 
@@ -136,8 +139,19 @@ class Store(L.Meter):
 class Building(L.House):
     """The thermostats stand where the player put them; the wish of the residents stays the measure."""
     decided = neighbours = None
+    wrong = {}                                              # zone -> how much a thermostat reads above the truth; None: it reads nothing and shut its valve
 
     def _decisions(self, out):
+        """A thermostat that lies shuts or opens its valve as if the lie were true. Next door they are all in order."""
+        pref, base_sp, mpc_sp, base_sup, mpc_sup = self._meant(out)
+        if self.wrong:
+            mpc_sp = np.array(mpc_sp, float)
+            for i, zone in enumerate(self.zone_names):
+                if zone in self.wrong:
+                    mpc_sp[:, i] = 5.0 if self.wrong[zone] is None else mpc_sp[:, i] - self.wrong[zone]
+        return pref, base_sp, mpc_sp, base_sup, mpc_sup
+
+    def _meant(self, out):
         if self.neighbours is not None:                     # HeatMind steers here; next door the thermostat stays at the wish, also when nobody is home
             wish, supply = self.neighbours
             _, _, mpc_sp, _, mpc_sup = super()._decisions(out)
@@ -153,12 +167,13 @@ class Building(L.House):
 class GameHouse(L.LocalHouse):
     unseen = False                       # nobody watches: no picture to draw, which is much faster with the same result
 
-    def __init__(self, one, lang="en"):
+    def __init__(self, one, lang="en", turn=0):
+        """``turn``: which attempt this is; what breaks may be in another room every time."""
         self.mission, self.values, self.days = one, None, one["days"]
         house = next(h for h in houses.standard(lang) if h["id"] == one["house"])
         if one.get("without"):                              # this chapter has no panels, battery or car yet
             house = houses.normalize({**house, **{key: 0 for key in one["without"]}})
-        super().__init__(seed=one.get("seed", 20261213), scenario=one.get("scenario"), lang=lang, days=self.days + 5, history=HISTORY,
+        super().__init__(seed=one.get("seed", 20261213), scenario=one.get("scenario"), lang=lang, days=self.days + 5, history=one.get("history", HISTORY),
                          house=house, building=Building, month=one.get("month", 1), spell=one.get("spell"))
         if one.get("price"):                                # one price all day
             self.Y["price"] = np.full(self.Y["n"], float(one["price"]))
@@ -172,11 +187,134 @@ class GameHouse(L.LocalHouse):
         if self.drives:
             self.trips = np.full_like(self.trips, float(one["trip_kwh"]))
         self.compared, self.aims, self.temps, self.cops = False, None, [], []
+        # chapter 6: what is broken, who was called, where the cat is, and what every sensor told in every quarter
+        self.faults = [{**f, "what": f["what"][turn % len(f["what"])] if isinstance(f["what"], list) else f["what"]} for f in one.get("faults", [])]
+        self.asked, self.visits, self.reports, self.seen, self.told, self.news, self.halt = [], [], [], {}, {}, [], False
+        std = next(h for h in houses.standard("en") if h["id"] == one["house"])
+        self.rooms = [r["name"].lower().replace(" ", "_") for r in houses.ordered(std)]      # the names of the rooms in missions.json, whatever the language
+        self.cat = one.get("cat")
         self.inputs = {}                                     # per quarter where the heat in every room came from
         self.eng._network_block = lambda *a: None if self.unseen else R.EngineCore._network_block(self.eng, *a)     # for the view of the energy; without the plan search the engine leaves it out
         if self.smart:
             self.eng._maybe_outlook = lambda cfg, summary: (R.EngineCore if self.values is not None else type(self.eng))._maybe_outlook(self.eng, cfg, summary)     # also in the quarters in between
         self.rows, self.spent, self.dear = [], {"mpc": 0.0, "base": 0.0}, {"mpc": 0.0, "base": 0.0}
+
+    # ------------------------------------------------------------------ chapter 6: things that break
+    def hours(self):
+        """Hours since the start of the mission."""
+        return (self.k - self.first) / 4
+
+    def error(self, what, true):
+        """What this sensor tells now, given the truth: a number, or None when it tells nothing."""
+        for f in self.faults:
+            if f["what"] != what or "fixed" in f or self.hours() < f["from"] or f.get("cat") and self.cat != what:
+                continue
+            if f["kind"] == "missing":
+                return None
+            if f["kind"] == "stuck":
+                return f.setdefault("at", true)
+            return true + f["k"] * min(1.0, (self.hours() - f["from"] + .25) / f.get("grow_h", .25))
+        return true
+
+    def tell(self):
+        """What every sensor says now, and how wrong the thermostats are."""
+        seen, zones = {}, self.thermal.zone_names
+        self.thermal.wrong = {}
+        for name, room, true in zip(self.rooms, self.eng.house["rooms"], self.thermal.x["mpc"]):
+            if room.get("climate") or room.get("sensor"):
+                true = float(true)
+                says = seen[name] = self.error(name, true)
+                if says != true and room["name"] in zones:
+                    self.thermal.wrong[room["name"]] = None if says is None else says - true
+        seen["outside"] = self.error("outside", float(self.Y["t_out"][self.k]))
+        self.seen = self.told[self.k] = seen
+
+    def _states(self):
+        """The sensors as HeatMind reads them, with the faults of this mission."""
+        super()._states()
+        if not self.faults or self.values is None:
+            return
+        self.tell()
+        table = self.eng.table
+        for name, room in zip(self.rooms, self.eng.house["rooms"]):
+            if name in self.seen:
+                says, one = self.seen[name], table[room.get("climate") or room.get("sensor")]
+                if room.get("climate"):
+                    one.attributes["current_temperature"] = None if says is None else round(says, 3)
+                else:
+                    one.state = "unavailable" if says is None else f"{says:.3f}"
+        says = self.seen["outside"]
+        table["sensor.garden_temperature"].state = "unavailable" if says is None else f"{says:.1f}"
+        self.eng.set_states(table)
+
+    def call_for(self, do, what, when="now"):
+        """Ask somebody for something: "fix" a sensor (a visit, for money) or send the "cat" to a room (free, he walks slowly)."""
+        one = self.mission
+        if not self.faults or self.done:
+            raise GameError("nobody is on call here")
+        if do == "cat":
+            if what == "outside" or what not in self.seen:
+                raise GameError("the cat does not know that room")
+            self.asked = [a for a in self.asked if a["do"] != "cat"] + [{"do": "cat", "what": what, "at": self.hours() + CAT_H, "since": self.hours()}]
+        elif do == "fix":
+            if what not in self.seen or when not in one["visits"]:
+                raise GameError("there is no such sensor or visit")
+            if any(a["do"] == "fix" and a["what"] == what for a in self.asked):
+                raise GameError("somebody is already on the way for that one")
+            come = one["visits"][when]
+            at = self.hours() + VISIT_H if when == "now" else next(h for h in range(0, 24 * self.days + 48) if h > self.hours() and h % 24 == come["hour"])
+            self.asked.append({"do": "fix", "what": what, "at": at, "eur": come["eur"], "since": self.hours()})
+        else:
+            raise GameError("unknown request")
+
+    def arrive(self):
+        """Whoever was called and is there by now does what they came for."""
+        now = self.hours()
+        for ask in [a for a in self.asked if a["at"] <= now]:
+            self.asked.remove(ask)
+            what = ask["what"]
+            if ask["do"] == "cat":
+                lay = self.cat                               # he judges what he finds, before he makes himself comfortable
+                self.cat = what
+                true = self.seen_true(what)
+                says = self.error(what, true)
+                on_it = any(f.get("cat") and f["what"] == what and now >= f["from"] for f in self.faults)
+                verdict = "lying" if on_it else "none" if says is None else "high" if says - true > FELT_K else "low" if true - says > FELT_K else "right"
+                self.reports.append({"at": now, "what": what, "was": lay, "verdict": verdict, "says": None if says is None else round(says, 1), "feels": round(true, 1)})
+            else:
+                broken = [f for f in self.faults if f["what"] == what and "fixed" not in f and f["from"] <= now]
+                for f in broken:
+                    if not f.get("cat"):
+                        f["fixed"] = now
+                self.visits.append({"at": now, "what": what, "eur": ask["eur"], "found": "nothing" if not broken else "fault" if any("fixed" in f for f in broken) else "cat" if self.cat == what else "nothing"})
+
+    def cold_floors(self):
+        """Where it is colder than people want, whatever the thermostats say: they complain about a floor, not about a room."""
+        wish = dict(zip(self.thermal.zone_names, self.wish))
+        return sorted({room["floor"] for room, true in zip(self.eng.house["rooms"], self.thermal.x["mpc"]) if room["name"] in wish and wish[room["name"]] - float(true) > FELT_K})
+
+    def notice(self):
+        """The moments at which the game stops for the player: a sensor went silent, a floor got cold, somebody arrived."""
+        new = [["silent", what] for what, says in self.seen.items() if says is None and ["silent", what] not in self.news]
+        if self.rows[-1][1]:
+            new += [["cold", floor] for floor in self.cold_floors() if ["cold", floor] not in self.news]
+        self.news += new
+        self.halt = bool(new) or any(e["at"] == self.hours() for e in self.visits + self.reports)
+
+    def service(self):
+        """What the page shows of the sensors and of who is on the way. Afterwards also what was really wrong."""
+        if not self.faults:
+            return None
+        names = {"outside": None, **{name: room["name"] for name, room in zip(self.rooms, self.eng.house["rooms"])}}
+        floors = {name: room["floor"] for name, room in zip(self.rooms, self.eng.house["rooms"])}
+        wish = dict(zip(self.thermal.zone_names, self.wish))
+        return {"sensors": [{"id": n, "name": names[n], "says": None if says is None else round(says, 1), "wish": wish.get(names[n]), "floor": floors.get(n)} for n, says in self.seen.items()],
+                "cold_floors": self.cold_floors() if self.rows and self.rows[-1][1] else [], "news": self.news, "hours": self.hours(), "price": self.mission["visits"], "cat": self.cat, "asked": self.asked, "visits": self.visits, "reports": self.reports,
+                "faults": [{**f, "at": None} for f in self.faults] if self.done else None}
+
+    def seen_true(self, what):
+        """The real temperature where this sensor hangs."""
+        return float(self.Y["t_out"][self.k]) if what == "outside" else float(self.thermal.x["mpc"][self.rooms.index(what)])
 
     @property
     def wish(self):
@@ -193,6 +331,8 @@ class GameHouse(L.LocalHouse):
             return self.think()
         self.eng.scout = True
         out = self.out if self.unseen and self.values is not None else super().plan()
+        if self.faults and self.unseen and self.values is not None:
+            self.tell()
         self.inputs[self.k] = {node["id"]: node["inputs"] for node in (out.get("network") or {}).get("nodes", []) if node.get("inputs")}
         if self.values is not None:
             t = self._local()
@@ -314,6 +454,12 @@ class GameHouse(L.LocalHouse):
                 zone["T_base"] = [round(t["base"][zone["name"]], 3) for t in self.temps]
             if zone["name"] in wish:
                 zone["sp"] = [round(wish[zone["name"]] + v, 2) for v in [*col["set"], *(col["set"][-1:] or [0.0])]]
+        if self.faults and not over:                        # the board shows what the thermostats say, also when that is not true
+            slug = dict(zip([r["name"] for r in self.eng.house["rooms"]], self.rooms))
+            for zone in [*doc["zones"], *doc["uncontrolled"]]:
+                if slug[zone["name"]] in self.seen:
+                    told = [self.told[i][slug[zone["name"]]] for i in range(self.first, k + 1)]
+                    zone["T"] = [None if v is None else round(v, 3) for v in told]
         if over:
             doc |= {"future": {}, "n_future": 0}
             return doc
@@ -413,7 +559,10 @@ class GameHouse(L.LocalHouse):
                           round(self.mpc.soc * 100, 1), round(self.mpc.bat_w), round(self.mpc.grid_w), round(self.base.grid_w),
                           round(self.mpc.ev * 100, 1), round(self.mpc.ev_w)])
         clk["t"] = self.now()
+        self.arrive()
         self.plan()
+        if self.faults:
+            self.notice()
 
     ROWS = ("t", "home", "low", "low_ref", "hp", "hp_ref", "set", "price", "t_out", "cost", "cost_ref", "hour", "soc", "bat", "grid", "grid_ref", "ev", "car")
 
@@ -456,9 +605,11 @@ class GameHouse(L.LocalHouse):
         owed -= more * float(np.mean(sorted(prices)[:DEAR_H] if more > 0 else prices))
         cost, ref = self.spent["mpc"] + owed, self.spent["base"]
         guests = self.guests()
+        repairs = {"repair_eur": sum(v["eur"] for v in self.visits) + sum(a.get("eur", 0) for a in self.asked), "wrong": sum(v["found"] != "fault" for v in self.visits),
+                   "broken": sum("fixed" not in f and not f.get("cat") for f in self.faults)} if self.faults else {}
         happy = {"happy": sum(g["happy"] for g in guests), **{f"guest_{i + 1}": int(g["happy"]) for i, g in enumerate(guests)}} if guests else {}
         cold = lambda i: sum(bool(r[1] and r[i] < -COLD_K) for r in rows) * STEP_S / 3600.0
-        return {"cost": round(cost, 3), "cost_ref": round(ref, 3), "owed": round(owed, 3), "saved_eur": round(ref - cost, 2), "sold_kwh": round(self.mpc.sold if self.bills else 0.0, 2), **self.grid_score(), **happy,
+        return {"cost": round(cost, 3), "cost_ref": round(ref, 3), "owed": round(owed, 3), "saved_eur": round(ref - cost, 2), "sold_kwh": round(self.mpc.sold if self.bills else 0.0, 2), **self.grid_score(), **happy, **repairs,
                 "saved_pct": round(100 * (ref - cost) / ref, 2) if ref > .01 else 0.0,
                 "dear_pct": round(100 * (1 - self.dear["mpc"] / self.dear["base"]), 1) if self.dear["base"] > .01 else 0.0,
                 "cold_h": round(cold(2), 2), "cold_h_ref": round(cold(3), 2),
@@ -487,40 +638,45 @@ def hint(one, score):
     return next((i for i, h in enumerate(one.get("hints", [])) if meets(score, h["if"])), None)
 
 
-def live(one, values, clk, lang="en", unseen=True):
-    """A house that lived all its days with this plan."""
-    house = GameHouse(one, lang)
+def live(one, values, clk, lang="en", unseen=True, calls=(), turn=0):
+    """A house that lived all its days with this plan. ``calls``: [hour, what to ask, of what, when], as call_for()."""
+    house, calls = GameHouse(one, lang, turn), list(calls)
     house.unseen = unseen
     house.begin(clk)
     house.values = values
     house.plan()
     while not house.done:
+        while calls and calls[0][0] <= house.hours():
+            _, do, what, *when = calls.pop(0)
+            broken = next((f["what"] for f in house.faults if not f.get("cat") and f["what"] != "outside"), None)
+            house.call_for(do, broken if what == "broken" else what, *when)
         if house.smart or not unseen:                       # HeatMind plans with what it measured: without it, it plays another game than the page
             house.record()
         house.quarter(clk)
     return house
 
 
-def play(one, values, lang="en", unseen=True):
+def play(one, values, lang="en", unseen=True, calls=(), turn=0):
     """One attempt from start to end: (score, stars, house)."""
     with R.sim_clock() as clk:
-        house = live(one, check_values(one, values), clk, lang, unseen)
+        house = live(one, check_values(one, values), clk, lang, unseen, calls, turn)
     score = house.score()
     return score, stars(one, score), house
 
 
 # ------------------------------------------------------------------ what HeatMind makes of its missions
 def _record(job):
-    one, name = job
+    one, name, turn = job
     values = one["players"].get(name, {})
-    score, _, house = play(one, values)
-    return one["id"], name, {"values": check_values(one, values), "score": score, "guests": house.guests()}
+    score, _, house = play(one, values, calls=one.get("calls", {}).get(name, ()), turn=turn)
+    return one["id"], name + (f"/{turn}" if turn else ""), {"values": check_values(one, values), "score": score, "guests": house.guests()}
 
 
 def record(only=(), path=BEST, book=None):
     """Play every mission in which HeatMind plans, with all its players, and keep the results: that takes minutes, so the tests
     read them. Needed again when such a mission changes, or when HeatMind steers differently (a test tells)."""
-    jobs = [(one, name) for c in (book or load())["chapters"] for one in c.get("missions", []) if one.get("smart") and (not only or one["id"] in only) for name in (*one["players"], "nothing")]
+    turns = lambda one: max([len(f["what"]) for f in one.get("faults", []) if isinstance(f["what"], list)], default=1)      # a mission of chapter 6 breaks in another room every attempt
+    jobs = [(one, name, turn) for c in (book or load())["chapters"] for one in c.get("missions", []) if one.get("smart") and (not only or one["id"] in only) for name in (*one["players"], "nothing") for turn in range(turns(one) if name == "good" else 1)]
     kept = {}
     if hasattr(time, "tzset"):
         os.environ["TZ"] = ZONE
@@ -539,7 +695,7 @@ def record(only=(), path=BEST, book=None):
 
 # ------------------------------------------------------------------ the worker of the tab
 def serve(out_dir, lang="en", stdin=sys.stdin, book=None):
-    """Play missions until ``stdin`` closes. Commands: start (mission), set (values), speed (x), finish."""
+    """Play missions until ``stdin`` closes. Commands: start (mission), set (values), speed (x), call (do, what, when)."""
     os.makedirs(out_dir, exist_ok=True)
     inbox = queue.Queue()
 
@@ -564,7 +720,7 @@ def serve(out_dir, lang="en", stdin=sys.stdin, book=None):
             score = house.score()
             now |= {"mission": house.mission["id"], "t": house.now() + house.again, "begin": house.start + house.first * STEP_S, "part": (house.k - house.first) / (house.days * DAY),
                     "values": house.values, "score": score, "stars": stars(house.mission, score) if house.done else None, "hint": hint(house.mission, score) if house.done else None,
-                    "keys": GameHouse.ROWS, "rows": house.rows, "prices": house.day_prices(), "weather": house.weather(), "sun": house.sun(), "fuse_kw": house.fuse_kw if house.drives else None, "guests": house.guests(), "outside": float(house.Y["t_out"][house.k]), "other": other, "wish": float(np.mean(house.wish))}
+                    "keys": GameHouse.ROWS, "rows": house.rows, "prices": house.day_prices(), "weather": house.weather(), "sun": house.sun(), "fuse_kw": house.fuse_kw if house.drives else None, "guests": house.guests(), "service": house.service(), "outside": None if house.faults and house.seen.get("outside", 0) is None else float(house.Y["t_out"][house.k]), "other": other, "wish": float(np.mean(house.wish))}
         L.write_json(os.path.join(out_dir, "status.json"), clean(now))
 
     def show():
@@ -580,15 +736,18 @@ def serve(out_dir, lang="en", stdin=sys.stdin, book=None):
             except queue.Empty:
                 house.record()
                 house.quarter(clk)
-                if house.done or speed < 5000 or (house.k - house.first) % SHOW_EVERY == 0:
+                if house.done or house.halt or speed < 5000 or (house.k - house.first) % SHOW_EVERY == 0:
                     show()
                     if house.done:
                         L.write_json(os.path.join(out_dir, "review.json"), {"attempt": attempt, "windows": [house.review()]})
                         if house.mission.get("other"):      # the same plan in another house, to compare; the engine is of that house from here on,
                             other = live({**house.mission, "house": house.mission["other"]}, house.values, clk, lang).score()      # so this comes last
                         state = "done"
+                    if house.halt and state == "running":    # something broke or somebody arrived: the player has to see it
+                        state, speed, house.halt = "paused", 0.0, False
+                        show()
                     status()
-                due = max(due + STEP_S / speed, time.monotonic())
+                due = max(due + STEP_S / speed, time.monotonic()) if speed else 0.0
                 continue
             if msg is None:
                 return
@@ -598,7 +757,7 @@ def serve(out_dir, lang="en", stdin=sys.stdin, book=None):
                     one, state, house, other = mission(msg.get("mission"), book), "starting", None, None
                     attempt = int(msg.get("attempt") or attempt + 1)
                     status()
-                    fresh = GameHouse(one, lang)
+                    fresh = GameHouse(one, lang, attempt - 1)
                     fresh.begin(clk)
                     house, state, speed = fresh, "ready", 0.0
                     show()
@@ -608,6 +767,8 @@ def serve(out_dir, lang="en", stdin=sys.stdin, book=None):
                     house.values = check_values(house.mission, msg.get("values") or {}, house.values)
                     if not house.done:
                         house.replan()
+                elif what == "call":
+                    house.call_for(msg.get("do"), msg.get("what"), msg.get("when") or "now")
                 elif what == "speed" and state != "done":
                     speed = float(np.clip(float(msg.get("x") or 0.0), 0.0, SPEEDS[-1]))
                     state = "running" if speed else "paused" if house.rows else "ready"

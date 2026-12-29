@@ -106,11 +106,23 @@ from its first hour to its last, instead of 12 hours back and 36 ahead. What was
 household, car and battery are there to the end, and the heat pump as on the day before until it is known. `GameHouse.whole()` makes it,
 as `window` in mpc.json; the Diorama reads its length once and lets *now* move through it. Looking back is one picture of all days.
 
-## Chapter 6: on call
+## Chapter 6: on call (built)
 
-1. Faults in `GameHouse`: missing, stuck and drifting sensors by changing what the engine reads (tried: works); a drifting thermostat also shifts its room.
-2. Pointing at a sensor in the Diorama, repairing it for money, and a clock: waiting costs comfort.
-3. View: Learning. *Cat:* it was not him. In 6.3 it was partly him.
+| Mission | What breaks | Three stars | What wins | Result |
+|---|---|---|---|---|
+| 6.1 Radio silence | the sensor outside at 8:00, the thermostat of a room at 10:00 | everything mended, 4 h too cold, 165 euros | the room right away, outside tomorrow | 0.75 to 2.75 h; only outside: 28 h |
+| 6.2 The thermostat that lies | a thermostat reads up to 2.5 degrees too high from 8:00 | mended with one visit (95 euros), 10 h | cat to the cold floor, then the mechanic | 6.5 to 8.5 h; guessing: 30 h |
+| 6.3 Saturday night | the cat warms a thermostat from 15:00, outside silent at 17:00, a room at 19:00 | one visit of 95 euros, 15 h | move the cat, mechanic on Sunday morning | 10.75 to 13.5 h; mechanic for the cat: 24 h |
+
+1. *Faults* are data (`faults`: what, kind, from, k, grow_h, cat). `GameHouse.tell()` makes what every sensor says; the engine and the board get
+   that, the simulator keeps the truth. A thermostat that reads too high shuts its valve that much too early; a silent one shuts it.
+   Next door nothing breaks. With a list in `what` another room breaks in every attempt; the tests win each of them.
+2. *Calls* (`GameHouse.call_for`): the cat walks to a room for nothing in an hour and tells what he feels; a mechanic costs money,
+   also when nothing was broken. `calls` in a mission is how the players of the tests do it.
+3. *The game stops* when a sensor goes silent, when somebody gets cold and when somebody arrives. People complain about a floor, not a room.
+4. HeatMind only measures here. The house runs on its ordinary thermostats, so a fault does the same in every attempt and the tests play it all.
+5. View: Learning. It gave the liar away in one of the three rooms tried, so the text promises no more than "very rarely".
+6. While you play, the board shows what the sensors say; looking back shows the truth. For a silent room it shows what HeatMind expects.
 
 ## Chapter 7: what to buy first?
 

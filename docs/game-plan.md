@@ -112,11 +112,11 @@ peak from 12.8 to 7.1 kW for about the same money.
 the planning is what you watch. Results to compare with are calculated beforehand.
 
 ### 6. On call
-*House:* yours from now on; things break. *Views:* + Learning.
+*House:* the semi-detached one, yours from now on; things break. *Views:* + Learning.
 
 | Mission | Idea | Assignment |
 |---|---|---|
-| 6.1 No outside temperature | A missing sensor is easy to find | Find and replace it |
+| 6.1 Radio silence | A missing sensor is easy to find, but is it urgent? | Two are silent: which one cannot wait? |
 | 6.2 The thermostat that lies | A drifting sensor looks healthy | A cold room, a warm number: which is wrong? |
 | 6.3 Saturday night | Costs of a repair against costs of waiting | Three signs, money for one visit |
 
