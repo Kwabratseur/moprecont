@@ -129,6 +129,10 @@ colder, so the game shifts its setpoint; with that the room is 2 degrees colder,
 *Tried, per year, from eight days:* better insulation saves about 430 euro, 4 kWp more panels 480, a battery twice as large
 20. Using the *same* small battery smartly saves 140, more than doubling it.
 
+*CO2, seen in hourly values of Electricity Maps for the Netherlands:* in July power is three to six times cleaner in the
+afternoon than at night. In December the day matters more than the hour, because of the wind. Cheap is not always clean: on
+21 December 2026 power was cheapest around four at night, just when it was dirtiest (about 500 g per kWh).
+
 A season is two typical days. With HeatMind steering, four seasons side by side take about two minutes on four cores.
 
 ### 8. Your own house
@@ -206,7 +210,8 @@ Then the usual order: heatmind-dashboard, moprecont, HeatMind.
 | Question | Proposal |
 |---|---|
 | Is it fun? | Unknown until chapter 1 is played; that is why there is a stop after step 1 |
-| CO2 per hour | No source with a clear licence found yet. First choice: hourly production by source under CC BY 4.0 (Energy-Charts), with a factor per source; whether that covers the Netherlands is still to be checked. Otherwise a small typical profile, marked as an example |
+| CO2 per hour | [Electricity Maps](https://app.electricitymaps.com) has the right values, hour by hour. Its terms for passing data on must be read first; without a clear yes the app does not contain them. Second choice: hourly production by source under CC BY 4.0 (Energy-Charts), with a factor per source; whether that covers the Netherlands is still to be checked. Otherwise a small typical profile, marked as an example |
+| CO2 of your own house (chapter 8) | Read the Electricity Maps sensor of your own Home Assistant, if there is one. Those values stay on your computer |
 | Slow computers | Measure HeatMind in the test app in step 0; if needed, missions of chapter 5 and 6 get one day less |
 | For whom | Everybody from about 14 with a house, no prior knowledge |
 
