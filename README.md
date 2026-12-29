@@ -310,6 +310,13 @@ What to know about the simulated house (`bench/local_house.py`, `bench/houses.py
 - BOPTEST buildings are compiled for Linux on x86-64. On Windows and macOS everything else works, and a BOPTEST run
   says why it cannot start.
 
+### Tabs from another package
+
+A Python package next to moprecont can add a tab to HeatMind Lab: a page, its explanations, and what runs behind it. The
+app finds it by its entry point `heatmind.lab`; [bench/extensions.py](bench/extensions.py) has the agreement. The first is
+[heatmind-game](https://github.com/Kwabratseur/heatmind-game), missions around the simulated house. Without such a package
+nothing is there.
+
 ### Let an AI assistant work with HeatMind Lab
 
 The tab **Settings** of the app has a switch *Access for AI assistants*. With it on, Claude Code, the Claude app, an

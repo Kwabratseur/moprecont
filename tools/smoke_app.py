@@ -1,6 +1,7 @@
 """Smoke-test the frozen app: the simulated house, a replay and (on Linux) a BOPTEST building, then a clean end."""
 import json
 import os
+import runpy
 import shutil
 import subprocess
 import sys
@@ -14,8 +15,9 @@ BUILDING = {"testcase": "bestest_hydronic", "ident_days": 0.5, "eval_days": 0.25
 
 
 def main():
-    if len(sys.argv) != 2:
-        raise SystemExit("usage: python tools/smoke_app.py /path/to/moprecont-app")
+    if len(sys.argv) not in (2, 3):
+        raise SystemExit("usage: python tools/smoke_app.py /path/to/moprecont-app [a script with check(call, until), for an extension]")
+    more = runpy.run_path(sys.argv[2])["check"] if len(sys.argv) == 3 else None
     executable = Path(sys.argv[1]).resolve()
     env = {k: v for k, v in os.environ.items() if not k.startswith(("PYTHON", "MOPRECONT", "SSL_CERT"))}      # as on a clean computer
     with tempfile.TemporaryDirectory(prefix="heatmind-lab-", ignore_cleanup_errors=True) as data:
@@ -53,6 +55,8 @@ def main():
             until("and moves to another house", lambda: call("/api/house").get("born") == 2 and call("/api/house")["state"] == "running"
                   and {z["name"] for k in ("zones", "uncontrolled") for z in call("/local/house/mpc.json")[k]} == names, 120)
             call("/api/house/stop", {})
+            if more:
+                more(call, until)
             call("/api/restart?days=0.25&step_s=3600&workers=2", {})
             report = until("a replay on two cores finishes", lambda: call("/api/status")["done"] and call("/api/status")["report"], 120)
             assert report["ok"] is True and report["house"]["name"] == other["name"], report

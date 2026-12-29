@@ -22,7 +22,7 @@ from urllib.parse import parse_qs, urlparse
 
 from bench.boptest_ui import BOPTEST_ARGUMENT_KEYS, BoptestJobs, BoptestUIError
 from bench.ha_source import FILES as HA_FILES, HAError, HomeAssistant
-from bench import app_settings, houses
+from bench import app_settings, extensions, houses
 from bench.house_ui import FILES as HOUSE_FILES, HouseBook, HouseRunner
 from bench.library import KEEP_S, Library, LibraryError, now, reason
 from bench.mcp_common import DEFAULT_DATA as MCP_DEFAULT_DATA
@@ -49,6 +49,7 @@ HA = None
 BOOK = None
 LIBRARY = None
 WHATIF = None
+EXTRAS = {}                                  # tabs from other packages (bench/extensions.py)
 SETTINGS = None
 MCP = None                                   # the server of the app, when the app started it (bench/desktop_app.py)
 QUEUE = None
@@ -567,6 +568,14 @@ def restart_settings(query):
     return settings
 
 
+def extension_of(path):
+    """(extension, rest of the path) for /api/<id>[/...] and /<id>/..., or (None, "")."""
+    parts = path.strip("/").split("/")
+    if parts[0] == "api":
+        parts = parts[1:]
+    return (EXTRAS[parts[0]], "/".join(parts[1:])) if parts and parts[0] in EXTRAS else (None, "")
+
+
 def _pythonpath():
     entries = [ROOT, os.path.join(ROOT, "src")]
     if os.environ.get("PYTHONPATH"):
@@ -722,6 +731,12 @@ class H(BaseHTTPRequestHandler):
                 body = f.read()
         except FileNotFoundError:
             return self._json({"error": "not found"}, 404)
+        return self._body(body, content_type)
+
+    def _text(self, text, content_type):
+        return self._body(text.encode(), content_type)
+
+    def _body(self, body, content_type):
         self.send_response(200)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
@@ -827,6 +842,20 @@ class H(BaseHTTPRequestHandler):
                 return self._json({"error": str(exc)}, 502)
         if path.startswith("/local/house/") and path[13:] in HOUSE_FILES:
             return self._file(HOUSE.file(path[13:]), "application/json")
+        extra, rest = extension_of(path)
+        if extra:
+            try:
+                return self._file(extra.file(rest) or "", "application/json") if path[:5] != "/api/" else self._json(extra.get(rest))
+            except ValueError as exc:
+                return self._json({"error": str(exc)}, 404)
+        if path == "/app":
+            with open(APP, encoding="utf-8") as fh:
+                return self._text(fh.read().replace("/*EXTENSIONS*/[]", json.dumps(extensions.described(EXTRAS)).replace("<", "\\u003c")), "text/html; charset=utf-8")
+        if path == "/app/help.js":
+            with open(os.path.join(BENCH, "help.js"), encoding="utf-8") as fh:
+                return self._text(fh.read() + extensions.helps(EXTRAS), "text/javascript; charset=utf-8")
+        if path[:5] == "/app/" and path[5:] in EXTRAS:
+            return self._file(EXTRAS[path[5:]].page, "text/html; charset=utf-8")
         if path == "/api/whatif/engines":                             # this one looks at PyPI, so only when it is asked for
             try:
                 published, error = WHATIF.engines.published(), None
@@ -911,14 +940,12 @@ class H(BaseHTTPRequestHandler):
             if "from" in query:
                 return self._feed(query)
         files = {
-            "/app": (APP, "text/html; charset=utf-8"),
             "/app/houses": (HOUSES_UI, "text/html; charset=utf-8"),
             "/app/library": (LIBRARY_UI, "text/html; charset=utf-8"),
             "/app/whatif": (WHATIF_UI, "text/html; charset=utf-8"),
             "/app/settings": (SETTINGS_UI, "text/html; charset=utf-8"),
             "/app/moments": (MOMENTS_UI, "text/html; charset=utf-8"),
             "/app/answers.js": (os.path.join(BENCH, "answers.js"), "text/javascript; charset=utf-8"),
-            "/app/help.js": (os.path.join(BENCH, "help.js"), "text/javascript; charset=utf-8"),
             "/app/heatmind-dashboard.js": (dashboard(), "text/javascript; charset=utf-8"),
             "/bench/replay_live.html": (UI, "text/html; charset=utf-8"),
             "/bench/live.jsonl": (LIVE, "application/x-ndjson"),
@@ -935,7 +962,8 @@ class H(BaseHTTPRequestHandler):
             return self._json({"error": "cross-origin or invalid host request"}, 403)
         parsed = urlparse(self.path)
         path = parsed.path
-        if path.startswith(("/api/house/", "/api/houses/", "/api/library/", "/api/whatif/", "/api/queue/", "/api/settings/")) or path in {"/api/ha/connect", "/api/ha/disconnect", "/api/ha/control", "/api/ha/call", "/api/ha/command"}:
+        extra, rest = extension_of(path)
+        if extra and path[:5] == "/api/" or path.startswith(("/api/house/", "/api/houses/", "/api/library/", "/api/whatif/", "/api/queue/", "/api/settings/")) or path in {"/api/ha/connect", "/api/ha/disconnect", "/api/ha/control", "/api/ha/call", "/api/ha/command"}:
             try:
                 length = int(self.headers.get("Content-Length") or 0)
                 if not 0 <= length <= (share.MAX_BYTES if path == "/api/library/import" else 65_536):
@@ -947,6 +975,8 @@ class H(BaseHTTPRequestHandler):
                     result = HA.disconnect()
                 elif not isinstance(raw, dict):
                     raise ValueError("JSON object required")
+                elif extra:
+                    result = extra.post(rest, raw)
                 elif path == "/api/ha/control":                       # whether the pages may change the real house
                     result = HA.allow(raw.get("on"))
                     log_ctl("real_house_controls", on=result["control"])
@@ -1050,7 +1080,7 @@ class H(BaseHTTPRequestHandler):
 
 def main(argv=None, ready=None):
     """Serve until interrupted; ``ready(server)`` is called once the port is open."""
-    global BOPTEST, HOUSE, HA, BOOK, LIBRARY, WHATIF, QUEUE, SETTINGS
+    global BOPTEST, HOUSE, HA, BOOK, LIBRARY, WHATIF, QUEUE, SETTINGS, EXTRAS
     parser = argparse.ArgumentParser(prog="moprecont-replay")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--bind", default="127.0.0.1", choices=["127.0.0.1", "localhost"])
@@ -1083,6 +1113,7 @@ def main(argv=None, ready=None):
     configure(args.data)
     BOOK = HouseBook(RUNTIME)
     HOUSE = HouseRunner(RUNTIME, dict(os.environ, PYTHONPATH=_pythonpath()), BOOK)
+    EXTRAS = extensions.start(RUNTIME, dict(os.environ, PYTHONPATH=_pythonpath()), BOOK)
     HA = HomeAssistant(RUNTIME)
     LIBRARY = Library(args.mcp_data)
     LIBRARY.busy = lambda: {boptest_now().get("run_id")}
@@ -1123,6 +1154,8 @@ def main(argv=None, ready=None):
             stop_replay()
         leave_house()
         HOUSE.stop()
+        for extra in EXTRAS.values():
+            extra.stop()
         WHATIF.close()
         server.server_close()
     return 0
