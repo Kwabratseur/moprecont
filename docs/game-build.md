@@ -74,9 +74,9 @@ leaves every day at 8:00 and is back at 18:00, 30 kWh emptier. The player says f
 
 | Mission | House | Three stars | Plan that wins | Result |
 |---|---|---|---|---|
-| 5.1 Hand over the keys | that of 4.2, the same days | car full, 15 euros cheaper | HeatMind for battery and car, car to 90 % | 17.00 euros (battery by itself 12.03), by hand 12.45 |
-| 5.2 What do you want, anyway? | semi-detached without car and battery, January | all three guests satisfied | Comfort, Cheap, Balance | 3 of 3; three times Balance: 1 |
-| 5.3 Cold on the way, nobody home | the same, cold spell, away from hour 8 to 64 | at most 2.5 h too cold, 3.10 euros cheaper | warm again after 46 hours | 3.34 euros, 2.25 h (40 hours: 2.99; the full 56 hours: 8 h cold) |
+| 5.1 Hand over the keys | that of 4.2, the same days, with dishwasher, washing, dryer and hot water by hand | car full, household in order, 25.20 euros cheaper | HeatMind for battery and car (90 %), dishes 2:00, washing 11:00, dryer 13:00, hot water 4:00 | 25.62 euros (hot water in the middle of the day 24.61; machines in the evening 18.28) |
+| 5.2 What do you want, anyway? | semi-detached without car and battery, January; dishes and washing on a timer | all three guests satisfied | Comfort, Cheap, Balance; hot water 5:00, 1:30, 16:00 | 3 of 3 |
+| 5.3 Cold on the way, nobody home | the same, cold spell, away from hour 8 to 64; at hour 44 they call: home at 56 | at most 0.9° too cold, 2.80 euros cheaper | warm again after 46 hours, after the call after 40 | 2.95 euros, 0.68° (ignoring the call: 1.37° too cold; back after 30 hours: 2.52 euros) |
 
 1. *HeatMind plans for real* (`"smart": true`), every half hour; in the quarters in between it carries out its plan. The player
    only sets what a person sets in HeatMind (`AIMS`): profile, battery, car, and how long everybody is away. The look at the week
@@ -90,11 +90,18 @@ leaves every day at 8:00 and is back at 18:00, 30 kWh emptier. The player says f
    the score has `happy`. A day that is over is fixed.
 5. *5.3*: with "I am away" HeatMind starts to warm up at the moment that was named, not before it. In a heavy house the player has
    to name it about ten hours early. Heating before the return is an improvement for HeatMind itself, not for the game.
-6. *Results vary by some dimes*: every change makes HeatMind plan again. Keep the limits at least 0.15 euros from the players.
-7. *Kept results*: `python -m bench.game --record [mission ...]` plays these missions with all players and writes
+6. *Machines* (`chores`): what HeatMind does not start. `spread()` gives the kWh of a run (hot water loses `loss` per hour that it
+   waits), `start_of()` the hour: a slider `run_<id>` (`run_<id>_<day>`), or `"auto"` in `fixed` for a timer that takes the cheapest
+   hours and does not look at the group. More than `group_kw` together trips the group: the attempt is over. `between`, `after` and
+   the `water_by` of a guest are the rules of the household, counted in `late` and `wait_h`. The simulator does not know the
+   machines: the `Meter` of the game adds them to the bill, HeatMind sees them on the grid sensor, and car and battery make way for
+   them within the main fuse. 5.1 all by hand, 5.2 a timer for dishes and washing, 5.3 nothing left but the plan itself.
+7. *The telephone* (`surprise`): the game stops at hour `at`, and they are home at `back`. HeatMind hears that only from the player.
+8. *Results vary by some dimes*: every change makes HeatMind plan again. Keep the limits at least 0.15 euros from the players.
+9. *Kept results*: `python -m bench.game --record [mission ...]` plays these missions with all players and writes
    `bench/data/game_best.json`; that takes about ten minutes on three processors. The tests read it, and play one day for real to see whether
    HeatMind still steers the same way.
-8. *Time line:* whether the house heats more or less than the neighbours, with below it what battery and car did.
+10. *Time line:* whether the house heats more or less than the neighbours, with below it what battery and car did.
    Views: Choices, Twin, Week. *Cat:* jealous of somebody who looks ahead and does not need petting.
 
 **Which clock.** A mission starts at midnight of the computer it runs on, while the sun of the simulator follows UTC. The results and

@@ -125,7 +125,28 @@ def rule(values, hour):
 
 
 # ------------------------------------------------------------------ the house
-class Store(L.Meter):
+def spread(chore, hour):
+    """The kWh of one run that starts at this hour. Hot water that has to wait for the shower loses some of it on the way."""
+    wait = (chore["by"] - hour - chore["h"]) % 24 if "loss" in chore else 0.0
+    return chore["kw"] * chore["h"] * (1 + chore.get("loss", 0.0) * wait)
+
+
+class Meter(L.Meter):
+    """The meter of a house where machines run that the simulator does not know: ``extra`` W in this quarter. ``room`` is what the main
+    fuse still holds: like the guard of HeatMind the car and then the battery make way for the rest of the house."""
+    extra, room = 0.0, None
+
+    def car(self, want):
+        return super().car(want if self.room is None else min(want, max(0.0, self.room)))
+
+    def battery(self, want):
+        return super().battery(want if self.room is None or want <= 0 else min(want, max(0.0, self.room - self.ev_w)))
+
+    def pay(self, grid_w, price, sell):
+        super().pay(grid_w + self.extra, price, sell)
+
+
+class Store(Meter):
     """The meter of the player's house: the battery follows the rule of this part of the day, the car charges when and as fast as told."""
     rule, car_w = "use", 0.0
 
@@ -186,6 +207,9 @@ class GameHouse(L.LocalHouse):
         self.blown, self.short, self.walked = None, [0.0, 0.0], [0.0, 0.0]      # the quarter in which the fuse blew; kWh missing in the car when it left; kWh it needed on the road and did not have
         if self.drives:
             self.trips = np.full_like(self.trips, float(one["trip_kwh"]))
+        self.chores, self.gone = one.get("chores", []), list(one["gone"]) if one.get("gone") else None      # chapter 5: machines that HeatMind does not start; the hours that everybody is away
+        self.shifted = 0.0                                   # euros by which the player ran the machines at better hours than next door
+        self.tripped = 0                                     # quarters in which the machines asked more of their group than it holds
         self.compared, self.aims, self.temps, self.cops = False, None, [], []
         # chapter 6: what is broken, who was called, where the cat is, and what every sensor told in every quarter
         self.faults = [{**f, "what": f["what"][turn % len(f["what"])] if isinstance(f["what"], list) else f["what"]} for f in one.get("faults", [])]
@@ -198,6 +222,48 @@ class GameHouse(L.LocalHouse):
         if self.smart:
             self.eng._maybe_outlook = lambda cfg, summary: (R.EngineCore if self.values is not None else type(self.eng))._maybe_outlook(self.eng, cfg, summary)     # also in the quarters in between
         self.rows, self.spent, self.dear = [], {"mpc": 0.0, "base": 0.0}, {"mpc": 0.0, "base": 0.0}
+
+    # ------------------------------------------------------------------ chapter 5: machines that somebody has to start
+    def chore_on(self, chore, day):
+        """This machine on this day: hot water has to be there when the guests of that day want it."""
+        guests = self.mission.get("guests") or []
+        return {**chore, "by": guests[day]["water_by"]} if "loss" in chore and day < len(guests) and "water_by" in guests[day] else chore
+
+    def start_of(self, chore, day):
+        """The hour of this day at which the player starts it; "auto" is a timer that takes the cheapest hours it is allowed, and looks no further."""
+        want = self.values.get(f"run_{chore['id']}_{day + 1}", self.values.get(f"run_{chore['id']}"))
+        if want != "auto":
+            return want
+        a, b = chore.get("between", (0, 24))
+        at = self.first + day * DAY
+        cost = lambda h: float(np.mean(self.Y["price"][at + int(h * 4):at + int((h + chore["h"]) * 4)])) * spread(chore, h)
+        return min((h / 2 for h in range(int(a * 2), int((b - chore["h"]) * 2) + 1)), key=cost)
+
+    def machines(self, k):
+        """[id of what runs in this quarter], their W here and next door."""
+        on, mine, theirs, hour = [], 0.0, 0.0, (k - self.first) / 4
+        for one in self.chores:
+            for day in range(-1, self.days):                 # what started yesterday evening may still run
+                chore = self.chore_on(one, max(day, 0))
+                for who, start in enumerate((self.start_of(chore, max(day, 0)), chore["usual"])):
+                    if day * 24 + start >= 0 and 0 <= hour - day * 24 - start < chore["h"]:
+                        w = spread(chore, start) / chore["h"] * 1000
+                        mine, theirs = mine + w * (who == 0), theirs + w * who
+                        on += [chore["id"]] * (who == 0)
+        return on, mine, theirs
+
+    def housework(self):
+        """What went wrong in the household so far: machines that did not fit on their group, that woke people up or that were not done in time."""
+        if not self.chores:
+            return {}
+        late, starts = 0, {c["id"]: [self.start_of(c, d) for d in range(self.days)] for c in self.chores}
+        for c in self.chores:
+            for h in starts[c["id"]]:
+                late += bool("between" in c and not (c["between"][0] <= h and h + c["h"] <= c["between"][1]))
+            if "after" in c:                                 # the dryer waits for the washing machine
+                first = next(q for q in self.chores if q["id"] == c["after"])
+                late += sum(h < w + first["h"] for h, w in zip(starts[c["id"]], starts[first["id"]]))
+        return {"late": late, "tripped": self.tripped}
 
     # ------------------------------------------------------------------ chapter 6: things that break
     def hours(self):
@@ -232,6 +298,10 @@ class GameHouse(L.LocalHouse):
     def _states(self):
         """The sensors as HeatMind reads them, with the faults of this mission."""
         super()._states()
+        if self.chores and self.values is not None and self.realized:      # it sees the machines on the meter of the house, not that they come
+            grid = self.eng.table["sensor.grid_import_power"]
+            grid.state = f"{float(grid.state) + self.machines(self.k)[1]:.0f}"
+            self.eng.set_states(self.eng.table)
         if not self.faults or self.values is None:
             return
         self.tell()
@@ -350,8 +420,8 @@ class GameHouse(L.LocalHouse):
             if value is not None and entity in self.controls:
                 self.controls[entity][0] = value
         if "away_h" in self.values:                         # "we are back in so many hours", told when they leave
-            until = self.first + 4 * (self.mission["gone"][0] + self.values["away_h"])
-            told = self.values["away_h"] and self.mission["gone"][0] <= hours and self.k < until
+            until = self.first + 4 * (self.gone[0] + self.values["away_h"])
+            told = self.values["away_h"] and self.gone[0] <= hours and self.k < until
             self.eng._act["presence_away_until"] = self.start + until * STEP_S if told else 0
         aims = {k: v[0] for k, v in self.controls.items()}
         self.eng.scout, self.aims = self.k % 2 == 1 and aims == self.aims, aims
@@ -519,8 +589,8 @@ class GameHouse(L.LocalHouse):
                 for entity in ("switch.mpc_heating_battery_control", "switch.mpc_heating_ev_control", "switch.mpc_heating_ev_day_sat", "switch.mpc_heating_ev_day_sun"):
                     if entity in self.controls:
                         self.controls[entity][0] = "on"
-            self.mpc = (L.Meter if self.smart else Store)(self.house, self.mpc.soc, ev)
-            self.base = L.Meter({**self.house, "battery_kwh": 0.0, "battery_kw": 0.0}, ev=ev)
+            self.mpc = (Meter if self.smart else Store)(self.house, self.mpc.soc, ev)
+            self.base = Meter({**self.house, "battery_kwh": 0.0, "battery_kw": 0.0}, ev=ev)
         self.temps, self.cops = [{kind: dict(self.realized[kind]["T"]) for kind in self.spent}], []      # from here on, for the board
         clk["t"] = self.now()
         self.plan()
@@ -536,6 +606,14 @@ class GameHouse(L.LocalHouse):
         trip = self.driven(self.k, self.car_home()) if self.drives else 0.0
         cars = (self.mpc, self.base)
         before = [m.ev for m in cars]
+        if self.chores:
+            on, self.mpc.extra, self.base.extra = self.machines(self.k)
+            self.shifted += (self.base.extra - self.mpc.extra) / 4000 * float(self.Y["price"][self.k])
+            if sum(c["kw"] for c in self.chores if c["id"] in on) > self.mission["group_kw"] and self.blown is None:
+                self.blown, self.tripped = len(self.rows), 1
+            if self.smart and self.drives:
+                rest = float(self.Y["base"][self.k]) - float(self.Y["solar"][self.k]) + (self.realized["mpc"]["hp_el_w"] if self.realized else 0.0)
+                self.mpc.room = self.fuse_kw * 950 - rest - self.mpc.extra
         self.advance()
         if trip:                                            # it just left: what was missing?
             left = [ev + m.ev_w * STEP_S / 3.6e6 / m.ev_kwh for ev, m in zip(before, cars)]
@@ -563,12 +641,15 @@ class GameHouse(L.LocalHouse):
         self.plan()
         if self.faults:
             self.notice()
+        call = self.mission.get("surprise")
+        if call and self.hours() == call["at"]:              # the telephone: they come home at another hour
+            self.gone[1], self.halt = call["back"], True
 
     ROWS = ("t", "home", "low", "low_ref", "hp", "hp_ref", "set", "price", "t_out", "cost", "cost_ref", "hour", "soc", "bat", "grid", "grid_ref", "ev", "car")
 
     def somebody(self, t):
         """Is anybody awake and home in this quarter, so that the cold is felt?"""
-        gone = self.mission.get("gone") or (0, 0)            # hours since the start of the mission
+        gone = self.gone or (0, 0)            # hours since the start of the mission
         return any(a <= t.tm_hour < b for a, b in self.home_hours) and not gone[0] <= (self.k - 1 - self.first) / 4 < gone[1]
 
     def _heat(self, kind):
@@ -585,6 +666,9 @@ class GameHouse(L.LocalHouse):
             before = self.rows[i * DAY - 1] if i and day else None
             spent = [day[-1][col(key)] - (before[col(key)] if before else 0.0) if day else 0.0 for key in ("cost", "cost_ref")]
             got["saved_eur"] = round(spent[1] - spent[0], 2)
+            for chore in self.chores:
+                if "water_by" in guest and "loss" in chore:  # hours of waiting for a warm shower
+                    got["wait_h"] = max(0.0, self.start_of(chore, i) + chore["h"] - guest["water_by"])
             out.append({**got, "over": len(day) == DAY, "happy": len(day) == DAY and meets(got, guest["limits"])})
         return out
 
@@ -608,6 +692,8 @@ class GameHouse(L.LocalHouse):
         repairs = {"repair_eur": sum(v["eur"] for v in self.visits) + sum(a.get("eur", 0) for a in self.asked), "wrong": sum(v["found"] != "fault" for v in self.visits),
                    "broken": sum("fixed" not in f and not f.get("cat") for f in self.faults)} if self.faults else {}
         happy = {"happy": sum(g["happy"] for g in guests), **{f"guest_{i + 1}": int(g["happy"]) for i, g in enumerate(guests)}} if guests else {}
+        if self.chores:
+            repairs = {**repairs, **self.housework(), "blown": int(self.blown is not None), "shifted_eur": round(self.shifted, 2)}
         cold = lambda i: sum(bool(r[1] and r[i] < -COLD_K) for r in rows) * STEP_S / 3600.0
         return {"cost": round(cost, 3), "cost_ref": round(ref, 3), "owed": round(owed, 3), "saved_eur": round(ref - cost, 2), "sold_kwh": round(self.mpc.sold if self.bills else 0.0, 2), **self.grid_score(), **happy, **repairs,
                 "saved_pct": round(100 * (ref - cost) / ref, 2) if ref > .01 else 0.0,
@@ -648,6 +734,10 @@ def live(one, values, clk, lang="en", unseen=True, calls=(), turn=0):
     while not house.done:
         while calls and calls[0][0] <= house.hours():
             _, do, what, *when = calls.pop(0)
+            if do == "set":                                  # the player changes the plan on the way
+                house.values = check_values(one, what, house.values)
+                house.replan()
+                continue
             broken = next((f["what"] for f in house.faults if not f.get("cat") and f["what"] != "outside"), None)
             house.call_for(do, broken if what == "broken" else what, *when)
         if house.smart or not unseen:                       # HeatMind plans with what it measured: without it, it plays another game than the page
@@ -720,7 +810,8 @@ def serve(out_dir, lang="en", stdin=sys.stdin, book=None):
             score = house.score()
             now |= {"mission": house.mission["id"], "t": house.now() + house.again, "begin": house.start + house.first * STEP_S, "part": (house.k - house.first) / (house.days * DAY),
                     "values": house.values, "score": score, "stars": stars(house.mission, score) if house.done else None, "hint": hint(house.mission, score) if house.done else None,
-                    "keys": GameHouse.ROWS, "rows": house.rows, "prices": house.day_prices(), "weather": house.weather(), "sun": house.sun(), "fuse_kw": house.fuse_kw if house.drives else None, "guests": house.guests(), "service": house.service(), "outside": None if house.faults and house.seen.get("outside", 0) is None else float(house.Y["t_out"][house.k]), "other": other, "wish": float(np.mean(house.wish))}
+                    "keys": GameHouse.ROWS, "rows": house.rows, "prices": house.day_prices(), "weather": house.weather(), "sun": house.sun(), "fuse_kw": house.fuse_kw if house.drives else None, "guests": house.guests(), "gone": house.gone, "machines": [{"id": c["id"], "starts": [house.start_of(c, d) for d in range(house.days)]} for c in house.chores], "tripped": house.blown if house.tripped else None,
+                    "prices_all": [round(float(v), 4) for v in house.Y["price"][house.first:house.first + house.days * DAY:4]] if house.chores else None, "service": house.service(), "outside": None if house.faults and house.seen.get("outside", 0) is None else float(house.Y["t_out"][house.k]), "other": other, "wish": float(np.mean(house.wish))}
         L.write_json(os.path.join(out_dir, "status.json"), clean(now))
 
     def show():

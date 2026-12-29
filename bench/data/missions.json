@@ -158,10 +158,14 @@
    "home": {"nl": ["Ze zijn thuis, en het is warm. {low} graden tekort. HeatMind krijgt de eer. Ik lag erbij."], "en": ["They're home, and it's warm. {low} degrees short. HeatMind gets the credit. I was right there."]},
    "broke": {"nl": ["Hier ging {room} stuk. Ik heb een alibi.", "{room}, op dit moment. Vanaf hier klopt het getal niet meer."], "en": ["This is where {room} broke. I have an alibi.", "{room}, at this moment. From here on the number is wrong."]},
    "lay": {"nl": ["Hier ging ik liggen. Er is geen wet tegen liggen."], "en": ["This is where I lay down. There is no law against lying down."]},
-   "mended": {"nl": ["De monteur in {room}. {eur}. Het rook er dagen naar vooruitgang."], "en": ["The mechanic in {room}. {eur}. It smelled of progress for days."]}
+   "mended": {"nl": ["De monteur in {room}. {eur}. Het rook er dagen naar vooruitgang."], "en": ["The mechanic in {room}. {eur}. It smelled of progress for days."]},
+   "trip": {"nl": ["{load} kW op een groep van {group}. Klik. De vaat bleef vies. De kat ook, maar uit principe."], "en": ["{load} kW on a group of {group}. Click. The dishes stayed dirty. So did the cat, on principle."]},
+   "phone": {"nl": ["Hier ging de telefoon. Ik nam niet op. Ik neem nooit op."], "en": ["This is when the telephone rang. I didn't answer. I never do."]}
   },
   "aiopen": {"nl": ["Ik heb {n} kwartieren bekeken, en bij {asleep} geslapen.", "Ik heb {n} kwartieren nageteld. En één vogel.", "Analyse klaar. Duur: één dutje."], "en": ["I went over {n} quarters, and slept through {asleep}.", "I counted {n} quarters. And one bird.", "Analysis complete. Duration: one nap."]},
   "ai": [
+   {"if": {"tripped_min": 1}, "nl": ["De keukengroep lag eruit. {group} kW, meer zit er niet in. Bij mij ook niet.", "Alles tegelijk aan. Alles tegelijk uit. Dat noem ik dan weer efficiënt."], "en": ["The kitchen group tripped. {group} kW, there is no more in it. Nor in me.", "Everything on at once. Everything off at once. That I do call efficient."]},
+   {"if": {"chores_min": 1, "late_min": 1}, "nl": ["{late} keer liep het huishouden mis. Ik houd dat bij voor de verjaardag.", "Goedkoop, maar {late} keer ging het mis met was of water."], "en": ["The household went wrong {late} time(s). I'm saving that for the birthday.", "Cheap, but washing or water went wrong {late} time(s)."]},
    {"if": {"service_min": 1, "wrong_min": 1}, "nl": ["{wrong} keer een monteur voor niets. Ik doe dat werk gratis, en met meer haar.", "{eur} aan monteurs. Eén ervan kwam voor de gezelligheid."], "en": ["{wrong} time(s) a mechanic for nothing. I do that job for free, and with more hair.", "{eur} on mechanics. One of them came for the company."]},
    {"if": {"service_min": 1, "broken_min": 1, "stars_max": 2}, "nl": ["Er is nog iets stuk. Wij noemen dat hier sfeer.", "Nog steeds kapot. {cold} uur kou. Ik heb het bijgehouden op de bank."], "en": ["Something is still broken. Around here we call that atmosphere.", "Still broken. {cold} hours of cold. I kept count on the sofa."]},
    {"if": {"service_min": 1, "stars_min": 3}, "nl": ["Goed gebeld, op het goede moment. Voor {eur}. Ik had het voor een blikje gedaan.", "Alles heel, {cold} uur kou. Ik pas mijn dreigbrief aan."], "en": ["The right call at the right moment. For {eur}. I'd have done it for a tin.", "All mended, {cold} hours of cold. I'm revising my threatening letter."]},
@@ -239,7 +243,14 @@
    "cat": {"nl": ["De monteur tilde mij op en zei: hier ligt een kat. {eur}. Voor die kennis.", "Aan {room} mankeert niets. Er lag iemand tegenaan. Laten we het daarbij houden."], "en": ["The mechanic lifted me and said: there is a cat here. {eur}. For that insight.", "Nothing wrong with {room}. Somebody was lying against it. Let's leave it at that."]},
    "sent": {"nl": ["Naar {room}? Lopend? Goed. Reken op een uur.", "Ik ga al. Ik ga al. Er liggen drie zonnevlekken op de route."], "en": ["To {room}? On foot? Fine. Give me an hour.", "I'm going. I'm going. There are three patches of sun on the way."]},
    "called": {"nl": ["Een monteur. Ik ga onder het bed liggen.", "Er komt een vreemde met een koffer. Ik houd mijn koffer ook klaar."], "en": ["A mechanic. I'll be under the bed.", "A stranger with a case is coming. I'm keeping my own case packed."]}
-  }
+  },
+  "phone": {"nl": ["De telefoon. Ze komen eerder: {back}. HeatMind heeft geen oren. Ik wel, maar ik zeg niks.", "Er is gebeld. {back} staan ze voor de deur. Iemand moet dat aan de computer vertellen."], "en": ["The telephone. They're coming earlier: {back}. HeatMind has no ears. I do, but I'm not telling.", "They called. {back} they'll be at the door. Somebody should tell the computer."]},
+  "runs": [
+   {"if": {"over_min": 1}, "nl": ["Boiler en droger op één groep. Ik ga vast in het donker zitten.", "Dat past niet. Ik weet alles van dingen die niet passen. Ik ben ooit in een theepot gekropen."], "en": ["Hot water and dryer on one group. I'll go and sit in the dark already.", "That won't fit. I know all about things that don't fit. I once climbed into a teapot."]},
+   {"if": {"wrong_min": 1}, "nl": ["Er klopt iets niet onder het planbord. Ik lees het niet voor.", "Nat wasgoed, koud water. Welkom in mijn jeugd."], "en": ["Something is off below the planner. I won't read it to you.", "Wet laundry, cold water. Welcome to my childhood."]},
+   {"if": {"dear_min": 1}, "nl": ["Wassen als stroom het duurst is. Schoon, arm en tevreden.", "Dure uren. Ik was mij gewoon met mijn tong. Kost niets."], "en": ["Washing when power is dearest. Clean, poor and content.", "Dear hours. I just use my tongue. Costs nothing."]},
+   {"if": {}, "nl": ["Dat past. Zet je de droger wel aan als ik er níét in lig?", "Een mens met een wasrooster. HeatMind doet de auto en jij de sokken."], "en": ["That fits. You will check that I'm not in the dryer?", "A human with a laundry schedule. HeatMind does the car and you do the socks."]}
+  ]
  },
  "chapters": [
   {
@@ -598,24 +609,37 @@
      "controls": {
       "battery_on": {"kind": "choice", "options": ["off", "on"], "start": "off"},
       "car_on": {"kind": "choice", "options": ["off", "on"], "start": "off"},
-      "car_pct": {"min": 50, "max": 100, "step": 5, "start": 60}
+      "car_pct": {"min": 50, "max": 100, "step": 5, "start": 60},
+      "run_dish": {"min": 0, "max": 21, "step": 0.5, "start": 0},
+      "run_wash": {"min": 0, "max": 21, "step": 0.5, "start": 17},
+      "run_dry": {"min": 0, "max": 21, "step": 0.5, "start": 19},
+      "run_boiler": {"min": 0, "max": 21, "step": 0.5, "start": 17}
      },
-     "limits": [{"short_kwh_max": 0.5, "saved_eur_min": 6}, {"short_kwh_max": 0.5, "saved_eur_min": 10}, {"short_kwh_max": 0.5, "saved_eur_min": 15}],
+     "limits": [{"short_kwh_max": 0.5, "saved_eur_min": 14}, {"short_kwh_max": 0.5, "late_max": 0, "saved_eur_min": 21}, {"short_kwh_max": 0.5, "late_max": 0, "saved_eur_min": 25.2}],
      "reward": "keuzes",
      "players": {
-      "good": {"battery_on": "on", "car_on": "on", "car_pct": 90},
-      "mistake": {"battery_on": "on", "car_on": "on", "car_pct": 70},
-      "careful": {"battery_on": "off", "car_on": "on", "car_pct": 90}
+      "good": {"battery_on": "on", "car_on": "on", "car_pct": 90, "run_dish": 2, "run_wash": 11, "run_dry": 13, "run_boiler": 4},
+      "mistake": {"battery_on": "on", "car_on": "on", "car_pct": 90, "run_dish": 3, "run_wash": 11, "run_dry": 13, "run_boiler": 3},
+      "careful": {"battery_on": "on", "car_on": "on", "car_pct": 90, "run_dish": 2, "run_wash": 10, "run_dry": 15, "run_boiler": 12}
      },
      "title": {"nl": "Geef de sleutels", "en": "Hand over the keys"},
-     "idea": {"nl": "Hij plant de dag. Jij zegt wat hij mag.", "en": "It plans the day. You say what it may do."},
-     "story": {"nl": "Zelfde huis, zelfde dagen als bij de zekering, maar nu denkt HeatMind. Hij kent de prijzen en het weer van morgen. Hij kent mij niet. Zeg wat hij mag bedienen, en hoe vol de auto moet zijn: hij rijdt elke dag 30 kWh en komt leeg thuis.", "en": "Same house, same days as with the fuse, but now HeatMind does the thinking. It knows tomorrow's prices and weather. It does not know me. Say what it may control, and how full the car must be: it drives 30 kWh every day and comes home empty."},
+     "idea": {"nl": "Hij plant de auto. Jij doet de was.", "en": "It plans the car. You do the laundry."},
+     "story": {"nl": "Zelfde dagen als bij de zekering, maar nu regelt HeatMind de verwarming, en de batterij en de auto als jij dat goedvindt. De auto rijdt elke dag 30 kWh. Vaatwasser, was, droger en warm water start je zelf, elke dag op dezelfde tijd. Ze hangen samen op één keukengroep. Eerst wassen, dan drogen. De buren doen alles om vijf uur, op een zwaardere groep. Met een zwaardere rekening.", "en": "Same days as with the fuse, but now HeatMind runs the heating, and the battery and the car if you let it. The car drives 30 kWh every day. Dishwasher, washing, dryer and hot water you start yourself, at the same time every day. Together they hang on one kitchen group. Wash first, then dry. The neighbours do it all at five, on a heavier group. With a heavier bill."},
      "hints": [
-      {"if": {"short_kwh_min": 0.6}, "nl": "HeatMind laadt precies tot waar jij zegt. Voor 30 kWh rijden moet de auto tot 90%.", "en": "HeatMind charges exactly as far as you say. For 30 kWh of driving the car has to reach 90%."},
-      {"if": {"saved_eur_max": 9.99}, "nl": "De auto is het grootste apparaat in huis. Zolang hij vanzelf laadt, laadt hij in het duurste uur.", "en": "The car is the largest appliance in the house. As long as it charges by itself, it charges in the dearest hour."},
-      {"if": {}, "nl": "HeatMind kan pas schuiven met wat hij mag bedienen. Er staat nog iets op vanzelf.", "en": "HeatMind can only shift what it may control. Something is still doing things by itself."}
+      {"if": {"tripped_min": 1}, "nl": "Te veel tegelijk op de keukengroep. Kijk naar het rood in het planbord: de boiler past naast niets.", "en": "Too much at once on the kitchen group. Look for red in the planner: the hot water fits next to nothing."},
+      {"if": {"short_kwh_min": 0.51}, "nl": "De auto kwam te kort. HeatMind laadt precies zo vol als je zegt. Zeg meer.", "en": "The car fell short. HeatMind charges exactly as far as you say. Say more."},
+      {"if": {"late_min": 1}, "nl": "Er ging iets mis in het huishouden. Onder het planbord staat wat.", "en": "Something went wrong in the household. Below the planner it says what."},
+      {"if": {"saved_eur_max": 20.99}, "nl": "Zet HeatMind op batterij en auto, en haal je eigen machines uit de avond. Daar zijn de staven het hoogst.", "en": "Give HeatMind the battery and the car, and take your own machines out of the evening. That is where the bars are highest."},
+      {"if": {}, "nl": "Bijna. De droger en de boiler zijn de grote verbruikers. Wie van de twee verdient de goedkoopste uren? Water dat lang wacht, koelt af.", "en": "Nearly. The dryer and the hot water are the big ones. Which of the two deserves the cheapest hours? Water that waits long cools down."}
      ],
-     "learned": {"nl": "HeatMind verdeelt auto, batterij en verwarming samen over de goedkope uren. Dat gaat beter dan met de hand, maar het doel moet van jou komen.", "en": "HeatMind spreads car, battery and heating over the cheap hours together. That works better than by hand, but the goal has to come from you."}
+     "learned": {"nl": "HeatMind schuift met wat hij kan bedienen. De rest van het huis blijft handwerk, en dat is ruim een kwart van het verschil. Eén goedkoop uur kun je maar één keer gebruiken: het grootste apparaat gaat voor, tenzij het wachten kost.", "en": "HeatMind shifts what it can control. The rest of the house stays manual work, and that is over a quarter of the difference. A cheap hour can be used only once: the largest appliance goes first, unless waiting costs something."},
+     "chores": [
+      {"id": "dish", "kw": 1.2, "h": 1.5, "usual": 0, "between": [0, 7]},
+      {"id": "wash", "kw": 1.0, "h": 2, "usual": 17, "between": [7, 23]},
+      {"id": "dry", "kw": 2.4, "h": 2.5, "usual": 19, "between": [7, 23], "after": "wash"},
+      {"id": "boiler", "kw": 3, "h": 3, "usual": 17, "by": 7, "loss": 0.02}
+     ],
+     "group_kw": 3.68
     },
     {
      "id": "5.2",
@@ -624,51 +648,65 @@
      "month": 1,
      "days": 3,
      "smart": true,
-     "fixed": {},
+     "fixed": {"run_dish": "auto", "run_wash": "auto"},
      "controls": {
       "profile_1": {"kind": "choice", "options": ["Comfort", "Balans", "Zuinig", "Goedkoop"], "start": "Balans"},
       "profile_2": {"kind": "choice", "options": ["Comfort", "Balans", "Zuinig", "Goedkoop"], "start": "Balans"},
-      "profile_3": {"kind": "choice", "options": ["Comfort", "Balans", "Zuinig", "Goedkoop"], "start": "Balans"}
+      "profile_3": {"kind": "choice", "options": ["Comfort", "Balans", "Zuinig", "Goedkoop"], "start": "Balans"},
+      "run_boiler_1": {"min": 0, "max": 21, "step": 0.5, "start": 5},
+      "run_boiler_2": {"min": 0, "max": 21, "step": 0.5, "start": 5},
+      "run_boiler_3": {"min": 0, "max": 21, "step": 0.5, "start": 5}
      },
      "guests": [
       {
        "name": {"nl": "Dag 1: oma", "en": "Day 1: Grandma"},
-       "wants": {"nl": "Nooit meer dan een halve graad te koud.", "en": "Never more than half a degree too cold."},
-       "limits": {"coldest_min": -0.5},
+       "wants": {"nl": "Een warm bad om 8:00, en nooit meer dan een halve graad te koud.", "en": "A warm bath at 8:00, and never more than half a degree too cold."},
+       "limits": {"coldest_min": -0.5, "wait_h_max": 0},
        "good": {"nl": "Lekker warm, jongen. En wat een lieve kat.", "en": "Lovely and warm, dear. And such a sweet cat."},
-       "bad": {"nl": "Ik heb mijn jas aangehouden. En de kat ook.", "en": "I kept my coat on. And the cat on top of it."}
+       "bad": {"nl": "Het was koud, of het bad was het. De kat keek me begrijpend aan.", "en": "It was cold, or the bath was. The cat gave me an understanding look."},
+       "water_by": 8
       },
       {
        "name": {"nl": "Dag 2: studenten", "en": "Day 2: students"},
-       "wants": {"nl": "Minstens € 1,25 goedkoper dan de buren. Truien hebben ze.", "en": "At least €1.25 cheaper than the neighbours. They own jumpers."},
-       "limits": {"saved_eur_min": 1.25},
+       "wants": {"nl": "Douchen om 12:00, want eerder zijn ze niet wakker. Minstens € 5,50 goedkoper dan de buren.", "en": "A shower at 12:00, they are not awake before that. At least €5.50 cheaper than the neighbours."},
+       "limits": {"saved_eur_min": 5.5, "wait_h_max": 0},
        "good": {"nl": "Koud? Nee joh, goedkoop!", "en": "Cold? No way, cheap!"},
-       "bad": {"nl": "Voor dat geld hadden we pizza.", "en": "That money could have been pizza."}
+       "bad": {"nl": "Voor dat geld hadden we pizza.", "en": "That money could have been pizza."},
+       "water_by": 12
       },
       {
        "name": {"nl": "Dag 3: een gezin", "en": "Day 3: a family"},
-       "wants": {"nl": "Hoogstens 0,75° te koud, en minstens € 0,80 goedkoper.", "en": "At most 0.75° too cold, and at least €0.80 cheaper."},
-       "limits": {"coldest_min": -0.75, "saved_eur_min": 0.8},
+       "wants": {"nl": "De kinderen in bad om 19:00. Hoogstens 0,75° te koud, en minstens € 4,90 goedkoper.", "en": "The children in the bath at 19:00. At most 0.75° too cold, and at least €4.90 cheaper."},
+       "limits": {"coldest_min": -0.75, "saved_eur_min": 4.9, "wait_h_max": 0},
        "good": {"nl": "Prima huis. De kinderen willen de kat meenemen.", "en": "Fine house. The children want to take the cat."},
-       "bad": {"nl": "Het kon warmer of goedkoper. Wij schrijven een recensie.", "en": "It could have been warmer or cheaper. We are writing a review."}
+       "bad": {"nl": "Het kon warmer of goedkoper. Wij schrijven een recensie.", "en": "It could have been warmer or cheaper. We are writing a review."},
+       "water_by": 19
       }
      ],
      "limits": [{"happy_min": 1}, {"happy_min": 2}, {"happy_min": 3}],
      "reward": "tweeling",
      "players": {
-      "good": {"profile_1": "Comfort", "profile_2": "Goedkoop", "profile_3": "Balans"},
-      "mistake": {"profile_1": "Goedkoop", "profile_2": "Comfort", "profile_3": "Balans"},
-      "careful": {"profile_1": "Comfort", "profile_2": "Balans", "profile_3": "Balans"}
+      "good": {"profile_1": "Comfort", "profile_2": "Goedkoop", "profile_3": "Balans", "run_boiler_1": 5, "run_boiler_2": 1.5, "run_boiler_3": 16},
+      "mistake": {"profile_1": "Comfort", "profile_2": "Goedkoop", "profile_3": "Balans", "run_boiler_1": 5, "run_boiler_2": 1.5, "run_boiler_3": 13},
+      "careful": {"profile_1": "Comfort", "profile_2": "Goedkoop", "profile_3": "Balans", "run_boiler_1": 5, "run_boiler_2": 1.5, "run_boiler_3": 9}
      },
      "title": {"nl": "Wat wil je eigenlijk?", "en": "What do you want, anyway?"},
-     "idea": {"nl": "Hetzelfde huis, elke dag andere gasten.", "en": "The same house, other guests every day."},
-     "story": {"nl": "Een vakantiehuis met HeatMind. Elke dag komen er andere mensen, en ze willen allemaal iets anders. Kies per dag een profiel. Ik blijf, ik ben inbegrepen. Mijn wensen staan niet op de lijst. Dat is al gemeld.", "en": "A holiday home with HeatMind. Every day other people arrive, and they all want something else. Choose a profile for each day. I stay, I come with the house. My wishes are not on the list. This has been reported."},
+     "idea": {"nl": "Elke dag andere gasten. En allemaal willen ze onder de douche.", "en": "Other guests every day. And they all want a shower."},
+     "story": {"nl": "Een vakantiehuis met HeatMind. De vaat en de was starten nu vanzelf in de goedkoopste uren: dat is een regeling, en die kijkt niet of er nog plaats is op de groep. Het warme water doe je zelf. Kies per dag een profiel en een tijd voor de boiler. Je mag onderweg bijsturen. Mijn wensen staan niet op de lijst. Dat is al gemeld.", "en": "A holiday home with HeatMind. Dishes and washing now start by themselves in the cheapest hours: that is a timer, and it does not look whether the group has room left. The hot water is up to you. Choose a profile and a time for the hot water for every day. You may adjust on the way. My wishes are not on the list. This has been reported."},
      "hints": [
-      {"if": {"guest_1_max": 0}, "nl": "Oma had het koud. Comfort houdt de kamers het dichtst bij de wens.", "en": "Grandma was cold. Comfort keeps the rooms closest to the wish."},
-      {"if": {"guest_2_max": 0}, "nl": "De studenten betaalden te veel. Voor hen mag HeatMind de kamers verder laten zakken.", "en": "The students paid too much. For them HeatMind may let the rooms drop further."},
-      {"if": {}, "nl": "Het gezin zit ertussenin: niet het warmste en niet het goedkoopste profiel.", "en": "The family is in between: neither the warmest nor the cheapest profile."}
+      {"if": {"tripped_min": 1}, "nl": "De regeling had de groep al vol, en toen kwam jouw boiler erbij. Zoek een gat naast de was en de vaat.", "en": "The timer had filled the group already, and then your hot water came on top. Find a gap next to the washing and the dishes."},
+      {"if": {"guest_1_max": 0}, "nl": "Oma wil geen besparing. Ze wil Comfort, en om 8:00 een warm bad.", "en": "Grandma doesn't want savings. She wants Comfort, and a warm bath at 8:00."},
+      {"if": {"guest_2_max": 0}, "nl": "De studenten rekenen. Zuinig stoken alleen is niet genoeg: ook het water moet in de goedkoopste vrije uren.", "en": "The students do the sums. Frugal heating alone is not enough: the water has to go in the cheapest free hours too."},
+      {"if": {"guest_3_max": 0}, "nl": "Het gezin wil warmte én geld. Balans, en water dat niet uren staat af te koelen voor het bad.", "en": "The family wants warmth and money. Balance, and water that does not stand cooling for hours before the bath."},
+      {"if": {}, "nl": "Lees nog eens wat elke gast wil: warm, goedkoop, en wanneer het water.", "en": "Read once more what every guest wants: warm, cheap, and when the water."}
      ],
-     "learned": {"nl": "Er is geen beste stand, alleen een stand die past bij wie er woont. Een profiel zegt hoeveel kou een euro waard is.", "en": "There is no best setting, only one that suits the people who live there. A profile says how much cold a euro is worth."}
+     "learned": {"nl": "Een regeling die alleen naar de prijs kijkt, zit je in de weg zodra er iets naast moet. HeatMind krijgt een doel per gast, en jij puzzelt het warme water ertussen. Hoe later het water klaar mag zijn, hoe minder je verliest.", "en": "A timer that looks only at the price gets in your way as soon as something has to run beside it. HeatMind gets a goal for every guest, and you puzzle the hot water in between. The later the water may be ready, the less you lose."},
+     "chores": [
+      {"id": "dish", "kw": 1.2, "h": 1.5, "usual": 0, "between": [0, 7]},
+      {"id": "wash", "kw": 2.0, "h": 4, "usual": 17, "between": [7, 23]},
+      {"id": "boiler", "kw": 3, "h": 3, "usual": 17, "by": 7, "loss": 0.02}
+     ],
+     "group_kw": 3.68
     },
     {
      "id": "5.3",
@@ -681,18 +719,20 @@
      "smart": true,
      "fixed": {"profile": "Balans"},
      "controls": {"away_h": {"min": 0, "max": 64, "step": 2, "start": 0}, "away_k": {"min": 1, "max": 8, "step": 1, "start": 5}},
-     "limits": [{"cold_h_max": 4, "saved_eur_min": 2.4}, {"cold_h_max": 3, "saved_eur_min": 2.6}, {"cold_h_max": 2.5, "saved_eur_min": 3.1}],
+     "limits": [{"coldest_min": -2, "saved_eur_min": 2.25}, {"coldest_min": -1, "saved_eur_min": 2.25}, {"coldest_min": -0.9, "saved_eur_min": 2.8}],
      "reward": "week",
-     "players": {"good": {"away_h": 46, "away_k": 5}, "mistake": {"away_h": 56, "away_k": 5}, "careful": {"away_h": 40, "away_k": 5}},
+     "players": {"good": {"away_h": 46, "away_k": 5}, "mistake": {"away_h": 46, "away_k": 5}, "careful": {"away_h": 30, "away_k": 5}},
      "title": {"nl": "Kou op komst, niemand thuis", "en": "Cold on the way, nobody home"},
-     "idea": {"nl": "Een leeg huis mag koud zijn. Tot je thuiskomt.", "en": "An empty house may be cold. Until you come home."},
-     "story": {"nl": "Ze gaan een lang weekend weg: de eerste dag om 8:00 de deur uit, de derde dag om 16:00 thuis. Het gaat vriezen. Ik blijf hier, met HeatMind. Zeg hem tot wanneer het koeler mag, en hoeveel. Hij begint pas te warmen op het moment dat jij noemt.", "en": "They are going away for a long weekend: out of the door at 8:00 on the first day, home at 16:00 on the third. It is going to freeze. I stay here, with HeatMind. Tell it until when it may be cooler, and by how much. It only starts to warm up at the moment you name."},
+     "idea": {"nl": "Een leeg huis mag koud zijn. Tot de telefoon gaat.", "en": "An empty house may be cold. Until the telephone rings."},
+     "story": {"nl": "Ze gaan een lang weekend weg: de eerste dag om 8:00 de deur uit, de derde dag om 16:00 thuis. Dat is het plan. Het gaat vriezen. Was, vaat en warm water regelt een regeling, die staan uit. Zeg HeatMind tot wanneer het koeler mag, en hoeveel. Houd er rekening mee dat mensen van gedachten veranderen. Ik zou ook niet zo lang zonder mij kunnen.", "en": "They are going away for a long weekend: out of the door at 8:00 on the first day, home at 16:00 on the third. That is the plan. It is going to freeze. Washing, dishes and hot water have their own timer, and are off. Tell HeatMind until when it may be cooler, and by how much. Bear in mind that people change their minds. I couldn't be without me that long either."},
      "hints": [
-      {"if": {"cold_h_min": 2.51}, "nl": "Het huis was nog koud toen ze thuiskwamen. Zware muren hebben uren nodig: laat het eerder weer warm worden.", "en": "The house was still cold when they came home. Heavy walls need hours: let it warm up earlier."},
-      {"if": {"saved_eur_max": 2.39}, "nl": "Er werd een leeg huis verwarmd. Zeg dat je weg bent, dan mag het koeler.", "en": "An empty house was being heated. Say that you are away, then it may be cooler."},
-      {"if": {}, "nl": "Bijna. Zoek de grens: zo lang mogelijk koel, en toch net warm bij thuiskomst.", "en": "Nearly. Look for the edge: cool for as long as possible, and still just warm when they come home."}
+      {"if": {"coldest_max": -0.91}, "nl": "Ze belden dat ze eerder kwamen. HeatMind hoort dat niet: verschuif het moment meteen als het spel stopt.", "en": "They called to say they were coming earlier. HeatMind doesn't hear that: move the moment as soon as the game stops."},
+      {"if": {"saved_eur_max": 2.19}, "nl": "Er werd een leeg huis verwarmd. Zeg dat je weg bent, dan mag het koeler.", "en": "An empty house was being heated. Say that you are away, then it may be cooler."},
+      {"if": {}, "nl": "Bijna. Hoe dieper het huis zakt, hoe langer de weg terug. Kies een daling die je in een halve dag inhaalt.", "en": "Nearly. The deeper the house sinks, the longer the way back. Choose a drop you can make up for in half a day."}
      ],
-     "learned": {"nl": "Afwezig is de makkelijkste besparing die er is, als je op tijd zegt wanneer je terug bent. Een zwaar huis en vorst vragen om een halve dag voorsprong.", "en": "Being away is the easiest saving there is, if you say in time when you are back. A heavy house and frost ask for half a day's head start."}
+     "learned": {"nl": "Een planner is zo goed als wat hij weet. Hoe koeler je het huis laat worden, hoe meer je spaart en hoe minder ruimte je hebt als het plan verandert. Thuis kan een telefoon als aanwezigheidssensor dat doorgeven.", "en": "A planner is as good as what it knows. The cooler you let the house become, the more you save and the less room you have when the plan changes. At home a phone can pass that on as a presence sensor."},
+     "surprise": {"at": 44, "back": 56},
+     "calls": {"good": [[44, "set", {"away_h": 40}]]}
     }
    ]
   },

@@ -359,7 +359,8 @@ def test_nobody_feels_the_cold_while_everybody_is_away():
 
 def test_choices_are_checked():
     one = game.mission("5.2", BOOK)
-    assert game.check_values(one, {"profile_2": "Goedkoop"}) == {"profile_1": "Balans", "profile_2": "Goedkoop", "profile_3": "Balans"}
+    assert game.check_values(one, {"profile_2": "Goedkoop"}) == {"profile_1": "Balans", "profile_2": "Goedkoop", "profile_3": "Balans",
+                                                                      "run_boiler_1": 5, "run_boiler_2": 5, "run_boiler_3": 5, "run_dish": "auto", "run_wash": "auto"}
     for bad in ("Warm", 1, None, ["Balans"]):
         with pytest.raises(game.GameError):
             game.check_values(one, {"profile_1": bad})
@@ -385,6 +386,46 @@ def test_the_board_shows_the_whole_mission():
             assert set(doc["zones"][0]["T_plan"][1:]) == {None} and None not in doc["zones"][0]["sp_plan"]
             assert doc["battery"]["plan_t0"] + 3600 * len(doc["battery"]["plan"]["grid_w"]) == begin + 72 * 3600
             assert doc["past"]["P"][:lived] == [r[house.ROWS.index("hp")] for r in house.rows]
+
+
+# ------------------------------------------------------------------ chapter 5: machines that HeatMind does not start
+def test_the_kitchen_group_and_the_order_of_things():
+    one = {**game.mission("5.1", BOOK), "smart": False, "days": 2, "fixed": {}}
+    good = {k: v for k, v in one["players"]["good"].items() if k.startswith("run_")}
+    house = game.GameHouse(one)
+    house.first, house.values = house.k, game.check_values(one, good)
+    assert house.housework() == {"late": 0, "tripped": 0}
+    ids, mine, theirs = house.machines(house.k + 4 * 4)                                                                # 4:00: only the hot water, a little more because it waits until 7:00
+    assert ids == ["boiler"] and mine == pytest.approx(3000) and theirs == 0
+    assert house.machines(house.k + 13 * 4)[0] == ["dry"] and house.machines(house.k + 17 * 4)[2] > 3500               # next door everything in the evening
+    warm, cold = (game.spread(one["chores"][3], h) for h in (4, 12))
+    assert warm == pytest.approx(9) and cold == pytest.approx(9 * 1.32)
+    for change, late in (({"run_dry": 12}, 2), ({"run_dish": 6}, 2), ({"run_wash": 21, "run_dry": 21}, 2 + 2)):
+        house.values = game.check_values(one, {**good, **change})
+        assert house.housework()["late"] == late, change
+    house.values = game.check_values(one, {**good, "run_boiler": 2})
+    on = house.machines(house.k + 2 * 4)[0]
+    assert sorted(on) == ["boiler", "dish"] and sum(c["kw"] for c in one["chores"] if c["id"] in on) > one["group_kw"]
+
+
+def test_a_group_that_trips_ends_the_attempt():
+    one = {**game.mission("5.2", BOOK), "smart": False, "days": 1}
+    one["guests"] = one["guests"][:1]
+    score, stars, house = game.play(one, {"run_boiler_1": 3})
+    assert score["blown"] == score["tripped"] == 1 and stars == 0 and house.blown == 14 and len(house.rows) == 16      # the dishes start at 3:30 by themselves
+    score, _, house = game.play(one, {"run_boiler_1": 6})
+    price = house.Y["price"][house.first:]
+    euro = lambda c, h: sum(price[int((h + q / 4) * 4)] for q in range(int(c["h"] * 4))) / 4 / c["h"] * game.spread(c, h)
+    ones = [house.chore_on(c, 0) for c in house.chores]
+    assert score["shifted_eur"] == pytest.approx(sum(euro(c, c["usual"]) - euro(c, house.start_of(c, 0)) for c in ones), abs=.006)
+    assert not score["blown"] and house.guests()[0]["wait_h"] == 1 and not house.guests()[0]["happy"]                  # the bath is ready at 9:00
+
+
+def test_they_come_home_early():
+    one = {**game.mission("5.3", BOOK), "smart": False, "days": 1, "gone": [2, 20], "surprise": {"at": 10, "back": 12}, "controls": {}, "fixed": {}}
+    _, _, house = game.play(one, {})
+    home = [r[1] for r in house.rows]
+    assert house.gone == [2, 12] and house.mission["gone"] == [2, 20] and not any(home[7 * 4:12 * 4]) and all(home[12 * 4:20 * 4])
 
 
 # ------------------------------------------------------------------ chapter 6: things that break
