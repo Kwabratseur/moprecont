@@ -157,6 +157,9 @@ def test_the_whole_app_explains_itself(lab):
     board.evaluate("() => { const t = document.getElementById('sp-tempo'); t.value = 4; t.dispatchEvent(new Event('input')); document.getElementById('sp-go').click(); }")
     game.wait_for_selector("#uitslag:not([hidden])", timeout=90000)
     lab.look(game)
+    game.click("#sp-huis")                                                                    # and back through the house
+    board.wait_for_selector(".sp-moment")
+    assert page.evaluate(f"() => LAB.shown(document).filter(([d]) => d.getElementById('sp-go')).flatMap(([d]) => ({unknown})(d))") == []
 
     what_if = lab.open("whatif", "/app/whatif", "#voet button")
     lab.look(what_if)

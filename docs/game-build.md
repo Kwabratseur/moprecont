@@ -18,6 +18,15 @@ one for the obvious mistake), when every field explains itself in both languages
 **The recipe for a mission:** measure first (`python -m bench.game --try 1.1 night_to=3`), pick limits with room on both sides, write the texts,
 add the players, then play it. When two missions have the same answer, one of them changes: that happened to 1.2.
 
+## Looking back and KatAI (built, holds for every chapter)
+
+1. After an attempt the player moves through the days in the house itself: drag the time line, play the days again, or go to a moment that
+   matters (coldest, dearest hour, heating back on). Everything left and right of the line is measured: `GameHouse.review()` puts the lived
+   quarters in the file the Diorama reads (`review.json`), one per two days.
+2. "KatAI" is Grumbles going over the quarters: a rule per kind of mistake in `cat.ai` of `missions.json`, first match wins. No language model.
+   The sums are right, the tone is his. A new chapter adds its own rules and moments (`cat.spots`).
+3. He compares with the attempt before, and has something to say about pausing, the pace and doing nothing.
+
 ## Chapter 2: electricity has a price (built)
 
 1. The player paints the 24 hours of the day on bars of its price: warmer, cooler or as usual (`hours`). From 2.2 on also by how many degrees

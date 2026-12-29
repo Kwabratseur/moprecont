@@ -2,9 +2,59 @@
  "cat": {
   "name": {"nl": "Mopper", "en": "Grumbles"},
   "intro": {"nl": "Ik ben Mopper. Ik woon hier. Jij blijkbaar ook. Van mij mag je aan de thermostaat zitten, zolang ik er niets van merk.", "en": "I'm Grumbles. I live here. Apparently so do you. You may touch the thermostat, as long as I don't notice."},
-  "map": {"nl": ["Acht hoofdstukken. Voor een thermostaat. Ik kan een deur openen door ernaar te kijken.", "Kies maar iets. Ik vind er toch wel wat van.", "Sterren verzamelen. Vroeger vingen we muizen.", "Ik heb al deze missies al gewonnen. Liggend.", "Het weerbericht klopt hier altijd. Zo weet je dat het een spel is.", "Je mag ook gewoon niets doen. Ik doe dat al jaren, met uitstekende resultaten."], "en": ["Eight chapters. For a thermostat. I open doors by staring at them.", "Pick one. I'll disapprove either way.", "Collecting stars. We used to catch mice.", "I have already won all of these. Lying down.", "The forecast is always right here. That's how you know it's a game.", "You could also do nothing. I've done it for years, with excellent results."]},
-  "poke": {"nl": ["Niet aaien. Verwarmen.", "Dat was mijn rug. Die was net warm.", "Raak me nog eens aan en ik ga op je toetsenbord liggen.", "Ik spin niet. Dat is de warmtepomp.", "Eén aai is een cadeau. Twee is overlast.", "Heb jij soms ook een thermostaat waar ik aan mag zitten?", "Ik onthoud dit."], "en": ["Don't pet. Heat.", "That was my back. It had just warmed up.", "Touch me again and I'll go and lie on your keyboard.", "I'm not purring. That's the heat pump.", "One stroke is a gift. Two is harassment.", "Do you have a thermostat I can fiddle with?", "I will remember this."]},
-  "wait": {"nl": ["Even geduld. Het huis beleeft eerst een gewone dag. Zoals ik, maar dan met minder dutjes.", "De muren worden opgewarmd. Ik ook graag."], "en": ["One moment. The house lives an ordinary day first. Like mine, with fewer naps.", "The walls are being warmed up. Me next, please."]},
+  "map": {
+   "nl": [
+    "Acht hoofdstukken. Voor een thermostaat. Ik kan een deur openen door ernaar te kijken.",
+    "Kies maar iets. Ik vind er toch wel wat van.",
+    "Sterren verzamelen. Vroeger vingen we muizen.",
+    "Ik heb al deze missies al gewonnen. Liggend.",
+    "Het weerbericht klopt hier altijd. Zo weet je dat het een spel is.",
+    "Je mag ook gewoon niets doen. Ik doe dat al jaren, met uitstekende resultaten.",
+    "KatAI heeft je kansen berekend. Ik zeg niets. Ik kijk alleen zo.",
+    "Ik ben hier de baas. Jij bent de thermostaat."
+   ],
+   "en": [
+    "Eight chapters. For a thermostat. I open doors by staring at them.",
+    "Pick one. I'll disapprove either way.",
+    "Collecting stars. We used to catch mice.",
+    "I have already won all of these. Lying down.",
+    "The forecast is always right here. That's how you know it's a game.",
+    "You could also do nothing. I've done it for years, with excellent results.",
+    "KatAI has calculated your chances. I'll say nothing. I'm just looking at you.",
+    "I'm in charge here. You're the thermostat."
+   ]
+  },
+  "poke": {
+   "nl": [
+    "Niet aaien. Verwarmen.",
+    "Dat was mijn rug. Die was net warm.",
+    "Raak me nog eens aan en ik ga op je toetsenbord liggen.",
+    "Ik spin niet. Dat is de warmtepomp.",
+    "Eén aai is een cadeau. Twee is overlast.",
+    "Heb jij soms ook een thermostaat waar ik aan mag zitten?",
+    "Ik onthoud dit.",
+    "U spreekt met KatAI. Uw aai is belangrijk voor ons. Er zijn nog zeven aaiers voor u.",
+    "Als KatAI-taalmodel kan ik je niet aardig vinden.",
+    "KatAI: honderd procent kat, nul procent AI. Daarom klopt het.",
+    "Druk op mijn neus voor meer opties. Grapje. Niet doen.",
+    "Weer jij."
+   ],
+   "en": [
+    "Don't pet. Heat.",
+    "That was my back. It had just warmed up.",
+    "Touch me again and I'll go and lie on your keyboard.",
+    "I'm not purring. That's the heat pump.",
+    "One stroke is a gift. Two is harassment.",
+    "Do you have a thermostat I can fiddle with?",
+    "I will remember this.",
+    "You've reached KatAI. Your stroke matters to us. Seven strokers are ahead of you.",
+    "As a KatAI language model, I am unable to like you.",
+    "KatAI: one hundred percent cat, zero percent AI. That's why it's right.",
+    "Press my nose for more options. Joking. Don't.",
+    "You again."
+   ]
+  },
+  "wait": {"nl": ["Even geduld. Het huis beleeft eerst een gewone dag. Zoals ik, maar dan met minder dutjes.", "De muren worden opgewarmd. Ik ook graag.", "KatAI wordt geladen. Dat is een kat die gaapt.", "We zetten het huis klaar. Ik houd toezicht, met mijn ogen dicht."], "en": ["One moment. The house lives an ordinary day first. Like mine, with fewer naps.", "The walls are being warmed up. Me next, please.", "KatAI is loading. That is a cat yawning.", "The house is being prepared. I'm supervising, with my eyes closed."]},
   "plan": [
    {"if": {"warm_h_max": 0, "cool_h_max": 0}, "nl": ["Je hebt niets ingekleurd. Moderne kunst. Kost evenveel als gisteren.", "Leeg. Zoals mijn bak. Toeval?"], "en": ["You coloured nothing. Modern art. Costs the same as yesterday.", "Empty. Like my bowl. Coincidence?"]},
    {"if": {"dear_warm_min": 1}, "nl": ["Extra stoken in de duurste uren. Heb jij aandelen in stroom?", "Dat zijn de dure uren. Ik kan niet lezen en zelfs ik zie het."], "en": ["Extra heat in the dearest hours. Do you own shares in electricity?", "Those are the dear hours. I can't read and even I can see it."]},
@@ -16,28 +66,78 @@
    {"if": {"day_k_min": 1.5}, "nl": ["{day} graden erbij. Eindelijk iemand met smaak. En met een te grote portemonnee.", "Lekker. Zo hoort een kat te leven. De planten zijn het oneens."], "en": ["{day} degrees extra. Finally, someone with taste. And too much money.", "Lovely. This is how a cat should live. The plants disagree."]},
    {"if": {"day_k_max": -0.5}, "nl": ["Kouder dan gewenst. Ik wens jou ook van alles.", "Doe de koelkast maar open, dan wordt het hier nog wat warmer."], "en": ["Colder than people want. I also want things for you.", "Open the fridge, it might warm the place up."]},
    {"if": {"night_k_min": 4}, "nl": ["{night} graden lager. Ik heb een vacht, maar geen contract.", "{night} graden eraf. Dan slaap ik op jouw gezicht."], "en": ["{night} degrees lower. I have fur, not a contract.", "{night} degrees off. Then I'm sleeping on your face."]},
-   {"if": {}, "nl": ["Hm. Ik heb slechtere plannen gezien. Gisteren nog.", "Als jij het zegt. Ik noteer wel wie het bedacht heeft.", "Zou kunnen. Ik zou eerst even gaan liggen."], "en": ["Hm. I've seen worse plans. Only yesterday.", "If you say so. I'm noting whose idea this was.", "Could be. I'd lie down first."]}
+   {"if": {}, "nl": ["Hm. Ik heb slechtere plannen gezien. Gisteren nog.", "Als jij het zegt. Ik noteer wel wie het bedacht heeft.", "Zou kunnen. Ik zou eerst even gaan liggen.", "KatAI geeft dit plan een voldoende. Ik niet. Wij praten nu niet meer.", "Heb je hierover nagedacht, of zat je op de knop?"], "en": ["Hm. I've seen worse plans. Only yesterday.", "If you say so. I'm noting whose idea this was.", "Could be. I'd lie down first.", "KatAI gives this plan a pass. I don't. We are no longer on speaking terms.", "Did you think about this, or did you sit on the button?"]}
   ],
   "run": [
-   {"if": {"low_max": -1.5, "home_min": 1}, "mood": "cold", "nl": ["{low} graden te koud. Mijn waterbak heeft een ijsbaan.", "Ik zie mijn adem. Die ruikt naar vis, maar toch.", "Ik heb de dierenbescherming gebeld. Ze zetten je in de wacht.", "Zelfs de spin is verhuisd."], "en": ["{low} degrees too cold. My water bowl is an ice rink.", "I can see my breath. It smells of fish, but still.", "I called animal welfare. You're on hold.", "Even the spider has moved out."]},
-   {"if": {"low_max": -0.5, "home_min": 1}, "mood": "cold", "nl": ["Er is iemand thuis en het is koud. Dat ben ik. Ik ben iemand.", "Frisjes. Ik ga op de router liggen, dat is de enige die hier werkt.", "Dit is geen kamertemperatuur. Dit is gangtemperatuur.", "Mijn linkerpoot is officieel een ijslolly."], "en": ["Someone is home and it is cold. That's me. I am someone.", "Chilly. I'll lie on the router, the only one here doing its job.", "This is not room temperature. This is hallway temperature.", "My left paw is officially an ice lolly."]},
-   {"if": {"low_max": -1.5, "home_max": 0, "night_min": 1}, "mood": "sleep", "nl": ["Zzz… wie heeft de deken… zzz… oh, ik.", "Koud, maar iedereen slaapt. Ik klaag morgen wel. Uitgebreid.", "Ik lig op je voeten. Voor de warmte, niet uit liefde."], "en": ["Zzz… who took the blanket… zzz… oh, me.", "Cold, but everyone is asleep. I'll complain tomorrow. At length.", "I'm on your feet. For the heat, not out of love."]},
-   {"if": {"home_max": 0, "night_max": 0}, "mood": "smug", "nl": ["Niemand thuis. Eindelijk. Ik zit op het aanrecht.", "Jullie zijn weg, de verwarming ook. Typisch, wie blijft hier zitten? Precies.", "Ik heb iets van tafel geduwd. Zwaartekracht werkt nog."], "en": ["Nobody home. Finally. I'm on the worktop.", "You're out, the heating is out. And who is left here? Exactly.", "I pushed something off the table. Gravity still works."]},
+   {"if": {"low_max": -1.5, "home_min": 1}, "mood": "cold", "nl": ["{low} graden te koud. Mijn waterbak heeft een ijsbaan.", "Ik zie mijn adem. Die ruikt naar vis, maar toch.", "Ik heb de dierenbescherming gebeld. Ze zetten je in de wacht.", "Zelfs de spin is verhuisd.", "Ik heb een dikke staart. Dat is niet van plezier.", "KatAI adviseert: verhuizen."], "en": ["{low} degrees too cold. My water bowl is an ice rink.", "I can see my breath. It smells of fish, but still.", "I called animal welfare. You're on hold.", "Even the spider has moved out.", "My tail is all fluffed up. Not with joy.", "KatAI recommends: moving house."]},
+   {"if": {"low_max": -0.5, "home_min": 1}, "mood": "cold", "nl": ["Er is iemand thuis en het is koud. Dat ben ik. Ik ben iemand.", "Frisjes. Ik ga op de router liggen, dat is de enige die hier werkt.", "Dit is geen kamertemperatuur. Dit is gangtemperatuur.", "Mijn linkerpoot is officieel een ijslolly.", "KatAI meldt: kat koud. Prioriteit: hoogst.", "Ik lig nu op drie truien. Van jou. Met haar."], "en": ["Someone is home and it is cold. That's me. I am someone.", "Chilly. I'll lie on the router, the only one here doing its job.", "This is not room temperature. This is hallway temperature.", "My left paw is officially an ice lolly.", "KatAI reports: cat cold. Priority: highest.", "I am now lying on three jumpers. Yours. With hair."]},
+   {"if": {"low_max": -1.5, "home_max": 0, "night_min": 1}, "mood": "sleep", "nl": ["Zzz… wie heeft de deken… zzz… oh, ik.", "Koud, maar iedereen slaapt. Ik klaag morgen wel. Uitgebreid.", "Ik lig op je voeten. Voor de warmte, niet uit liefde.", "Mijn droom ging over een radiator. Hij was gelukkig. Ik ook."], "en": ["Zzz… who took the blanket… zzz… oh, me.", "Cold, but everyone is asleep. I'll complain tomorrow. At length.", "I'm on your feet. For the heat, not out of love.", "I dreamt about a radiator. It was happy. So was I."]},
+   {"if": {"home_max": 0, "night_max": 0}, "mood": "smug", "nl": ["Niemand thuis. Eindelijk. Ik zit op het aanrecht.", "Jullie zijn weg, de verwarming ook. Typisch, wie blijft hier zitten? Precies.", "Ik heb iets van tafel geduwd. Zwaartekracht werkt nog.", "Alleen thuis. Ik heb met de plant gepraat. Hij heeft het ook koud.", "De postbode kwam. Ik heb hem aangekeken. Hij komt niet meer."], "en": ["Nobody home. Finally. I'm on the worktop.", "You're out, the heating is out. And who is left here? Exactly.", "I pushed something off the table. Gravity still works.", "Home alone. I talked to the plant. It is cold too.", "The postman came. I looked at him. He won't be back."]},
    {"if": {"price_min": 0.8, "hp_min": 250}, "mood": "angry", "nl": ["De pomp draait voor € {price} per kWh. Zet hem uit en aai mij, dat is gratis.", "€ {price}. Voor dat geld wil ik er een visje bij."], "en": ["The pump runs at €{price} per kWh. Switch it off and pet me, that's free.", "€{price}. For that money I expect a fish with it."]},
    {"if": {"dear_min": 1, "hp_max": 60}, "mood": "smug", "nl": ["Duur uur, en de pomp zwijgt. Zo hoort het. Ik lig ook altijd stil als iets geld kost.", "Kijk, de vloer is nog warm. Dat was mijn idee."], "en": ["Dear hour, and the pump is silent. As it should be. I also lie still when things cost money.", "Look, the floor is still warm. That was my idea."]},
    {"if": {"cheap_min": 1, "low_min": 0.3}, "mood": "happy", "nl": ["De vloer laadt op. Ik ook. Wij zijn nu één.", "Goedkope stroom onder mijn buik. Spreek me niet aan."], "en": ["The floor is charging. So am I. We are one now.", "Cheap power under my belly. Do not address me."]},
    {"if": {"dear_min": 1, "hp_min": 300}, "mood": "angry", "nl": ["Dit is een duur uur en ik hoor een pomp. Ik zeg het maar.", "Weer een euro weg. Ik had hem kunnen opeten."], "en": ["This is a dear hour and I hear a pump. Just saying.", "There goes another euro. I could have eaten it."]},
-   {"if": {"low_min": 1.2}, "mood": "warm", "nl": ["Warm. Bijna goed. Laat me nu met rust.", "Ik smelt. Katten zijn vloeibaar, dat is bekend, maar dit is overdreven.", "Voor deze temperatuur gaan mensen met het vliegtuig."], "en": ["Warm. Nearly right. Now leave me alone.", "I'm melting. Cats are liquid, that's well known, but this is a bit much.", "People take planes for this temperature."]},
+   {"if": {"low_min": 1.2}, "mood": "warm", "nl": ["Warm. Bijna goed. Laat me nu met rust.", "Ik smelt. Katten zijn vloeibaar, dat is bekend, maar dit is overdreven.", "Voor deze temperatuur gaan mensen met het vliegtuig.", "Zo warm dat ik mijn buik laat zien. Dit is geen uitnodiging."], "en": ["Warm. Nearly right. Now leave me alone.", "I'm melting. Cats are liquid, that's well known, but this is a bit much.", "People take planes for this temperature.", "So warm I'm showing my belly. This is not an invitation."]},
    {"if": {"t_out_max": -4}, "mood": "cold", "nl": ["{out} graden buiten. Ik wilde naar buiten. Nu niet meer. Nu weer wel. Nee.", "Het kattenluik is vanaf nu decoratie."], "en": ["{out} degrees outside. I wanted out. Now I don't. Now I do. No.", "The cat flap is now purely decorative."]},
    {"if": {"dearer_min": 0.03}, "mood": "angry", "nl": ["Je bent nu duurder dan een doodgewone thermostaat. Het verschil is {snacks} brokjes.", "Dit gaat van mijn brokjesbudget af, hè?"], "en": ["You now cost more than a plain thermostat. The difference is {snacks} pieces of kibble.", "This is coming out of my kibble budget, isn't it?"]},
-   {"if": {"night_min": 1}, "mood": "sleep", "nl": ["Zzz…", "Midden in de nacht. Tijd om door de gang te rennen.", "Zzz… nog vijf uurtjes…", "Ik hoorde de warmtepomp. Of een muis met ambitie."], "en": ["Zzz…", "Middle of the night. Time to run through the hallway.", "Zzz… five more hours…", "I heard the heat pump. Or a mouse with ambition."]},
-   {"if": {}, "mood": "grumpy", "nl": ["Het is… acceptabel. Vertel het niet door.", "Geen klachten. Dat baart me zorgen.", "Ik zoek iets om over te klagen. Even geduld.", "Het zonnetje schuift. Ik schuif mee. Dat heet zonne-energie.", "Precies goed. Ik vertrouw het niet."], "en": ["It is… acceptable. Tell no one.", "No complaints. That worries me.", "I'm looking for something to complain about. One moment.", "The patch of sun moves. I move along. That's called solar energy.", "Just right. I don't trust it."]}
+   {"if": {"night_min": 1}, "mood": "sleep", "nl": ["Zzz…", "Midden in de nacht. Tijd om door de gang te rennen.", "Zzz… nog vijf uurtjes…", "Ik hoorde de warmtepomp. Of een muis met ambitie.", "Ik zag iets in de hoek. Er was niets. Ik blijf wel kijken.", "Drie uur lang niets gedaan. Topprestatie.", "Je slaapt. Ik kijk naar je. Al een tijdje."], "en": ["Zzz…", "Middle of the night. Time to run through the hallway.", "Zzz… five more hours…", "I heard the heat pump. Or a mouse with ambition.", "I saw something in the corner. There was nothing. I'll keep looking.", "Did nothing for three hours. Peak performance.", "You're asleep. I'm watching you. Have been for a while."]},
+   {
+    "if": {},
+    "mood": "grumpy",
+    "nl": [
+     "Het is… acceptabel. Vertel het niet door.",
+     "Geen klachten. Dat baart me zorgen.",
+     "Ik zoek iets om over te klagen. Even geduld.",
+     "Het zonnetje schuift. Ik schuif mee. Dat heet zonne-energie.",
+     "Precies goed. Ik vertrouw het niet.",
+     "KatAI ziet geen afwijkingen. KatAI keek naar een vogel.",
+     "Ik heb de thermostaat besnuffeld. Hij is van mij nu.",
+     "Alles rustig. Dat is precies wanneer ik een glas omgooi.",
+     "Zitten we hier de hele dag naar een huis te kijken? Prima. Ik doe niets anders."
+    ],
+    "en": [
+     "It is… acceptable. Tell no one.",
+     "No complaints. That worries me.",
+     "I'm looking for something to complain about. One moment.",
+     "The patch of sun moves. I move along. That's called solar energy.",
+     "Just right. I don't trust it.",
+     "KatAI sees nothing unusual. KatAI was looking at a bird.",
+     "I have sniffed the thermostat. It is mine now.",
+     "All quiet. That is exactly when I knock over a glass.",
+     "Are we going to watch a house all day? Fine. It's all I do."
+    ]
+   }
   ],
   "end": [
-   {"nl": ["Nul sterren. Ik heb ook weleens naast de bak gezeten. Begraven en doorgaan.", "Nul. Op de positieve kant: ik heb gelijk gekregen."], "en": ["No stars. I've missed the litter tray too. Bury it and move on.", "Zero. On the bright side: I was right."]},
-   {"nl": ["Eén ster. Het is een begin. Een klein, teleurstellend begin.", "Eén ster. Die krijgt de vuilnisbak ook, en die ruikt interessanter."], "en": ["One star. It's a start. A small, disappointing start.", "One star. So does the bin, and it smells more interesting."]},
-   {"nl": ["Twee sterren. Ik heb bijna met mijn staart gezwiept.", "Twee. Keurig. Ik zou er wakker van liggen, als ik dat deed."], "en": ["Two stars. I nearly flicked my tail.", "Two. Decent. It would keep me awake, if anything did."]},
-   {"nl": ["Drie sterren. Ik zeg het één keer: goed gedaan. Ontkennen heeft zin.", "Drie sterren. Ik ga nu op je schoot liggen. Beweeg niet. Nooit meer."], "en": ["Three stars. I'll say it once: well done. I will deny it.", "Three stars. I'm going to sit on your lap. Don't move. Ever again."]}
+   {"nl": ["Nul sterren. Ik heb ook weleens naast de bak gezeten. Begraven en doorgaan.", "Nul. Op de positieve kant: ik heb gelijk gekregen.", "Nul sterren. KatAI dacht dat de schaal bij één begon."], "en": ["No stars. I've missed the litter tray too. Bury it and move on.", "Zero. On the bright side: I was right.", "No stars. KatAI thought the scale started at one."]},
+   {"nl": ["Eén ster. Het is een begin. Een klein, teleurstellend begin.", "Eén ster. Die krijgt de vuilnisbak ook, en die ruikt interessanter.", "Eén ster. Ik heb hem besnuffeld en laten liggen."], "en": ["One star. It's a start. A small, disappointing start.", "One star. So does the bin, and it smells more interesting.", "One star. I sniffed it and left it there."]},
+   {"nl": ["Twee sterren. Ik heb bijna met mijn staart gezwiept.", "Twee. Keurig. Ik zou er wakker van liggen, als ik dat deed.", "Twee sterren. Nog één en ik doe alsof ik je ken."], "en": ["Two stars. I nearly flicked my tail.", "Two. Decent. It would keep me awake, if anything did.", "Two stars. One more and I'll pretend to know you."]},
+   {"nl": ["Drie sterren. Ik zeg het één keer: goed gedaan. Ontkennen heeft zin.", "Drie sterren. Ik ga nu op je schoot liggen. Beweeg niet. Nooit meer.", "Drie sterren. KatAI is trots. KatAI ontkent dat hij dit zei.", "Drie sterren. Ik spin. Het is geen storing."], "en": ["Three stars. I'll say it once: well done. I will deny it.", "Three stars. I'm going to sit on your lap. Don't move. Ever again.", "Three stars. KatAI is proud. KatAI denies having said so.", "Three stars. I'm purring. It is not a malfunction."]}
+  ],
+  "better": {"nl": ["Beter dan net. Ik had er niet op gerekend.", "Vooruitgang. Klein. Zoals een muis, maar dan minder lekker.", "Je leert. Dat had ik van een mens niet verwacht."], "en": ["Better than last time. I wasn't counting on it.", "Progress. Small. Like a mouse, but less tasty.", "You're learning. I hadn't expected that from a human."]},
+  "worse": {"nl": ["Dit was slechter dan net. Ik wist niet dat dat kon.", "Achteruit. Dat doen katten alleen met een sok aan.", "De vorige poging mist je nu al."], "en": ["That was worse than last time. I didn't know it could be.", "Backwards. Cats only do that wearing a sock.", "The previous attempt already misses you."]},
+  "same": {"nl": ["Precies hetzelfde. Ik herken een routine als ik er een zie.", "Zelfde plan, zelfde uitslag. Ik staar ook elke dag naar dezelfde deur."], "en": ["Exactly the same. I know a routine when I see one.", "Same plan, same result. I also stare at the same door every day."]},
+  "tries": {"nl": ["Poging {tries}. Volhouden. Zo kreeg ik het bord ook van tafel."], "en": ["Attempt {tries}. Keep going. That's how I got the plate off the table."]},
+  "slow": {"nl": ["Zo langzaam. Eindelijk iemand op mijn niveau.", "Honderd seconden per dag. Dat zijn vier dutjes."], "en": ["So slow. Finally someone on my level.", "A hundred seconds a day. That's four naps."]},
+  "fast": {"nl": ["Niet zo snel! Ik had net een plekje.", "Zes seconden per dag. Ik heb vandaag al acht keer gegeten."], "en": ["Not so fast! I had just found a spot.", "Six seconds a day. I've had eight dinners today."]},
+  "pause": {"nl": ["Pauze. Dat heet hier gewoon dinsdag.", "De tijd staat stil. Mijn bak ook, en leeg."], "en": ["Paused. Around here we call that Tuesday.", "Time stands still. So does my bowl, empty."]},
+  "idle": {"nl": ["Ben je er nog? Ik ben er nog. Ik ben er altijd nog.", "Denk rustig na. Ik word pas over een uur weer boos.", "KatAI staat in de slaapstand. Eigenlijk altijd al."], "en": ["Still there? I'm still here. I'm always still here.", "Take your time. I'm not due to be angry for another hour.", "KatAI is in sleep mode. Always has been."]},
+  "spots": {
+   "cold": {"nl": ["Hier. Precies hier. {low} graden te koud. Ik weet nog waar ik lag.", "{low} graden te koud. Dit moment staat in mijn dagboek. Met een pootafdruk."], "en": ["Here. Right here. {low} degrees too cold. I remember where I was lying.", "{low} degrees too cold. This moment is in my diary. With a paw print."]},
+   "nearly": {"nl": ["Dit was het koudste moment, en het viel mee. Ik zoek nog naar een klacht."], "en": ["This was the coldest moment, and it was fine. I'm still looking for a complaint."]},
+   "dear": {"nl": ["Dit ene uur kostte {cost}. Dat zijn {snacks} brokjes. Ik heb ze geteld. In gedachten.", "{cost} in één uur. Kijk maar naar de warmtepomp. Hij durft mij niet aan te kijken."], "en": ["This one hour cost {cost}. That's {snacks} pieces of kibble. I counted them. In my head.", "{cost} in a single hour. Look at the heat pump. It won't meet my eyes."]},
+   "on": {"nl": ["Hier ging de verwarming weer aan. Het huis stond {low} graden te laag. Kijk hoe lang het duurt.", "De pomp begint. {low} graden in te halen. De muren eten eerst, dan pas de kat."], "en": ["Here the heating came back on. The house was {low} degrees short. Watch how long it takes.", "The pump starts. {low} degrees to catch up. The walls eat first, then the cat."]}
+  },
+  "aiopen": {"nl": ["Ik heb {n} kwartieren bekeken, en bij {asleep} geslapen.", "KatAI heeft {n} kwartieren geanalyseerd. En één vogel.", "Analyse klaar. Duur: één dutje."], "en": ["I went over {n} quarters, and slept through {asleep}.", "KatAI has analysed {n} quarters. And one bird.", "Analysis complete. Duration: one nap."]},
+  "ai": [
+   {"if": {"stars_min": 3}, "nl": ["Conclusie: ik vind niets. Ik blijf zoeken.", "Conclusie: je mag blijven."], "en": ["Conclusion: I found nothing. I'll keep looking.", "Conclusion: you may stay."]},
+   {"if": {"cold_h_min": 1, "early_min": 70}, "nl": ["Van de kou viel {early}% vóór 12:00. Het huis was dus te laat begonnen. Kijk naar de nacht.", "{cold} uur te koud, vooral 's ochtends. Je hebt de nacht verloren, niet de dag."], "en": ["{early}% of the cold came before 12:00. So the house started too late. Look at the night.", "{cold} hours too cold, mostly in the morning. You lost the night, not the day."]},
+   {"if": {"cold_h_min": 1, "early_max": 30}, "nl": ["Van de kou viel {late}% na 12:00. 's Ochtends was er nog warmte, daarna was hij op.", "{cold} uur te koud, vooral later op de dag. Kijk wat je rond de middag deed."], "en": ["{late}% of the cold came after 12:00. There was still heat in the morning, then it ran out.", "{cold} hours too cold, mostly later in the day. Look at what you did around noon."]},
+   {"if": {"cold_h_min": 1}, "nl": ["{cold} uur te koud, eerlijk verdeeld over de dag. Eerlijk is hier geen compliment."], "en": ["{cold} hours too cold, fairly spread over the day. Fair is not a compliment here."]},
+   {"if": {"dear_min": 20}, "nl": ["Van je geld ging {dear}% naar de vijf duurste uren van de dag. Daar zit je winst.", "De vijf duurste uren kostten je {dear}% van alles. Zet daar een min."], "en": ["{dear}% of your money went to the five dearest hours of the day. That's where to win.", "The five dearest hours cost you {dear}% of everything. Put a minus there."]},
+   {"if": {"hot_h_min": 3}, "nl": ["{hot} uur ruim boven de wens. Ik klaag niet. Je portemonnee wel."], "en": ["{hot} hours well above the wish. I'm not complaining. Your wallet is."]},
+   {"if": {"awake_min": 6}, "nl": ["{warm} uur gestookt terwijl er niemand wakker of thuis was. Behalve ik. Dank je."], "en": ["{warm} hours of heating while nobody was awake or home. Except me. Thank you."]},
+   {"if": {}, "nl": ["Niets geks gevonden. Verdacht. Schuif met één ding tegelijk, dan weet je wat het deed."], "en": ["Nothing odd found. Suspicious. Change one thing at a time, so you know what did it."]}
   ]
  },
  "chapters": [

@@ -161,6 +161,28 @@ class GameHouse(L.LocalHouse):
                     mpc["future"][key] = mpc["future"][key][:1] + [None] * (ahead - 1)
         return out
 
+    def review(self):
+        """The last two days as the board shows them afterwards: everything is measured, on both sides of the white line, which stands
+        at noon of the first day. {"from": hours since the start, "doc": mpc.json}"""
+        doc = clean(super().files()["mpc.json"])
+        n, at = doc["n_past"], 12 * 3600 // STEP_S - 1       # the first value is that of the end of the first quarter
+        rows, wish = self.rows[-n:], dict(zip([z["name"] for z in self.eng.house["zones"]], self.wish))
+        for zone in [*doc["zones"], *doc["uncontrolled"]]:
+            if not any(v is not None for v in zone["T"]):
+                zone["T"] = zone["pred1"]
+            if zone["name"] in wish and len(rows) == n:
+                zone["sp"] = [round(wish[zone["name"]] + r[self.ROWS.index("set")], 2) for r in [*rows[1:], rows[-1]]]
+            for key in ("T_plan", "T_base", "sp_plan", "sp_base", "lower", "upper"):
+                zone[key] = []
+        past = doc["past"]
+        doc |= {"t_now": doc["t_past0"] + at * STEP_S, "future": {}, "n_future": 0, "now_values": {
+            "t_out": past["To"][at], "price": past["price"][at], "hp_power_w": past["P"][at],
+            "zones": {z["id"]: {"t": z["T"][at], "sp": (z.get("sp") or [None] * n)[at]} for z in [*doc["zones"], *doc["uncontrolled"]]}}}
+        doc["energy"] = {"hist": (doc.get("energy") or {}).get("hist")}
+        for edge in (doc.get("network") or {}).get("edges", []):
+            edge["flow"] = None                              # that was the flow at the end
+        return {"from": (self.k - self.first - n) * STEP_S / 3600, "doc": doc}
+
     def weather(self):
         """The temperature outside in every hour of the mission, and at its end: behind now measured, ahead the forecast, which is right here."""
         end = self.first + self.days * DAY
@@ -275,7 +297,7 @@ def serve(out_dir, lang="en", stdin=sys.stdin, book=None):
         inbox.put(None)
 
     threading.Thread(target=listen, daemon=True).start()
-    house, state, speed, error, rev, attempt, due, other = None, "empty", 0.0, None, int(L.REAL_TIME() * 1000), 0, 0.0, None
+    house, state, speed, error, rev, attempt, due, other, reviews = None, "empty", 0.0, None, int(L.REAL_TIME() * 1000), 0, 0.0, None, []
 
     def status():
         nonlocal rev
@@ -301,9 +323,12 @@ def serve(out_dir, lang="en", stdin=sys.stdin, book=None):
             except queue.Empty:
                 house.record()
                 house.quarter(clk)
+                if house.done or (house.k - house.first) % (2 * DAY) == 0:
+                    reviews.append(house.review())
                 if house.done or speed < 5000 or (house.k - house.first) % SHOW_EVERY == 0:
                     show()
                     if house.done:
+                        L.write_json(os.path.join(out_dir, "review.json"), {"attempt": attempt, "windows": reviews})
                         if house.mission.get("other"):      # the same plan in another house, to compare; the engine is of that house from here on,
                             other = live({**house.mission, "house": house.mission["other"]}, house.values, clk, lang).score()      # so this comes last
                         state = "done"
@@ -318,7 +343,7 @@ def serve(out_dir, lang="en", stdin=sys.stdin, book=None):
                     one, state, house, other = mission(msg.get("mission"), book), "starting", None, None
                     attempt = int(msg.get("attempt") or attempt + 1)
                     status()
-                    fresh = GameHouse(one, lang)
+                    fresh, reviews = GameHouse(one, lang), []
                     fresh.begin(clk)
                     house, state, speed = fresh, "ready", 0.0
                     show()

@@ -10,7 +10,7 @@ import threading
 from bench import game, houses
 from bench.runtime import game_command, new_group
 
-FILES = ("mpc.json", "live.json", "states.json")
+FILES = ("mpc.json", "live.json", "states.json", "review.json")
 
 
 class GameRunner:

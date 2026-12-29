@@ -46,7 +46,7 @@ def test_every_text_is_there_in_both_languages():
 def test_the_cat_always_has_something_to_say():
     cat = BOOK["cat"]
     assert len(cat["end"]) == 4
-    for kind in ("plan", "run"):
+    for kind in ("plan", "run", "ai"):
         assert cat[kind][-1]["if"] == {} and all(line["if"] for line in cat[kind][:-1])
     assert all(line["mood"] in {"cold", "warm", "sleep", "smug", "angry", "grumpy", "happy"} for line in cat["run"])
 
@@ -160,7 +160,7 @@ def test_playing_through_the_server(tmp_path):
             it.command("speed", {"x": 3600})
         it.command("start", {"mission": first, "lang": "nl"})
         until(lambda: it.status().get("state") == "ready")
-        assert all(os.path.isfile(it.file(name)) for name in game_ui.FILES) and it.file("status.json") is None
+        assert all(os.path.isfile(it.file(name)) for name in game_ui.FILES if name != "review.json") and it.file("status.json") is None
         it.command("set", {"values": {"night_to": 99}})
         until(lambda: it.status().get("error"))
         it.command("set", {"values": MISSIONS[0]["players"]["good"]})
@@ -174,6 +174,13 @@ def test_playing_through_the_server(tmp_path):
         it.command("speed", {"x": game.SPEEDS[-1]})
         done = until(lambda: (s := it.status())["state"] == "done" and s)
         assert done["stars"] == 3 and len(done["rows"]) == MISSIONS[0]["days"] * game.DAY and len(done["rows"][0]) == len(done["keys"])
+        with open(it.file("review.json"), encoding="utf-8") as fh:                          # to look back through the house: all of it measured
+            kept = json.load(fh)
+        assert kept["attempt"] == done["attempt"] and [w["from"] for w in kept["windows"]] == [0]
+        doc = kept["windows"][0]["doc"]
+        assert doc["t_past0"] == done["begin"] + game.STEP_S and doc["t_now"] == done["begin"] + 12 * 3600 and doc["future"] == {}
+        coldest = [min(z["T"][i] - done["wish"] for z in doc["zones"]) for i in (30, 150)]
+        assert None not in doc["zones"][0]["T"] + doc["past"]["To"] + doc["past"]["P"] and len(set(coldest)) == 2
         it.status()
         assert it.progress()["missions"][first] == {"stars": 3, "score": done["score"], "values": done["values"], "attempts": 1}
         assert it.open_missions() == [m["id"] for m in MISSIONS[:2]] and it.views() == ["huis", MISSIONS[0]["reward"]]
