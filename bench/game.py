@@ -139,6 +139,33 @@ class GameHouse(L.LocalHouse):
             self.thermal.decided = (self.wish, self.wish + offset(self.values, t.tm_hour + t.tm_min / 60), float(supply))
         return out
 
+    def files(self, *args):
+        """The picture of the board. What HeatMind expects of the rooms stays out: it does not know the plan of the player, who has to find
+        out what that does. The weather and the prices ahead stay."""
+        out = super().files(*args)
+        mpc = out.get("mpc.json")
+        if mpc and self.values is not None:
+            ahead, first = mpc["n_future"], self._local()
+            hours = [first.tm_hour + first.tm_min / 60 + i * STEP_S / 3600 for i in range(ahead)]
+            for zone in [*mpc.get("zones", []), *mpc.get("uncontrolled", [])]:
+                for key in ("T_plan", "T_base"):
+                    if zone.get(key):    # the first one is now
+                        zone[key] = zone[key][:1] + [None] * (ahead - 1)
+                if not any(v is not None for v in zone["T"]) and zone.get("T_plan"):          # no sensor: what HeatMind thinks it is
+                    zone["T"], zone["T_plan"][1:4] = zone["pred1"], zone["T_plan"][:1] * 3
+                wish = self.goals["setpoints"].get(zone["name"])
+                if zone.get("sp_plan") and wish is not None:
+                    zone["sp_plan"] = [round(wish + offset(self.values, h % 24), 2) for h in hours]
+            for key in ("P", "P_base", "sup", "sup_base", "Tw", "heating", "Qv", "cop"):
+                if key in mpc["future"]:
+                    mpc["future"][key] = mpc["future"][key][:1] + [None] * (ahead - 1)
+        return out
+
+    def weather(self):
+        """The temperature outside in every hour of the mission, and at its end: behind now measured, ahead the forecast, which is right here."""
+        end = self.first + self.days * DAY
+        return [round(float(v), 1) for v in self.Y["t_out"][self.first:end + 1:DAY // 24]]
+
     def begin(self, clk):
         """The day before, then the player's turn."""
         self.warm_up(clk)
@@ -258,7 +285,7 @@ def serve(out_dir, lang="en", stdin=sys.stdin, book=None):
             score = house.score()
             now |= {"mission": house.mission["id"], "t": house.now() + house.again, "begin": house.start + house.first * STEP_S, "part": (house.k - house.first) / (house.days * DAY),
                     "values": house.values, "score": score, "stars": stars(house.mission, score) if house.done else None, "hint": hint(house.mission, score) if house.done else None,
-                    "keys": GameHouse.ROWS, "rows": house.rows, "prices": house.day_prices(), "other": other, "wish": float(np.mean(house.wish))}
+                    "keys": GameHouse.ROWS, "rows": house.rows, "prices": house.day_prices(), "weather": house.weather(), "outside": float(house.Y["t_out"][house.k]), "other": other, "wish": float(np.mean(house.wish))}
         L.write_json(os.path.join(out_dir, "status.json"), clean(now))
 
     def show():

@@ -110,6 +110,22 @@ def test_the_day_of_chapter_2():
     assert not (house.house["pv_kwp"] or house.house["battery_kwh"] or house.house["car_kwh"])
 
 
+def test_the_board_does_not_tell_what_the_plan_will_do():
+    """The weather ahead is shown and is right; what the rooms will do is for the player to find out."""
+    with game.R.sim_clock() as clk:
+        house = game.GameHouse(MISSIONS[0])
+        house.begin(clk)
+        mpc = house.files()["mpc.json"]
+        outside, zone = house.weather(), mpc["zones"][0]
+        assert len(outside) == 24 * MISSIONS[0]["days"] + 1 and outside[0] == round(float(house.Y["t_out"][house.k]), 1)
+        for room in mpc["zones"] + mpc["uncontrolled"]:
+            assert room["T_plan"][0] is not None and set(room["T_plan"][4:]) == {None} == set(room["T_base"][4:])
+            assert any(v is not None for v in room["T"])
+        assert set(mpc["future"]["P"][1:]) == {None}
+        assert zone["sp_plan"][0] == house.wish[0] - 5 and zone["sp_plan"][40] == house.wish[0]                # midnight and ten in the morning
+        assert None not in mpc["future"]["price"] and None not in mpc["future"]["To"]
+
+
 def test_the_page_knows_the_same_paces():
     with open(os.path.join(ROOT, "bench", "game.html"), encoding="utf-8") as fh:
         assert f"const TEMPO = {list(game.DAY_S)};" in fh.read()

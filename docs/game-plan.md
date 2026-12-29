@@ -24,7 +24,9 @@ How each chapter is built, part by part, stands in [game-build.md](game-build.md
 1. **Assignment**: the residents say what they need; the goal and the three stars are shown.
 2. **Plan**: set the day on the Diorama (rooms, battery, car: only what this chapter has).
 3. **Run**: the days pass in the Diorama, at 100 to 6 seconds a day as you like; pause and change whenever you like.
-4. **Look back**: one chart with the moment that decided it, next to an ordinary thermostat.
+   Below the house is one timeline: the clock, the weather measured and expected, and your plan on the same days. What the rooms will do is
+   not shown: that is what the player finds out.
+4. **Look back**: the coldest room with the moment that decided it, next to an ordinary thermostat and your attempt before, and the weather below.
 5. **Again or on**: every attempt is kept; the best one counts.
 
 **Stars.** One: comfortable to the end. Two: better than the ordinary thermostat by a clear margin. Three: close to
