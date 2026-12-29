@@ -14,6 +14,7 @@ What HeatMind Lab (the app) and its research page get, in the order they are bui
 | 7 | Devices that answer, in every season | in 1.28.0 |
 | 8 | The same devices in the simulated house of the app | in 1.29.0 |
 | 9 | Every field explains itself | in 1.31.0 |
+| 10 | A game around the simulated house: [the plan](game-plan.md) | on the branch `game` |
 
 ## Step 0: your own house, or another one
 
