@@ -45,6 +45,7 @@ def main():
     if args.kind in ("mcp", "app"):
         command += ["--hidden-import", "fmpy"]
     if args.kind == "app":
+        from bench.extensions import packages
         from bench.runtime import MODULES
         pages = root / "bench" / "web" / "heatmind-dashboard.js"
         if not pages.is_file():
@@ -59,6 +60,9 @@ def main():
                     "--add-data", f"{pages}{separator}bench/web"]
         for module in MODULES.values():
             command += ["--hidden-import", module]
+        for name, distribution, package in packages():               # the extensions that are installed here come along
+            print(f"with the extension {name}: {distribution}")
+            command += ["--collect-all", package, "--copy-metadata", distribution]
         for library in sorted(args.boptest_lib.glob("*.so*")) if args.boptest_lib else []:
             command += ["--add-data", f"{library.resolve()}{separator}boptest-lib"]
         for unused in ("tkinter", "PyQt5", "PyQt6", "PySide2", "PySide6", "IPython", "notebook"):

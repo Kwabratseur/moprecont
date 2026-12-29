@@ -165,6 +165,8 @@
     { id: "diorama", name: "Diorama", page: "diorama" }, { id: "mpc", name: T("Control", "Regeling"), page: "mpc" },
     { id: "twin", name: T("Twin", "Tweeling"), sim: true }, { id: "whatif", name: T("What if", "Wat als"), url: "/app/whatif?lang=" + lang }, { id: "house", name: T("House", "Huis"), url: "/app/houses?lang=" + lang }, { id: "lab", name: T("Research", "Onderzoek"), url: "/bench/replay_live.html" },
     { id: "library", name: T("Library", "Bibliotheek"), url: "/app/library?lang=" + lang }, { id: "settings", name: T("Settings", "Instellingen"), url: "/app/settings?lang=" + lang }];
+  const EXTRAS = /*EXTENSIONS*/[];                             // tabs that another package brings, see bench/extensions.py
+  TABS.splice(1, 0, ...EXTRAS.map(x => ({ id: x.id, name: x.name[lang], note: x.note[lang], about: x.about, rests: x.rests, extra: true, url: `/app/${x.id}?lang=${lang}` })));
   let tab = TABS.find(t => t.id === (location.hash.slice(1) || store.get("lab_tab"))) || TABS[0];
   if (!store.get("moprecont-theme")) store.set("moprecont-theme", "dark");      // the research page follows the app
   const frames = {};
@@ -198,11 +200,14 @@
     if (t.id === "library" && frames.library) try { frames.library.contentWindow.BIEB.refresh(); } catch (e) { /* still loading */ }
     if (t.id === "whatif" && frames.whatif) try { frames.whatif.contentWindow.WATALS.refresh(); } catch (e) { /* still loading */ }
     if (t.id === "settings" && frames.settings) try { frames.settings.contentWindow.INSTEL.refresh(); } catch (e) { /* still loading */ }
-    tab = t; store.set("lab_tab", t.id);
+    if (tab !== t && tab.extra && frames[tab.id]) try { frames[tab.id].contentWindow.LAB_LEAVE(); } catch (e) { /* still loading, or it does not mind */ }
+    tab = t; store.set("lab_tab", t.id); rest(!!t.rests);
     for (const b of $("tabs").children) { const on = b.id === "t-" + t.id; b.setAttribute("aria-selected", on); b.tabIndex = on ? 0 : -1; if (on) b.scrollIntoView({ block: "nearest", inline: "nearest" }); }
-    $("balk").hidden = ["lab", "library", "settings"].includes(t.id);                         // these are the controls of the simulated house
+    $("balk").hidden = t.extra || ["lab", "library", "settings"].includes(t.id);                         // these are the controls of the simulated house
     show(); origin();
   }
+  let resting = 0;                                            // such a tab can ask that the house of the app waits: the computer has only so many hands
+  function rest(on) { if (on && source === "sim" && S.speed) { resting = speed; command("speed", { x: 0 }); } else if (!on && resting) { command("speed", { x: resting }); resting = 0; } }
   const ready = () => source === "ha" ? HA.connected : S.t && S.born && ["running", "paused"].includes(S.state);
   function show() {
     const need = tab.page && !PAGES, wait = !tab.url && !ready();
@@ -264,6 +269,7 @@
     if (tab.id === "whatif") { name = T("What if", "Wat als"); more = T("copies of a house, on this computer", "kopieën van een huis, op deze computer"); }
     else if (tab.id === "library" || (tab.id === "lab" && watching)) { kind = "saved"; name = tab.id === "library" ? T("Saved tests", "Bewaarde proeven") : T("Saved test", "Bewaarde proef"); if (watching && tab.id === "lab") try { more = lab.RESEARCH.name; } catch (e) { /* still loading */ } }
     else if (tab.id === "lab") { try { const t = lab.RESEARCH.at; more = t ? clock.format(new Date(t * 1000)) : ""; } catch (e) { /* still loading */ } }
+    else if (tab.extra) { name = tab.name; more = tab.note; }
     else if (tab.id === "house") more = T("for the simulated house", "voor het gesimuleerde huis");
     else if (source === "ha") { kind = "live"; name = HA.control ? T("Your house", "Je eigen huis") : T("Live, your house", "Live, je eigen huis"); const s = realAt == null ? null : Date.now() / 1000 - realAt; more = s == null ? "" : T("data ", "gegevens ") + ago(Math.max(0, s)); bad = s > 1800; }
     else more = ready() ? clock.format(new Date(HM_NOW())) : "";
@@ -351,7 +357,7 @@
     try {
       if (source === "sim") {
         const s = await json("/api/house");
-        if (s.state === "stopped" && !asked) { asked = true; await begin(); } else await take(s);
+        if (s.state === "stopped" && !asked && !tab.rests) { asked = true; await begin(); } else await take(s);
       } else {
         const [states, live] = await Promise.all([json("/ha/house/states.json"), json("/ha/house/live.json").catch(() => null)]);
         el.hass = hass(states); if (live && live.t) realAt = live.t; bar(); origin();
@@ -499,6 +505,7 @@
   }
   // "Explain every field": the app and the page in it as one, with the texts of help.js and those the HeatMind pages bring
   const WHAT = { "/app/houses": "lab-house", "/app/library": "lab-library", "/app/whatif": "lab-whatif", "/app/settings": "lab-settings", "/bench/replay_live.html": "lab-research", "/app/moments": "lab-moments" };
+  for (const x of EXTRAS) { WHAT["/app/" + x.id] = "lab-" + x.id; if (window.HM_HELP && HM_HELP.add) HM_HELP.add({ pages: "lab" }, [["#t-" + x.id, [x.name.nl, x.name.en], [x.about.nl, x.about.en], { go: 1 }]]); }
   const SELF = { help: "lab", mark: () => $("gids"), view: id => () => open(TABS.find(t => t.id === id)) }, INNER = { "lab-research": id => d => d.getElementById("tab-" + id).click() };
   function shown(d, out = []) {      // every page you see now, also a page inside a page
     for (const f of d.querySelectorAll("iframe")) { let q = null; try { q = f.contentDocument; } catch (e) { /* not ours */ } if (!q || !q.body || !q.body.childElementCount || f.classList.contains("uit") || !f.getClientRects().length) continue;
@@ -515,7 +522,7 @@
   }
   const place = page => TABS.find(t => t.page === page || (t.url && WHAT[t.url.split("?")[0]] === page));
   function reveal(found, n = 40) { const t = place(found.page); if (t && t !== tab) open(t); if (t && !shown(document).some(([, def]) => def.help === found.page)) return n && setTimeout(() => reveal(found, n - 1), 150); explainAll(found); }
-  const lookup = v => HM_HELP.find(document, ["mpc", "diorama", "lab", "lab-house", "lab-whatif", "lab-research", "lab-settings", "lab-library"].filter(p => p === "lab" || PAGES || !place(p).page), v).map(f => [lang === "nl" ? f.row.t[0] : f.row.t[1], lang === "nl" ? f.row.x[0] : f.row.x[1], () => reveal(f)]);
+  const lookup = v => HM_HELP.find(document, ["mpc", "diorama", "lab", "lab-house", "lab-whatif", "lab-research", "lab-settings", "lab-library", ...EXTRAS.map(x => "lab-" + x.id)].filter(p => p === "lab" || PAGES || !place(p).page), v).map(f => [lang === "nl" ? f.row.t[0] : f.row.t[1], lang === "nl" ? f.row.x[0] : f.row.x[1], () => reveal(f)]);
   const onTab = (id, t, x, more) => ({ at: "#t-" + id, if: () => !$("t-" + id).hidden, run: () => open(TABS.find(q => q.id === id)), t, x, ...more });
   let before = null;
   const GUIDE = { wide: 470, title: ["Langs alle tabbladen, in drie minuten", "Along every tab, in three minutes"], invite: ["In drie minuten zie je wat elk tabblad doet. Achter de knop ‘Uitleg’ staan ook voorbeelden die je met één klik start.", "In three minutes you see what every tab does. The button ‘Guide’ also has examples that start with one click."],

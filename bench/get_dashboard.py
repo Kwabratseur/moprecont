@@ -16,8 +16,8 @@ from urllib.request import urlopen
 
 from bench.fetch import patiently
 
-VERSION = "v1.26.1"
-SHA256 = "e965c794924721728b5cb6da4b717f913581ed24480cf1cbf6b686392b177c33"
+VERSION = "v1.27.0"
+SHA256 = "6d31b07e7e156138ccd824272a5119ffeecdbeb57e1b4b534a07cfac75fa2805"
 URL = "https://raw.githubusercontent.com/Kwabratseur/heatmind-dashboard/{version}/heatmind-dashboard.js"
 NAME = "heatmind-dashboard.js"
 TARGET = Path(__file__).resolve().parent / "web" / NAME

@@ -10,6 +10,7 @@ INTERNAL_BOPTEST = "--internal-boptest"
 INTERNAL_HOUSE = "--internal-house"
 INTERNAL_MCP = "--internal-mcp"
 INTERNAL_WHAT_IF = "--internal-what-if"
+INTERNAL_EXTENSION = "--internal-extension"
 MODULES = {INTERNAL_REPLAY: "bench.replay", INTERNAL_BOPTEST: "bench.run_boptest",
            INTERNAL_HOUSE: "bench.local_house", INTERNAL_MCP: "bench.mcp_server", INTERNAL_WHAT_IF: "bench.what_if"}
 
@@ -61,6 +62,11 @@ def house_command(args):
 
 def what_if_command(args):
     return _module_command(INTERNAL_WHAT_IF, args)
+
+
+def extension_command(module, args):
+    """A module of an extension (bench/extensions.py) as a program of its own."""
+    return ([sys.executable, INTERNAL_EXTENSION, module] if getattr(sys, "frozen", False) else [sys.executable, "-m", module]) + list(args)
 
 
 def mcp_command(args):

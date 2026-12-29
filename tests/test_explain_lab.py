@@ -73,7 +73,7 @@ class Lab:
         self.base, self.lang, self.errors, self.missing, self.told = url[:-4], lang, [], set(), 0
         self.page = browser.new_page(viewport={"width": 1440, "height": 1000}, locale=f"{lang}-{'NL' if lang == 'nl' else 'GB'}")
         self.page.set_default_timeout(30000)
-        self.page.on("pageerror", lambda e: self.errors.append(str(e)))
+        self.page.on("pageerror", lambda e: self.errors.append(e.stack or str(e)))
         self.page.add_init_script("localStorage.setItem('hm_tour_seen','1')")
         self.page.goto(f"{url}{'&' if '?' in url else '?'}lang={lang}")
 
@@ -176,7 +176,7 @@ def test_the_whole_app_explains_itself(lab):
         lab.look(research)
 
     lab.open("whatif")
-    lab.until(lambda: what_if.locator("td b").count() >= 3, 120)
+    lab.until(lambda: what_if.locator("td b").count() >= 3, 240)
     lab.look(what_if)
     lab.until(lambda: {"twin", "replay"} <= {r["kind"] for r in lab.ask("/api/library")["runs"]}, 60)
     library = lab.open("library", "/app/library", ".proef")

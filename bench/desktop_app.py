@@ -20,10 +20,10 @@ import threading
 import webbrowser
 from pathlib import Path
 
-from bench import mcp_stdio
+from bench import extensions, mcp_stdio
 from bench.mcp_access import Access, app_file
 from bench.mcp_common import server_file
-from bench.runtime import MODULES, find_certificates, mcp_command, new_group
+from bench.runtime import INTERNAL_EXTENSION, MODULES, find_certificates, mcp_command, new_group
 
 DEFAULT_DATA = os.environ.get("HEATMIND_LAB_DIR") or str(Path.home() / ".heatmind-lab")
 
@@ -34,6 +34,11 @@ def worker(argv):
         if flag in argv:
             sys.argv = [sys.argv[0], *[arg for arg in argv if arg != flag]]
             return importlib.import_module(module).main() or 0
+    if len(argv) > 1 and argv[0] == INTERNAL_EXTENSION:
+        if argv[1].split(".")[0] not in {package for _, _, package in extensions.packages()}:
+            raise SystemExit(f"{argv[1]} is not part of an extension")
+        sys.argv = [argv[1], *argv[2:]]
+        return importlib.import_module(argv[1]).main() or 0
     return None
 
 
