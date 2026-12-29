@@ -360,6 +360,7 @@
     return el("table", {}, el("thead", {}, el("tr", {}, ...[T("Year", "Jaar"), T("Bought", "Gekocht"), T("Cheaper", "Goedkoper"), T("Less CO2", "Minder CO2"), T("In the purse", "In de beurs")].map(t => cell(t, "th")))), el("tbody", {}, ...rows.map(q => el("tr", {}, cell(String(q.year)), cell([...q.bought.map(name), q.cold_h > 20 ? T(`${num(q.cold_h, 0)} h too cold`, `${num(q.cold_h, 0)} uur te koud`) : null, q.interest ? T(`interest ${e0(q.interest)}`, `rente ${e0(q.interest)}`) : null].filter(Boolean).join(", ") || "–"), cell(e0(q.cost_ref - q.cost)), cell(num(q.kg_ref - q.kg, 0) + " kg"), cell(e0(q.money))))));
   }
   function ahead(svg, out, hair) {                            // what the plan was worth after every year; the line at nought is the sock of the neighbours
+    if (!S.shop) return;
     const R = [0, ...S.shop.ledger.map(q => q.ahead)], W = svg.clientWidth || 600, H = 190, L = 52, B = 24, top = Math.max(100, ...R) * 1.1, low = Math.min(0, ...R) * 1.1, x = i => L + (W - L - 14) * i / (R.length - 1), y = v => 8 + (H - 8 - B) * (top - v) / (top - low), marks = [0, Math.max(...R), ...(low < -100 ? [Math.min(...R)] : [])];
     svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.style.height = H + "px"; svg.innerHTML = marks.map(v => `<line x1="${L}" x2="${W - 14}" y1="${y(v)}" y2="${y(v)}" stroke="${v ? "rgba(246,236,220,.18)" : "#93b3ad"}" stroke-width="${v ? 1 : 2}"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${e0(v)}</text>`).join("") + `<path d="${R.map((v, i) => (i ? "L" : "M") + x(i).toFixed(1) + " " + y(v).toFixed(1)).join("")}" fill="none" stroke="#ff8a5c" stroke-width="2.5" stroke-linejoin="round"/>` + R.map((v, i) => i ? `<circle cx="${x(i)}" cy="${y(v)}" r="${i === hair ? 6 : 4}" fill="#ff8a5c" stroke="#0f2b2d" stroke-width="2"/><text x="${x(i)}" y="${H - 6}" text-anchor="middle">${i}</text>` : "").join("");
     out.textContent = hair ? `${T("year", "jaar")} ${hair}: ${e0(R[hair])}` : ""; svg.onpointermove = e => ahead(svg, out, Math.max(1, Math.min(R.length - 1, Math.round((e.clientX - svg.getBoundingClientRect().left - L) / (W - L - 14) * (R.length - 1))))); svg.onpointerleave = () => ahead(svg, out);
@@ -406,6 +407,7 @@
   }
   // ---------- the time: what is measured, what is still to come, and your plan on the same days
   function days(svg, out, over, hair) {
+    if (!S.weather || !S.rows) return;                        // the mouse leaves a graph while the next mission is being prepared
     const back = !over && V; if (back) { over = true; hair = null; }
     const W = svg.clientWidth || 700, H = 92, L = 34, n = S.weather.length - 1, x = h => L + (W - L - 4) * h / n, now = over || V ? n : S.rows.length / 4, all = S.weather, lo = Math.min(...all), hi = Math.max(...all, lo + 3), y = v => 20 + 32 * (hi - v) / (hi - lo), v = over ? S.values : plan(), K = S.keys, i0 = Math.floor(now), at0 = all[i0] + (now % 1) * ((all[i0 + 1] ?? all[i0]) - all[i0]);
     const when = h => new Date((S.begin + h * 3600) * 1000), name = h => when(h).toLocaleString(lang, { weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }), pts = (a, b) => all.map((t, i) => [i, t]).filter(([i]) => i >= a && i <= b), line = p => p.map(([i, t], k) => (k ? "L" : "M") + x(i).toFixed(1) + " " + y(t).toFixed(1)).join("");
@@ -568,6 +570,7 @@
     return [el("p", { id: "sp-traag" }, T(`In the last cool period the house lost ${num(drop)}° in ${num(cool)} hours. `, `In de laatste koele periode zakte het huis ${num(drop)}° in ${num(cool)} uur. `), warm < R.length ? T(`Warming up again took ${num((warm - on) / 4)} hours.`, `Weer warm worden duurde ${num((warm - on) / 4)} uur.`) : T("It was not warm again before the end.", "Het werd niet meer warm voor het einde."))];
   }
   function spend(svg, out, hair) {                            // euros per hour, both houses on one scale
+    if (!S.rows) return;
     const R = S.rows, k = n => S.keys.indexOf(n), W = svg.clientWidth || 600, H = 150, L = 44, B = 24, n = Math.floor(R.length / 4), of = c => Array.from({ length: n }, (_, i) => R[i * 4 + 3][k(c)] - (i ? R[i * 4 - 1][k(c)] : 0)), a = of("cost"), b = of("cost_ref"), top = Math.max(...a, ...b, .01) * 1.08, low = Math.min(0, ...a, ...b) * 1.08, w = (W - L - 6) / n, y = v => 8 + (H - 8 - B) * (top - v) / (top - low);
     const path = v => v.map((e, i) => (i ? "V" : "M" + L + " ") + y(e).toFixed(1) + "H" + (L + (i + 1) * w).toFixed(1)).join(""), when = i => new Date(R[i * 4][0] * 1000).toLocaleString(lang, { weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
     svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.style.height = H + "px";
@@ -577,6 +580,7 @@
     svg.onpointermove = e => spend(svg, out, Math.max(0, Math.min(n - 1, Math.floor((e.clientX - svg.getBoundingClientRect().left - L) / w)))); svg.onpointerleave = () => spend(svg, out);
   }
   function net(svg, out, hair) {                              // kW from the grid, both houses, below the line at which the fuse goes
+    if (!S.rows) return;
     const R = S.rows, k = n => S.keys.indexOf(n), W = svg.clientWidth || 600, H = 190, L = 44, B = 24, n = R.length, all = R.flatMap(q => [q[k("grid")] / 1000, q[k("grid_ref")] / 1000]), top = Math.max(S.fuse_kw, ...all) * 1.08, low = Math.min(0, ...all), x = i => L + (W - L - 6) * i / n, y = v => 8 + (H - 8 - B) * (top - v) / (top - low), when = i => new Date(R[i][0] * 1000).toLocaleString(lang, { weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
     const line = c => R.map((q, i) => (i ? "V" : "M" + L + " ") + y(q[k(c)] / 1000).toFixed(1) + "H" + x(i + 1).toFixed(1)).join(""), at = blownAt(); svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.style.height = H + "px";
     svg.innerHTML = [0, 5, 10, 15].map(v => `<line x1="${L}" x2="${W - 6}" y1="${y(v)}" y2="${y(v)}" stroke="rgba(246,236,220,.18)"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${v}</text>`).join("") + `<line x1="${L}" x2="${W - 6}" y1="${y(S.fuse_kw)}" y2="${y(S.fuse_kw)}" stroke="#ff9d8f" stroke-width="2" stroke-dasharray="4 4"/><text x="${W - 8}" y="${y(S.fuse_kw) + 15}" text-anchor="end">${num(S.fuse_kw, 2)} kW</text>`
@@ -585,6 +589,7 @@
     out.textContent = hair == null ? "" : `${when(hair)}  ${T("you", "jij")} ${num(R[hair][k("grid")] / 1000)} kW, ${T("neighbours", "buren")} ${num(R[hair][k("grid_ref")] / 1000)} kW, ${T("car", "auto")} ${num(R[hair][k("ev")], 0)}%`; svg.onpointermove = e => net(svg, out, Math.max(0, Math.min(n - 1, Math.floor((e.clientX - svg.getBoundingClientRect().left - L) / (W - L - 6) * n)))); svg.onpointerleave = () => net(svg, out);
   }
   function charge(svg, out, hair) {                           // the content of the battery, over the sun and the dearest hours
+    if (!S.rows) return;
     const R = S.rows, k = n => S.keys.indexOf(n), W = svg.clientWidth || 600, H = 170, L = 44, B = 24, n = R.length, x = i => L + (W - L - 6) * i / n, y = v => 8 + (H - 8 - B) * (1 - v / 100), top = Math.max(1, ...S.sun), when = i => new Date(R[i][0] * 1000).toLocaleString(lang, { weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
     const dear = i => { const d = Math.floor(i / 96) * 96, p = R.slice(d, d + 96).filter((_, j) => j % 4 === 0).map(q => q[k("price")]).sort((a, b) => b - a); return R[i][k("price")] >= p[4]; }; svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.style.height = H + "px";
     svg.innerHTML = R.map((_, i) => i % 4 === 0 && dear(i) ? `<rect x="${x(i)}" y="8" width="${x(4) - L}" shape-rendering="crispEdges" height="${H - 8 - B}" fill="#93b3ad" opacity=".28"/>` : "").join("") + `<path d="M${L} ${y(0)}${S.sun.slice(0, n / 4).map((v, h) => `L${x(h * 4 + 2).toFixed(1)} ${y(100 * v / top).toFixed(1)}`).join("")}L${x(n)} ${y(0)}Z" fill="#ffd45e" opacity=".3"/>`
@@ -593,7 +598,7 @@
     out.textContent = hair == null ? "" : `${when(hair)}  ${num(R[hair][k("soc")], 0)}%, ${power(R[hair][k("bat")])}, ${T("price", "prijs")} ${eur(R[hair][k("price")])}`; svg.onpointermove = e => charge(svg, out, Math.max(0, Math.min(n - 1, Math.floor((e.clientX - svg.getBoundingClientRect().left - L) / (W - L - 6) * n)))); svg.onpointerleave = () => charge(svg, out);
   }
   function chart(svg, out, hair) {
-    if (onlyStore()) return;
+    if (onlyStore() || !S.rows) return;
     const R = S.rows, k = n => S.keys.indexOf(n), W = svg.clientWidth || 600, H = 210, L = 34, B = 24, vals = [...R, ...(prev || [])].flatMap(r => [r[k("low")], r[k("low_ref")]]), lo = Math.min(-1, ...vals) - .2, hi = Math.max(.6, ...vals) + .2, x = i => L + (W - L - 6) * i / (R.length - 1), y = v => 8 + (H - 8 - B) * (hi - v) / (hi - lo);
     const line = c => R.map((r, i) => (i ? "L" : "M") + x(i).toFixed(1) + " " + y(r[k(c)]).toFixed(1)).join(""), at = i => new Date(R[i][0] * 1000), when = i => at(i).toLocaleString(lang, { weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }), w = (W - L - 6) / (R.length - 1); let worst = -1; R.forEach((r, i) => { if (r[k("home")] && r[k("low")] < -.5 && (worst < 0 || r[k("low")] < R[worst][k("low")])) worst = i; });
     const bands = []; R.forEach((r, i) => { if (!r[k("home")]) return; const b = bands[bands.length - 1]; if (b && b[1] === i - 1) b[1] = i; else bands.push([i, i]); });

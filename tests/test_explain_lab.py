@@ -182,6 +182,8 @@ def test_the_whole_app_explains_itself(lab, tmp_path):
     game.wait_for_selector("#sp-rang", timeout=30000)
     lab.look(game)
     game.evaluate("SPEL.begin('8.3')")
+    lab.until(lambda: game.evaluate("SPEL.state.S.state") == "starting")                       # the mouse leaves every graph while the next mission is being prepared
+    game.evaluate("() => [document, ...[...document.querySelectorAll('iframe')].map(f => f.contentDocument)].forEach(d => d.querySelectorAll('svg').forEach(e => e.onpointerleave && e.onpointerleave()))")
     lab.until(lambda: page.evaluate("() => LAB.shown(document).some(([d]) => d.querySelector('#sp-bouw'))"), 120)
     page.evaluate("() => { for (const [d] of LAB.shown(document)) { const e = d.getElementById('sp-bouw'); if (e) e.open = true; } }")
     assert page.evaluate(f"() => LAB.shown(document).filter(([d]) => d.getElementById('sp-bouw')).flatMap(([d]) => ({unknown})(d))") == []
