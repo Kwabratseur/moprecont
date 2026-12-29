@@ -18,7 +18,7 @@
   .missies{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px;margin-top:16px}
   .missie{text-align:left;border:0;border-radius:14px;background:#285759;padding:14px 16px 16px;display:grid;gap:4px;align-content:start} .missie:hover:not(:disabled){background:#316668} .missie:disabled{background:transparent;box-shadow:inset 0 0 0 1px var(--line);color:var(--dim);cursor:default} .missie b{font-weight:700} .missie small{font-size:14px;color:var(--dim)}
   #bord{position:absolute;inset:0;width:100%;height:100%;border:0} .weg{visibility:hidden}
-  #uitslag{position:absolute;left:16px;top:16px;bottom:16px;right:348px;overflow-y:auto;background:#123133;border-radius:18px;padding:22px 24px} #uitslag .rij{display:flex;gap:10px;flex-wrap:wrap;margin-top:20px}
+  #uitslag{position:absolute;left:16px;top:16px;bottom:16px;right:348px;overflow-y:auto;background:#123133;border-radius:18px;padding:22px 24px} #uitslag .rij{display:flex;gap:10px;flex-wrap:wrap;margin:20px -24px 0;padding:14px 24px;position:sticky;bottom:-22px;background:#123133}
   .cijfers{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:14px 22px;margin:18px 0} .cijfers b{display:block;font-size:26px;font-weight:800;line-height:1.15;font-variant-numeric:tabular-nums} .cijfers span{font-size:14px;color:var(--dim)}
   .knop{border:0;border-radius:12px;min-height:44px;padding:0 18px;background:#285759;font-weight:700} .knop:hover{background:#316668} .knop.vol{background:var(--coral);color:var(--ink)}
   figure{margin:0} figcaption{display:flex;flex-wrap:wrap;gap:4px 18px;font-size:14px;color:var(--dim)} figcaption i{display:inline-block;width:16px;height:3px;border-radius:2px;margin-right:7px;vertical-align:middle} figcaption output{margin-left:auto;color:var(--txt);font-variant-numeric:tabular-nums}
@@ -142,7 +142,7 @@
     if (!P.go) return; const run = S.state === "running", done = S.state === "done", begun = !!(S.rows && S.rows.length);
     P.go.textContent = done ? T("Try again", "Nog een keer") : run ? T("Pause", "Pauze") : begun ? T("Go on", "Verder") : T("Let the days pass", "Laat de dagen gaan"); P.go.disabled = S.state === "starting"; P.fast.textContent = speed === 7200 ? T("Faster", "Sneller") : T("Slower", "Rustiger");
     for (const [i] of Object.values(P.sliders)) i.disabled = done || S.state === "starting";
-    P.cold.textContent = num(S.score ? S.score.cold_h : 0); P.money.textContent = !begun || !S.score ? "–" : (S.score.saved_pct >= 0 ? "−" : "+") + num(Math.abs(S.score.saved_pct)) + "%"; P.part.style.width = 100 * (S.part || 0) + "%"; P.bar.setAttribute("aria-valuenow", Math.round(100 * (S.part || 0)));
+    P.cold.textContent = num(S.score ? S.score.cold_h : 0); P.money.textContent = !begun || !S.score ? "–" : (Math.abs(S.score.saved_pct) < .05 ? "" : S.score.saved_pct > 0 ? "−" : "+") + num(Math.abs(S.score.saved_pct)) + "%"; P.part.style.width = 100 * (S.part || 0) + "%"; P.bar.setAttribute("aria-valuenow", Math.round(100 * (S.part || 0)));
   }
   const oops = e => say(T("Something broke. It wasn't me. ", "Er ging iets stuk. Ik was het niet. ") + "(" + e.message + ")", "angry");
   async function send() { try { await json("/api/game/set", { values: mine }); onPlan(); } catch (e) { oops(e); } }
