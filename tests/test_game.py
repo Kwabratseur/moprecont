@@ -46,7 +46,7 @@ def test_every_text_is_there_in_both_languages():
 def test_the_cat_always_has_something_to_say():
     cat = BOOK["cat"]
     assert len(cat["end"]) == 4
-    for kind in ("plan", "run", "ai"):
+    for kind in ("plan", "run", "ai", "rules"):
         assert cat[kind][-1]["if"] == {} and all(line["if"] for line in cat[kind][:-1])
     assert all(line["mood"] in {"cold", "warm", "sleep", "smug", "angry", "grumpy", "happy"} for line in cat["run"])
 
@@ -61,9 +61,9 @@ def test_a_mission_can_be_won_and_not_by_accident(one):
     assert got["good"] == 3 and got["mistake"] <= 1 and got["nothing"] <= 1 and 1 <= got["careful"] <= 2, got
 
 
-@pytest.mark.parametrize("one", MISSIONS, ids=lambda m: m["id"])
+@pytest.mark.parametrize("one", [m for m in MISSIONS if set(m["controls"]) != {"battery"}], ids=lambda m: m["id"])          # those with a thermostat
 def test_leaving_the_heating_off_never_wins(one):
-    off = {**one, "controls": {"night_k": {"min": 0, "max": 9, "step": 1, "start": 0}, "day_k": {"min": -9, "max": 0, "step": 1, "start": 0}}, "fixed": {}}
+    off = {**one, "controls": {**{k: c for k, c in one["controls"].items() if k == "battery"}, "night_k": {"min": 0, "max": 9, "step": 1, "start": 0}, "day_k": {"min": -9, "max": 0, "step": 1, "start": 0}}, "fixed": {}}
     score, stars, _ = game.play(off, {"day_k": -6})
     assert score["saved_pct"] > 10 and stars == 0
 
@@ -129,6 +129,39 @@ def test_the_board_does_not_tell_what_the_plan_will_do():
 def test_the_page_knows_the_same_paces():
     with open(os.path.join(ROOT, "bench", "game.html"), encoding="utf-8") as fh:
         assert f"const TEMPO = {list(game.DAY_S)};" in fh.read()
+
+
+def test_the_battery_does_as_it_is_told():
+    """One rule per part of the day, next to the same house without a battery; the board shows where the rules lead and later what they did."""
+    one = game.mission("3.1", BOOK)
+    for bad in (["use"] * 3, ["use"] * 3 + ["eat"], "use", None, [0, 1, 2, 3]):
+        with pytest.raises(game.GameError):
+            game.check_values(one, {"battery": bad})
+    orders = ["charge", "wait", "sell", "use"]
+    assert [game.rule({"battery": orders}, h) for h in (0, 5.75, 6, 11, 16.75, 17, 23)] == ["charge", "charge", "wait", "sell", "sell", "use", "use"]
+    with game.R.sim_clock() as clk:
+        house = game.GameHouse(one)
+        house.begin(clk)
+        house.values = game.check_values(one, {"battery": orders})
+        house.plan()
+        ahead = house.files()["mpc.json"]["battery"]["plan"]["soc_kwh"]
+        assert len(ahead) == 48 == len(house.sun())
+        while not house.done:
+            house.record()
+            house.quarter(clk)
+        col = {k: [r[i] for r in house.rows] for i, k in enumerate(house.ROWS)}
+        done = house.review()["doc"]["battery"]["plan"]
+    soc = col["soc"]
+    assert soc[23] == 100 and soc[24:44] == [100] * 20 and soc[67] == pytest.approx(10, abs=.1)                 # full, held, empty
+    assert max(abs(a - b) for a, b in zip(ahead[:17], done["soc_kwh"])) < .3                                     # the forecast came true
+    assert done["soc_kwh"][-1] == pytest.approx(soc[-1] * house.mpc.bat_kwh / 100, abs=.01)
+    assert house.base.bat_w == 0 and house.score()["cost_ref"] == round(house.base.cost, 3) and house.score()["sold_kwh"] > 3
+    assert L.Meter(house.house).battery(-500) == -500                                                             # the simulator's own meter has no rules
+
+
+def test_the_page_knows_the_same_battery_rules():
+    with open(os.path.join(ROOT, "bench", "game.html"), encoding="utf-8") as fh:
+        assert f"const PARTS = {list(game.PARTS)}, RULES = {json.dumps(game.RULES)};" in fh.read()
 
 
 def test_the_plan_of_a_day():

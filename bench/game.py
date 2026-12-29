@@ -8,6 +8,7 @@ the player's values become the setpoints, and ``Building`` is its building, for 
 stays the measure. A mission is data (``bench/data/missions.json``): house, weather, price, controls, limits, texts.
 See docs/game-plan.md."""
 import argparse
+import copy
 import json
 import math
 import os
@@ -32,6 +33,8 @@ HEAT_COP = 3.0                           # what heat left in the house is worth:
 DAY_S = (100, 50, 25, 12, 6)              # seconds that a day takes: the steps of the slider; the last one is as fast as most computers can
 SPEEDS = (0.0, *(86400.0 / s for s in DAY_S))        # simulated seconds per second
 SHOW_EVERY = 2                           # quarters between two pictures while the days run fast; every quarter when there is time for it
+RULES = ("use", "charge", "sell", "wait")  # what the battery does: own use, from the grid, empty into the grid, nothing
+PARTS = (0, 6, 11, 17)                   # the hours at which the four parts of a day begin, each with its own rule
 DEAR_H = 5                               # the dearest hours of a day, counted apart
 
 
@@ -65,6 +68,11 @@ def check_values(one, raw, before=None):
                 raise GameError(f"{key} must be 24 hours: 1 warmer, -1 cooler, 0 as usual")
             out[key] = [int(v) for v in value]
             continue
+        if c.get("kind") == "battery":
+            if not isinstance(value, list) or len(value) != len(PARTS) or any(v not in RULES for v in value):
+                raise GameError(f"{key} must be {len(PARTS)} times one of: {', '.join(RULES)}")
+            out[key] = list(value)
+            continue
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not c["min"] <= value <= c["max"]:
             raise GameError(f"{key} must be a number from {c['min']:g} to {c['max']:g}")
         out[key] = float(value)
@@ -90,7 +98,20 @@ def offset(values, hour):
     return values.get("day_k", 0.0)
 
 
+def rule(values, hour):
+    """What the battery has to do at this hour of the day."""
+    return values["battery"][sum(hour >= begin for begin in PARTS) - 1]
+
+
 # ------------------------------------------------------------------ the house
+class Store(L.Meter):
+    """The meter of the player's house: the battery follows the rule of this part of the day."""
+    rule = "use"
+
+    def battery(self, want):
+        return super().battery({"charge": 1e6, "sell": -1e6, "wait": 0.0}.get(self.rule, want))
+
+
 class Building(L.House):
     """The thermostats stand where the player put them; the wish of the residents stays the measure."""
     decided = None
@@ -118,6 +139,7 @@ class GameHouse(L.LocalHouse):
             self.Y["price"] = np.full(self.Y["n"], float(one["price"]))
             self.Y["sell"] = self.Y["price"] / 1.21 - .11
         self.home_hours = one.get("home") or HOME
+        self.stores = "battery" in one["controls"] or "battery" in one.get("fixed", {})
         self.rows, self.spent, self.dear = [], {"mpc": 0.0, "base": 0.0}, {"mpc": 0.0, "base": 0.0}
 
     @property
@@ -135,6 +157,8 @@ class GameHouse(L.LocalHouse):
         out = self.out if self.unseen and self.values is not None else super().plan()
         if self.values is not None:
             t = self._local()
+            if self.stores:
+                self.mpc.rule = rule(self.values, t.tm_hour)
             supply = simcase.curve_supply(self.case, float(self.Y["t_out"][self.k])) or 36.5
             self.thermal.decided = (self.wish, self.wish + offset(self.values, t.tm_hour + t.tm_min / 60), float(supply))
         return out
@@ -159,7 +183,28 @@ class GameHouse(L.LocalHouse):
             for key in ("P", "P_base", "sup", "sup_base", "Tw", "heating", "Qv", "cop"):
                 if key in mpc["future"]:
                     mpc["future"][key] = mpc["future"][key][:1] + [None] * (ahead - 1)
+            if self.stores:
+                mpc["battery"] |= self.charge_ahead([v or 0.0 for v in mpc["past"]["P"][-DAY:]])
         return out
+
+    def charge_ahead(self, heat_pump):
+        """What the battery will hold when the player's rules meet the sun of the forecast and a heat pump that does as in the day before."""
+        meter, t, rows = copy.copy(self.mpc), self._local(), []
+        for i, k in enumerate(range(self.k, self.first + self.days * DAY)):
+            meter.rule = rule(self.values, (t.tm_hour + (t.tm_min / 60 + i / 4)) % 24)
+            net = float(self.Y["base"][k]) + heat_pump[i % len(heat_pump)] - float(self.Y["solar"][k])
+            bat = meter.battery(-net)
+            rows.append([meter.soc, bat, net + bat])
+        return self.by_hour(rows, self.k)
+
+    def by_hour(self, rows, k):
+        """Quarters of [content 0-1, W into the battery, W from the grid] from ``k`` on, as the plan the pages read."""
+        at = k - (k - self.first) % 4                       # the hour that is going on
+        hours = [rows[max(i, 0):i + 4] for i in range(at - k, len(rows), 4)]
+        return {"plan_t0": self.start + at * STEP_S, "plan": {
+            "soc_kwh": [round(q[-1][0] * self.mpc.bat_kwh, 2) for q in hours], "plan_w": [round(sum(r[1] for r in q) / len(q)) for q in hours],
+            "grid_w": [round(sum(r[2] for r in q) / len(q)) for q in hours],
+            "buy_h": [round(float(v), 4) for v in self.Y["price"][at:at + 4 * len(hours):4]], "sell_h": [round(float(v), 4) for v in self.Y["sell"][at:at + 4 * len(hours):4]]}}
 
     def review(self):
         """The last two days as the board shows them afterwards: everything is measured, on both sides of the white line, which stands
@@ -178,6 +223,13 @@ class GameHouse(L.LocalHouse):
         doc |= {"t_now": doc["t_past0"] + at * STEP_S, "future": {}, "n_future": 0, "now_values": {
             "t_out": past["To"][at], "price": past["price"][at], "hp_power_w": past["P"][at],
             "zones": {z["id"]: {"t": z["T"][at], "sp": (z.get("sp") or [None] * n)[at]} for z in [*doc["zones"], *doc["uncontrolled"]]}}}
+        begin = self.k - n
+        load = np.array([r[self.ROWS.index("hp")] for r in rows]) + self.Y["base"][begin:self.k]
+        doc["outlook"] = {"t0": self.start + begin * STEP_S, "battery": {"load_h": [round(float(v)) for v in load.reshape(-1, 4).mean(axis=1)]}}
+        if self.stores:                                     # what the battery did, in the place of its plan
+            col = [self.ROWS.index(key) for key in ("soc", "bat", "grid")]
+            doc["battery"] |= {**self.by_hour([[r[col[0]] / 100, r[col[1]], r[col[2]]] for r in rows], begin), "value": {}, "soc_kwh": None}
+            doc["now_values"]["bat_soc"] = rows[at][col[0]]
         doc["energy"] = {"hist": (doc.get("energy") or {}).get("hist")}
         for edge in (doc.get("network") or {}).get("edges", []):
             edge["flow"] = None                              # that was the flow at the end
@@ -188,11 +240,20 @@ class GameHouse(L.LocalHouse):
         end = self.first + self.days * DAY
         return [round(float(v), 1) for v in self.Y["t_out"][self.first:end + 1:DAY // 24]]
 
+    def sun(self):
+        """kW from the panels in every hour of the mission, ahead as well; None without panels."""
+        if not self.house["pv_kwp"]:
+            return None
+        return [round(float(np.mean(self.Y["solar"][i:i + 4])) / 1000, 2) for i in range(self.first, self.first + self.days * DAY, DAY // 24)]
+
     def begin(self, clk):
         """The day before, then the player's turn."""
         self.warm_up(clk)
         self.values, self.first = check_values(self.mission, {}), self.k
-        self.heat0 = self._heat("mpc")
+        if self.stores:                                     # the player's battery, next to the same house without one; both bills from zero
+            self.controls["switch.mpc_heating_battery_control"][0] = "off"
+            self.mpc = Store(self.house, self.mpc.soc, self.mpc.ev)
+            self.base = L.Meter({**self.house, "battery_kwh": 0.0, "battery_kw": 0.0}, ev=self.base.ev)
         clk["t"] = self.now()
         self.plan()
 
@@ -209,15 +270,18 @@ class GameHouse(L.LocalHouse):
             kwh = self.realized[kind]["hp_el_w"] * STEP_S / 3.6e6
             self.spent[kind] += kwh * price
             self.dear[kind] += kwh * dear
+        if self.stores:                                     # the whole bill, not only that of the heating
+            self.spent = {"mpc": self.mpc.cost, "base": self.base.cost}
         zones = self.thermal.zone_names
         low = {kind: min(self.realized[kind]["T"][z] - w for z, w in zip(zones, self.wish)) for kind in self.spent}
         self.rows.append([round(self.now() - STEP_S), any(a <= t.tm_hour < b for a, b in self.home_hours), round(float(low["mpc"]), 2), round(float(low["base"]), 2),
                           round(self.realized["mpc"]["hp_el_w"]), round(self.realized["base"]["hp_el_w"]), round(offset(self.values, t.tm_hour + t.tm_min / 60), 2),
-                          round(price, 4), round(float(self.Y["t_out"][self.k - 1]), 1), round(self.spent["mpc"], 3), round(self.spent["base"], 3), t.tm_hour])
+                          round(price, 4), round(float(self.Y["t_out"][self.k - 1]), 1), round(self.spent["mpc"], 3), round(self.spent["base"], 3), t.tm_hour,
+                          round(self.mpc.soc * 100, 1), round(self.mpc.bat_w), round(self.mpc.grid_w), round(self.base.grid_w)])
         clk["t"] = self.now()
         self.plan()
 
-    ROWS = ("t", "home", "low", "low_ref", "hp", "hp_ref", "set", "price", "t_out", "cost", "cost_ref", "hour")
+    ROWS = ("t", "home", "low", "low_ref", "hp", "hp_ref", "set", "price", "t_out", "cost", "cost_ref", "hour", "soc", "bat", "grid", "grid_ref")
 
     def _heat(self, kind):
         """kWh in rooms, floors and walls, seen from 0 degrees."""
@@ -230,9 +294,12 @@ class GameHouse(L.LocalHouse):
         rows, prices = self.rows, self.day_prices()
         short = (self._heat("base") - self._heat("mpc")) / HEAT_COP
         owed = short * float(np.mean(prices if short > 0 else sorted(prices)[:DEAR_H]))
+        more = self.mpc.kept(1.0) if self.stores else 0.0     # kWh in the battery, more than at the start: worth the same two prices
+        owed -= more * float(np.mean(sorted(prices)[:DEAR_H] if more > 0 else prices))
         cost, ref = self.spent["mpc"] + owed, self.spent["base"]
         cold = lambda i: sum(bool(r[1] and r[i] < -COLD_K) for r in rows) * STEP_S / 3600.0
-        return {"cost": round(cost, 3), "cost_ref": round(ref, 3), "owed": round(owed, 3), "saved_pct": round(100 * (ref - cost) / ref, 2) if ref > .01 else 0.0,
+        return {"cost": round(cost, 3), "cost_ref": round(ref, 3), "owed": round(owed, 3), "saved_eur": round(ref - cost, 2), "sold_kwh": round(self.mpc.sold if self.stores else 0.0, 2),
+                "saved_pct": round(100 * (ref - cost) / ref, 2) if ref > .01 else 0.0,
                 "dear_pct": round(100 * (1 - self.dear["mpc"] / self.dear["base"]), 1) if self.dear["base"] > .01 else 0.0,
                 "cold_h": round(cold(2), 2), "cold_h_ref": round(cold(3), 2),
                 "coldest": round(min((r[2] for r in rows if r[1]), default=0.0), 2), "coldest_ref": round(min((r[3] for r in rows if r[1]), default=0.0), 2)}
@@ -307,7 +374,7 @@ def serve(out_dir, lang="en", stdin=sys.stdin, book=None):
             score = house.score()
             now |= {"mission": house.mission["id"], "t": house.now() + house.again, "begin": house.start + house.first * STEP_S, "part": (house.k - house.first) / (house.days * DAY),
                     "values": house.values, "score": score, "stars": stars(house.mission, score) if house.done else None, "hint": hint(house.mission, score) if house.done else None,
-                    "keys": GameHouse.ROWS, "rows": house.rows, "prices": house.day_prices(), "weather": house.weather(), "outside": float(house.Y["t_out"][house.k]), "other": other, "wish": float(np.mean(house.wish))}
+                    "keys": GameHouse.ROWS, "rows": house.rows, "prices": house.day_prices(), "weather": house.weather(), "sun": house.sun(), "outside": float(house.Y["t_out"][house.k]), "other": other, "wish": float(np.mean(house.wish))}
         L.write_json(os.path.join(out_dir, "status.json"), clean(now))
 
     def show():
@@ -370,8 +437,8 @@ def main(argv=None):
     ap.add_argument("--lang", choices=sorted(houses.LANGS), default="en")
     ap.add_argument("--try", dest="attempt", nargs="+", metavar=("MISSION", "KEY=VALUE"), help="one attempt, printed")
     args = ap.parse_args(argv)
-    if args.attempt:                     # hours=+++---..: warmer, cooler or as usual, 24 times
-        values = {k: ["-.+".index(c) - 1 for c in v] if k == "hours" else float(v) for k, v in (pair.split("=", 1) for pair in args.attempt[1:])}
+    if args.attempt:                     # hours=+++---..: warmer, cooler or as usual, 24 times; battery=charge,use,charge,use
+        values = {k: ["-.+".index(c) - 1 for c in v] if k == "hours" else v.split(",") if k == "battery" else float(v) for k, v in (pair.split("=", 1) for pair in args.attempt[1:])}
         score, n, _ = play(mission(args.attempt[0]), values, args.lang)
         print(json.dumps({"stars": n, **score}))
         return 0

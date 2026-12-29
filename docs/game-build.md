@@ -18,12 +18,12 @@ one for the obvious mistake), when every field explains itself in both languages
 **The recipe for a mission:** measure first (`python -m bench.game --try 1.1 night_to=3`), pick limits with room on both sides, write the texts,
 add the players, then play it. When two missions have the same answer, one of them changes: that happened to 1.2.
 
-## Looking back and KatAI (built, holds for every chapter)
+## Looking back and the verdict of Grumbles (built, holds for every chapter)
 
 1. After an attempt the player moves through the days in the house itself: drag the time line, play the days again, or go to a moment that
    matters (coldest, dearest hour, heating back on). Everything left and right of the line is measured: `GameHouse.review()` puts the lived
    quarters in the file the Diorama reads (`review.json`), one per two days.
-2. "KatAI" is Grumbles going over the quarters: a rule per kind of mistake in `cat.ai` of `missions.json`, first match wins. No language model.
+2. Grumbles goes over the quarters: a rule per kind of mistake in `cat.ai` of `missions.json`, first match wins. No language model.
    The sums are right, the tone is his. A new chapter adds its own rules and moments (`cat.spots`).
 3. He compares with the attempt before, and has something to say about pausing, the pace and doing nothing.
 
@@ -39,12 +39,15 @@ add the players, then play it. When two missions have the same answer, one of th
    hours won the peak day.
 6. View: Time. *Cat:* finds a price per hour an insult, and sleeps on the warm floor when it works.
 
-## Chapter 3: sun and battery
+## Chapter 3: sun and battery (built)
 
-1. `Meter` already takes a battery command: the player chooses a rule per part of the day (own use, charge, sell, wait), four parts.
-2. Score in total costs, with the battery content counted (`kept`), and `sold_kwh` for 3.1.
-3. The ordinary house next to it keeps its battery on own use, as in the Twin. Seasons through `month`.
-4. Views: Power, Battery. *Cat:* lies on the inverter and claims the sun.
+1. The player gives the battery one order in each of four parts of the day (own use, charge, sell, wait): `Store`, a `Meter` with a rule.
+2. The score is in euros of the whole bill (`saved_eur`) against the same house *without* a battery: next to a battery on own use, the best plan
+   of July would win nothing. More or less in the battery at the end counts as heat does: a shortage at the average price, a surplus at the cheapest.
+3. *Measured*, all 256 plans: July 3.1 own use €1.97 (night charging €0.59). January 3.2 charge, use, charge, use €2.28, the next best €1.26, own
+   use −€0.07. April 3.3 battery alone €5.21, with warm floors in the afternoon €7.60, own use €1.79.
+4. The board shows ahead what the battery will hold with these orders and this sun, and afterwards what it did. What it earns is not told.
+5. Views: Power, Battery. *Cat:* lies on the inverter and claims the sun.
 
 ## Chapter 4: the car and the grid
 
@@ -70,7 +73,9 @@ add the players, then play it. When two missions have the same answer, one of th
 
 1. A year out of eight typical days, four seasons side by side, with `changed_house` of What if. The shop has prices with source and date.
 2. CO2 per hour, when a source allows it (see the plan); the score gets kg CO2 and money together, never added up.
-3. 7.3: ten years with a budget per year. *Cat:* the budget has a line for tuna.
+3. End game (idea of the user): things break, and you pay for them from what you saved. A worn compressor, an inverter, a leaking tank; who
+   played thriftily has the money, who did not chooses between a cold cat and a loan. Belongs in 7.3 and goes on in chapter 8.
+4. 7.3: ten years with a budget per year. *Cat:* the budget has a line for tuna.
 
 ## Chapter 8: your own house
 
