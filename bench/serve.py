@@ -1095,7 +1095,7 @@ def main(argv=None, ready=None):
     configure(args.data)
     BOOK = HouseBook(RUNTIME)
     HOUSE = HouseRunner(RUNTIME, dict(os.environ, PYTHONPATH=_pythonpath()), BOOK)
-    GAME = GameRunner(RUNTIME, dict(os.environ, PYTHONPATH=_pythonpath()))
+    GAME = GameRunner(RUNTIME, dict(os.environ, PYTHONPATH=_pythonpath()), BOOK)
     HA = HomeAssistant(RUNTIME)
     LIBRARY = Library(args.mcp_data)
     LIBRARY.busy = lambda: {boptest_now().get("run_id")}

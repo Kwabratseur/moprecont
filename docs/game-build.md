@@ -117,9 +117,9 @@ as `window` in mpc.json; the Diorama reads its length once and lets *now* move t
 
 | Mission | What breaks | Three stars | What wins | Result |
 |---|---|---|---|---|
-| 6.1 Radio silence | the sensor outside at 8:00, the thermostat of a room at 10:00 | everything mended, 4 h too cold, 165 euros | the room right away, outside tomorrow | 0.75 to 2.75 h; only outside: 28 h |
-| 6.2 The thermostat that lies | a thermostat reads up to 2.5 degrees too high from 8:00 | mended with one visit (95 euros), 10 h | cat to the cold floor, then the mechanic | 6.5 to 8.5 h; guessing: 30 h |
-| 6.3 Saturday night | the cat warms a thermostat from 15:00, outside silent at 17:00, a room at 19:00 | one visit of 95 euros, 15 h | move the cat, mechanic on Sunday morning | 10.75 to 13.5 h; mechanic for the cat: 24 h |
+| 6.1 Radio silence | the sensor outside at 7:00, an empty battery from 9:00 (blinks, then silent), a window open from 15:00 | all solved, 5 h too cold, 48 euros | battery and window yourself, outside tomorrow | 2 to 4.25 h; mechanic for everything: 24 h, 240 euros |
+| 6.2 The thermostat that lies | a thermostat reads up to 2.5 degrees too high from 8:00, a radiator stays shut from 10:00, a lamp heats a thermostat from 17:00 | all solved, 12 h, 130 euros | cat to the liar, both rooms in one visit, move the lamp | 9.25 to 10.5 h; guessing: 31 h |
+| 6.3 Saturday night | the cat on a thermostat 15:00, outside silent 16:00, window 17:00, battery 18:00, radiator 20:00 | all solved, 14.5 h, 128 euros | cat away, window and battery yourself, one visit on Sunday morning | 10.75 to 13.25 h; mechanic for the cat: 24 h |
 
 1. *Faults* are data (`faults`: what, kind, from, k, grow_h, cat). `GameHouse.tell()` makes what every sensor says; the engine and the board get
    that, the simulator keeps the truth. A thermostat that reads too high shuts its valve that much too early; a silent one shuts it.
@@ -149,12 +149,31 @@ as `window` in mpc.json; the Diorama reads its length once and lets *now* move t
 7. The end counts money and what purchases are still worth, less what the neighbours have in their sock. Every plan of 7.3 was tried with a table
    of all combinations: about one in sixteen plans that stay warm gets three stars.
 
-## Chapter 8: your own house
+**Second version, a detective story** (the first was found a bit dull). Seven culprits, each with its own trail in the line of its sensor: gone at
+once (broken), gaps (empty battery), a fast fall (window), a steady fall (radiator), a jump in the evening (lamp), and none at all (the liar and the
+cat). Tapping a room shows that line. Residents make a statement about their floor, not the room (free, every four hours, not at night). Battery,
+window and lamp are done by hand: half an hour, one at a time, awake. A second room in the same visit of the mechanic costs less, so it pays to
+collect evidence first. A floor complains again when it had been warm in between.
 
-1. The house of the tab House, or the copy of the real one that What if already makes. Reading only.
-2. The five earlier ideas are tried on it; the largest gain is the advice of 8.1. Week challenge from a number in the date, without internet.
-3. Free play: house, month, weather, faults. At the end the way to What if and Research.
-   *Cat:* moves in with you.
+## Chapter 8: your own house (built)
+
+`bench/game_home.py`. The house is the one of the tab House, or the example house when nobody chose one. A house made there from Home Assistant is
+an ordinary description too. The game only reads it.
+
+| Mission | What it does | Three stars | Measured |
+|---|---|---|---|
+| 8.1 Know your house | six or seven ideas on the same two days; two may be tried, three are bet on, in order. Every attempt another season | the best on top, and the right three | with a car: charging after midnight, about 2 to 2.5 euros a day; the apartment: panels, 0.8 to 1.3; charging the battery from the grid earns 1.4 in January and costs 0.7 in April |
+| 8.2 This week | house, month, weather and twist from the number of the week, without internet; the same everywhere | 98% of what the cat saved, no colder | the cat needs 5 to 9 attempts |
+| 8.3 Free play | house, month, weather and twists of the player | the same | the same |
+
+- **Limits without weighing beforehand.** Nobody can test a mission in a house that we do not know. So Grumbles plays it first with a handful of simple
+  plans (hours, car, battery), and what he reaches are the stars: every mission can be won. When nothing can be saved, the limit is not spoiling it.
+- **Twists:** everybody at the office, a dear evening, a stormy night with nearly free power, half a heat pump, and something that breaks (chapter 6,
+  in a random room, together with the plan of the day).
+- **Veto:** an idea that makes the house more than 5 hours too cold counts for nothing.
+- **Sharing:** one line to copy, with the week, the stars and the result. Nothing about the house, nothing is sent.
+- A new week is a new result; the stars on the map stay.
+- *Left out:* the CO2 sensor of the player's own Home Assistant. It waits for somebody who misses it.
 
 ## Along the way
 

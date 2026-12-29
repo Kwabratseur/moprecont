@@ -171,6 +171,23 @@ def test_the_whole_app_explains_itself(lab, tmp_path):
     page.evaluate(press, "#sp-go")
     game.wait_for_selector("#sp-kasboek", timeout=90000)
     lab.look(game)
+    game.evaluate("SPEL.begin('8.1')")                                                        # and so has your own house
+    lab.until(lambda: page.evaluate("() => LAB.shown(document).some(([d]) => d.querySelector('[data-idee]'))"), 120)
+    assert page.evaluate(f"() => LAB.shown(document).filter(([d]) => d.getElementById('sp-ideeen')).flatMap(([d]) => ({unknown})(d))") == []
+    for idea in ("car", "walls", "glass"):
+        page.evaluate(press, f"[data-idee={idea}] .sp-inzet")
+        lab.until(lambda: idea in game.evaluate("SPEL.state.S.quest.podium"))
+    lab.until(lambda: page.evaluate("() => LAB.shown(document).some(([d]) => d.querySelector('[data-idee]') && !d.getElementById('sp-go').disabled)"))
+    page.evaluate(press, "#sp-go")
+    game.wait_for_selector("#sp-rang", timeout=30000)
+    lab.look(game)
+    game.evaluate("SPEL.begin('8.3')")
+    lab.until(lambda: page.evaluate("() => LAB.shown(document).some(([d]) => d.querySelector('#sp-bouw'))"), 120)
+    page.evaluate("() => { for (const [d] of LAB.shown(document)) { const e = d.getElementById('sp-bouw'); if (e) e.open = true; } }")
+    assert page.evaluate(f"() => LAB.shown(document).filter(([d]) => d.getElementById('sp-bouw')).flatMap(([d]) => ({unknown})(d))") == []
+    page.evaluate("() => { const [d] = LAB.shown(document).find(([d]) => d.getElementById('sp-bouw')), t = d.getElementById('sp-tempo'); t.value = 4; t.dispatchEvent(new d.defaultView.Event('input')); d.getElementById('sp-go').click(); }")
+    game.wait_for_selector("#sp-duel", timeout=90000)
+    lab.look(game)
 
     what_if = lab.open("whatif", "/app/whatif", "#voet button")
     lab.look(what_if)
@@ -201,7 +218,7 @@ def test_the_whole_app_explains_itself(lab, tmp_path):
         lab.look(research)
 
     lab.open("whatif")
-    lab.until(lambda: what_if.locator("td b").count() >= 3, 120)
+    lab.until(lambda: what_if.locator("td b").count() >= 3, 240)
     lab.look(what_if)
     lab.until(lambda: {"twin", "replay"} <= {r["kind"] for r in lab.ask("/api/library")["runs"]}, 60)
     library = lab.open("library", "/app/library", ".proef")

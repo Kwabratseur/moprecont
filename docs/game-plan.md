@@ -116,9 +116,9 @@ the planning is what you watch. Results to compare with are calculated beforehan
 
 | Mission | Idea | Assignment |
 |---|---|---|
-| 6.1 Radio silence | A missing sensor is easy to find, but is it urgent? | Two are silent: which one cannot wait? |
-| 6.2 The thermostat that lies | A drifting sensor looks healthy | A cold room, a warm number: which is wrong? |
-| 6.3 Saturday night | Costs of a repair against costs of waiting | Three signs, money for one visit |
+| 6.1 Radio silence | A missing sensor is easy to find, but is it urgent? | Three things go wrong: what can you do yourself, what can wait? |
+| 6.2 The thermostat that lies | A drifting sensor looks healthy | A liar, a shut radiator and a lamp: find them, then make one call |
+| 6.3 Saturday night | Costs of a repair against costs of waiting | Five cases in one evening, money for one visit |
 
 *Tried:* HeatMind keeps running through each fault. It reports a missing sensor at once and sees a drift of
 2 degrees after about 3 hours. A stuck one lowers its trust in the model right away and shows as a prediction error after

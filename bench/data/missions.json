@@ -246,7 +246,23 @@
    "nothing": {"nl": ["{room} was niet stuk. Je hebt {eur} betaald voor een gesprek.", "Niets gevonden in {room}. {eur}. Daar had ik drie jaar van gegeten."], "en": ["{room} wasn't broken. You paid {eur} for a conversation.", "Nothing found in {room}. {eur}. I could have eaten for three years on that."]},
    "cat": {"nl": ["De monteur tilde mij op en zei: hier ligt een kat. {eur}. Voor die kennis.", "Aan {room} mankeert niets. Er lag iemand tegenaan. Laten we het daarbij houden."], "en": ["The mechanic lifted me and said: there is a cat here. {eur}. For that insight.", "Nothing wrong with {room}. Somebody was lying against it. Let's leave it at that."]},
    "sent": {"nl": ["Naar {room}? Lopend? Goed. Reken op een uur.", "Ik ga al. Ik ga al. Er liggen drie zonnevlekken op de route."], "en": ["To {room}? On foot? Fine. Give me an hour.", "I'm going. I'm going. There are three patches of sun on the way."]},
-   "called": {"nl": ["Een monteur. Ik ga onder het bed liggen.", "Er komt een vreemde met een koffer. Ik houd mijn koffer ook klaar."], "en": ["A mechanic. I'll be under the bed.", "A stranger with a case is coming. I'm keeping my own case packed."]}
+   "called": {"nl": ["Een monteur. Ik ga onder het bed liggen.", "Er komt een vreemde met een koffer. Ik houd mijn koffer ook klaar."], "en": ["A mechanic. I'll be under the bed.", "A stranger with a case is coming. I'm keeping my own case packed."]},
+   "window": {"nl": ["{room}: het tocht door mijn snorharen. {feels}°. Er staat een raam open. Zaak gesloten. Raam niet.", "In {room} waait het. Binnen. {feels}°. Ik heb bladeren gezien. En een duif, die lachte."], "en": ["{room}: a draught in my whiskers. {feels}°. A window is open. Case closed. Window not.", "It's windy in {room}. Indoors. {feels}°. I saw leaves. And a pigeon, laughing."]},
+   "valve": {"nl": ["{room}: de radiator is ijskoud. {feels}°. Ik lag erop. Ik neem dit persoonlijk.", "Het kastje in {room} vraagt om warmte en de radiator zwijgt. {feels}°. Herkenbaar huwelijk."], "en": ["{room}: the radiator is ice cold. {feels}°. I lay on it. I take this personally.", "The box in {room} asks for heat and the radiator says nothing. {feels}°. I know marriages like that."]},
+   "lamp": {"nl": ["{room}: er staat een lamp tegen het kastje te gloeien. Dat denkt dat het in Spanje is. Het is {feels}°.", "Verdachte in {room}: één schemerlamp, warm, zonder alibi. In de kamer is het {feels}°."], "en": ["{room}: a lamp is glowing against the box. It thinks it's in Spain. It is {feels}°.", "Suspect in {room}: one table lamp, warm, without an alibi. The room is at {feels}°."]},
+   "battery": {"nl": ["{room}: er knippert een lampje. Rood, zwak, wanhopig. Zoals ik om vijf voor zes.", "Het kastje in {room} fluistert nog wat. Het heeft honger. Het wil een batterij."], "en": ["{room}: a small light is blinking. Red, faint, desperate. Like me at five to six.", "The box in {room} is whispering. It's hungry. It wants a battery."]},
+   "silly": {"nl": ["De monteur keek mij aan. Ik keek de monteur aan. Dit had je zelf gekund. {eur}.", "{room} doet het weer. Het duurde één minuut en {eur}. De monteur lachte op de gang."], "en": ["The mechanic looked at me. I looked at the mechanic. You could have done this yourself. {eur}.", "{room} works again. It took one minute and {eur}. The mechanic laughed in the hall."]},
+   "didbattery": {"nl": ["{room} praat weer. Voor drie euro. Ik heb dure woorden gehoord voor minder.", "Nieuwe batterij in {room}. Het kastje leeft. De oude ligt onder de bank. Vraag niet hoe."], "en": ["{room} talks again. For three euros. I have heard fancy words for less.", "New battery in {room}. The box lives. The old one is under the sofa. Don't ask."]},
+   "didwindow": {"nl": ["Raam dicht in {room}. De duif is teleurgesteld. Ik ook, eerlijk gezegd.", "Het raam van {room} is dicht. De puber heet nu 'de verdachte'."], "en": ["Window shut in {room}. The pigeon is disappointed. So am I, to be honest.", "The window of {room} is shut. The teenager is now called 'the suspect'."]},
+   "didmove": {"nl": ["De lamp in {room} staat ergens anders. Ik lag er net lekker onder. Bedankt.", "Lamp verplaatst. {room} ontdekt dat het toch januari is."], "en": ["The lamp in {room} has moved. I was comfortable under it. Thanks.", "Lamp moved. {room} finds out that it's January after all."]},
+   "didnothing": {"nl": ["Dat was het niet, in {room}. Half uur kwijt. Een detective zou nu wegkijken.", "In {room} was dat niet het probleem. Ik noteer: speurder raadt."], "en": ["That wasn't it, in {room}. Half an hour gone. A detective would look away now.", "That was not the problem in {room}. I note: investigator is guessing."]},
+   "hands": {"nl": ["Jij doet het zelf? Ik pak een stoel. Voor mij.", "Naar {room}, met je eigen handen. Moedig. Neem een zaklamp mee."], "en": ["You'll do it yourself? I'll get a chair. For me.", "To {room}, with your own hands. Brave. Take a torch."]},
+   "saywindow": {"nl": ["{who}: “Een raam? Welk raam? Ik heb helemaal géén raam opengezet. Waarom vraag je dat?”", "{who}: “Frisse lucht is gezond. Hypothetisch. Ik zeg niet dat er iets openstaat.”"], "en": ["{who}: “A window? What window? I did not open any window. Why do you ask?”", "{who}: “Fresh air is healthy. Hypothetically. I'm not saying anything is open.”"]},
+   "sayvalve": {"nl": ["{who}: “De radiator is steenkoud. Ik dacht dat we aan het bezuinigen waren.”", "{who}: “Het kastje zegt dat het koud is. Eindelijk iemand die het met me eens is.”"], "en": ["{who}: “The radiator is stone cold. I thought we were saving money.”", "{who}: “The box says it's cold. At last somebody agrees with me.”"]},
+   "saylamp": {"nl": ["{who}: “Mooi hè, mijn nieuwe lamp? Hij paste precies naast dat kastje aan de muur.”", "{who}: “Ik heb het gezellig gemaakt. Sinds het gezellig is, is het koud. Gek.”"], "en": ["{who}: “Do you like my new lamp? It fitted right next to that box on the wall.”", "{who}: “I made it cosy. Since it's cosy, it's cold. Odd.”"]},
+   "saybattery": {"nl": ["{who}: “Er knippert hier iets. Al een tijdje. Ik dacht dat het een feestje was.”", "{who}: “Dat kastje valt steeds in slaap. Net als ik.”"], "en": ["{who}: “Something is blinking here. Has been for a while. I thought it was a party.”", "{who}: “That box keeps falling asleep. Just like me.”"]},
+   "saydrift": {"nl": ["{who}: “Volgens het kastje is het hier heerlijk. Mijn tenen lezen een ander kastje.”", "{who}: “Het getal is perfect. Ik heb er een foto van gemaakt, met mijn wanten aan.”"], "en": ["{who}: “The box says it's lovely in here. My toes are reading another box.”", "{who}: “The number is perfect. I took a picture of it, with my mittens on.”"]},
+   "saynothing": {"nl": ["{who}: “Niets gezien, niets gehoord. Is er nog taart?”", "{who}: “Hier is alles in orde. Dat zeg ik zonder te knipperen.”"], "en": ["{who}: “Saw nothing, heard nothing. Is there any cake left?”", "{who}: “Everything is fine here. I say that without blinking.”"]}
   },
   "phone": {"nl": ["De telefoon. Ze komen eerder: {back}. HeatMind heeft geen oren. Ik wel, maar ik zeg niks.", "Er is gebeld. {back} staan ze voor de deur. Iemand moet dat aan de computer vertellen."], "en": ["The telephone. They're coming earlier: {back}. HeatMind has no ears. I do, but I'm not telling.", "They called. {back} they'll be at the door. Somebody should tell the computer."]},
   "runs": [
@@ -272,6 +288,18 @@
    "cold": {"nl": ["Een jaar lang kou. Ik heb gewoond in jouw trui, met jou erin.", "{cold} uur te koud. Ik heb ze geteld. Hardop."], "en": ["A year of cold. I lived in your jumper, with you in it.", "{cold} hours too cold. I counted them. Aloud."]},
    "gain": {"nl": ["Jaar voorbij. {eur} goedkoper dan de buren. Ze vroegen of we ruzie hadden met de meter.", "{eur} bespaard. Dat zijn {cans} blikjes. Ik noem maar wat."], "en": ["A year gone. {eur} cheaper than the neighbours. They asked if we had words with the meter.", "{eur} saved. That is {cans} tins. Just saying."]},
    "same": {"nl": ["Een jaar voorbij, en alles is hetzelfde. Ik herken een meesterplan.", "Precies zo duur als de buren. Gezellig."], "en": ["A year gone, and everything is the same. I know a master plan when I see one.", "Exactly as dear as the neighbours. Cosy."]}
+  },
+  "home": {
+   "making": {"nl": ["Ik speel het eerst zelf even. Poging {n} van {of}. Niet kijken.", "Poging {n} van {of}. Ik doe dit met één poot."], "en": ["I'll play it myself first. Attempt {n} of {of}. Don't look.", "Attempt {n} of {of}. I'm doing this with one paw."]},
+   "try": {"nl": ["{what}: {eur} per dag. Nu weet jij het ook. Ik wist het al.", "{what} scheelt {eur} per dag. Genoteerd, met tegenzin."], "en": ["{what}: {eur} per day. Now you know too. I knew already.", "{what} saves {eur} per day. Noted, reluctantly."]},
+   "trybad": {"nl": ["{what} kost geld: {eur} per dag. Verkopers noemen dat een investering.", "{what}: {eur} per dag erbij. Goed dat je het probeerde. Voor mij."], "en": ["{what} costs money: {eur} per day. Salespeople call that an investment.", "{what}: {eur} per day extra. Good that you tried. For me."]},
+   "veto": {"nl": ["{what}? {cold} uur kou. Veto. Ik heb vier poten en ze zijn alle vier tegen.", "{what}: {cold} uur te koud. Afgekeurd door de bewoner. De echte."], "en": ["{what}? {cold} hours of cold. Veto. I have four paws and all four are against.", "{what}: {cold} hours too cold. Rejected by the resident. The real one."]},
+   "bet": {"nl": ["{what} op plaats {n}. Gedurfd. Of dom. We zien het zo.", "Plaats {n}: {what}. Ik zeg niets. Mijn staart ook niet."], "en": ["{what} in place {n}. Daring. Or silly. We'll see.", "Place {n}: {what}. I say nothing. Neither does my tail."]},
+   "off": {"nl": ["{what} mag van het podium af. Het zat er net lekker."], "en": ["{what} may leave the podium. It was just getting comfortable."]},
+   "win": {"nl": ["Je hebt mij verslagen. Dit blijft onder ons. Verwijder het logboek.", "Beter dan ik. Ik was afgeleid. Er was een vogel."], "en": ["You beat me. This stays between us. Delete the log.", "Better than me. I was distracted. There was a bird."]},
+   "lose": {"nl": ["Ik was beter, en ik sliep erbij. Laat dat even bezinken.", "De kat wint. Neem de tijd om dat te verwerken."], "en": ["I did better, and I was asleep. Let that sink in.", "The cat wins. Take your time to process that."]},
+   "draw": {"nl": ["Gelijkspel. Ik noem dat afkijken.", "Precies mijn uitslag. Verdacht."], "en": ["A draw. I call that copying.", "Exactly my result. Suspicious."]},
+   "share": {"nl": ["Gekopieerd. Vertel ze dat de kat eerste was.", "Staat klaar om te plakken. Zonder adres. Ik ken mensen."], "en": ["Copied. Tell them the cat came first.", "Ready to paste. Without your address. I know people."]}
   }
  },
  "chapters": [
@@ -761,7 +789,7 @@
   {
    "id": 6,
    "title": {"nl": "Storingsdienst", "en": "On call"},
-   "about": {"nl": "Sensoren die liegen. De kat was het niet.", "en": "Sensors that lie. It was not the cat."},
+   "about": {"nl": "Detective Mopper onderzoekt. Iedereen is verdacht, behalve één.", "en": "Detective Grumbles investigates. Everybody is a suspect, except one."},
    "missions": [
     {
      "house": "semi",
@@ -772,26 +800,31 @@
      "cat": "hall",
      "id": "6.1",
      "days": 2,
-     "visits": {"now": {"eur": 120}, "morning": {"hour": 9, "eur": 45}},
-     "faults": [{"what": "outside", "kind": "missing", "from": 8}, {"what": ["second_bedroom", "living_room", "bathroom", "study_in_the_attic"], "kind": "missing", "from": 10}],
-     "limits": [{"cold_h_max": 12}, {"cold_h_max": 6, "broken_max": 0}, {"cold_h_max": 4, "broken_max": 0, "repair_eur_max": 165}],
+     "visits": {"now": {"eur": 120, "extra": 40}, "morning": {"hour": 9, "eur": 45, "extra": 20}},
+     "faults": [
+      {"what": "outside", "kind": "missing", "from": 7},
+      {"what": ["second_bedroom", "living_room", "bathroom"], "kind": "battery", "from": 9, "dies": 6},
+      {"what": ["living_room", "study_in_the_attic", "second_bedroom"], "kind": "window", "from": 15, "k": 60}
+     ],
+     "hands": true,
+     "limits": [{"cold_h_max": 14}, {"cold_h_max": 8, "broken_max": 0, "repair_eur_max": 170}, {"cold_h_max": 5, "broken_max": 0, "repair_eur_max": 48}],
+     "title": {"nl": "Radiostilte", "en": "Radio silence"},
+     "idea": {"nl": "Drie dingen gaan mis. Eén ervan is een puber.", "en": "Three things go wrong. One of them is a teenager."},
+     "story": {"nl": "Dit huis is van jou, en vandaag gaan er drie dingen mis. Het spel stopt als er iets gebeurt. Tik een kamer aan: je ziet wat zijn thermostaat vandaag zei. Een lijn met gaten is iets anders dan een lijn die ophoudt, en iets anders dan een lijn die zakt. Veel kun je zelf: batterij €3, raam dicht gratis. Een monteur kost €120 meteen, of €45 morgenochtend. Ik onderzoek mee. Ik heb een alibi.", "en": "This house is yours, and three things go wrong today. The game stops when something happens. Tap a room: you see what its thermostat said today. A line with gaps is not the same as a line that stops, or one that falls. Much of it you can do yourself: battery €3, closing a window is free. A mechanic costs €120 right away, or €45 tomorrow morning. I investigate too. I have an alibi."},
+     "hints": [
+      {"if": {"broken_min": 1}, "nl": "Er is nog iets niet opgelost. Tik elke kamer aan en kijk naar de lijn. Vraag desnoods wie er woont.", "en": "Something is still unsolved. Tap every room and look at the line. If need be, ask who lives there."},
+      {"if": {"repair_eur_min": 49}, "nl": "Je betaalde een monteur voor iets wat je zelf kon, of je had haast met iets wat kon wachten. Een lijn met gaten is een lege batterij.", "en": "You paid a mechanic for something you could do yourself, or hurried what could wait. A line with gaps is an empty battery."},
+      {"if": {"cold_h_min": 5.01}, "nl": "Alles gemaakt, maar het duurde lang. Een getal dat hard zakt terwijl de thermostaat gewoon praat: dan gaat er warmte naar buiten.", "en": "Everything mended, but it took long. A number that falls fast while the thermostat keeps talking: then heat is going outside."},
+      {"if": {}, "nl": "Bijna. De batterij zelf, het raam zelf, en de buitensensor morgen.", "en": "Nearly. The battery yourself, the window yourself, and the sensor outside tomorrow."}
+     ],
+     "learned": {"nl": "Drie stiltes zijn niet hetzelfde. Gaten in de lijn: lege batterij. In één keer weg: kapotte sensor. Een lijn die snel zakt: open raam. De buitensensor kan een dag wachten, een slaapkamer niet. En wie het hardst ontkent, staat naast het raam.", "en": "Not every silence is the same. Gaps in the line: empty battery. Gone at once: broken sensor. A line that falls fast: open window. The sensor outside can wait a day, a bedroom cannot. And whoever denies it loudest is standing next to the window."},
      "reward": "leren",
      "players": {"good": {}, "mistake": {}, "careful": {}},
      "calls": {
-      "good": [[10.5, "fix", "broken", "now"], [10.5, "fix", "outside", "morning"]],
-      "mistake": [[10, "fix", "outside", "now"]],
-      "careful": [[10.5, "fix", "broken", "now"], [10.5, "fix", "outside", "now"]]
-     },
-     "title": {"nl": "Radiostilte", "en": "Radio silence"},
-     "idea": {"nl": "Een sensor die zwijgt, is snel gevonden. Maar heeft hij haast?", "en": "A sensor that goes silent is easy to find. But is it urgent?"},
-     "story": {"nl": "Dit huis is van jou, en vanaf nu gaat er weleens iets stuk. Vandaag vallen twee sensoren stil. Het spel stopt even als dat gebeurt. Je kunt een monteur laten komen: meteen, voor €120, of morgenochtend om 9:00, voor €45. Het vriest. Ik heb niets aangeraakt.", "en": "This house is yours, and from now on things break. Today two sensors go silent. The game stops for a moment when that happens. You can call a mechanic: right away, for €120, or tomorrow morning at 9:00, for €45. It is freezing. I touched nothing."},
-     "hints": [
-      {"if": {"cold_h_min": 4.01}, "nl": "Eén kamer werd niet meer warm. Zonder thermostaat blijft daar de kraan dicht: die kamer heeft haast.", "en": "One room stopped getting warm. Without its thermostat the valve stays shut: that room is urgent."},
-      {"if": {"broken_min": 1}, "nl": "Er is nog een sensor stil. Voor €45 komt er morgenochtend iemand.", "en": "One sensor is still silent. For €45 somebody comes tomorrow morning."},
-      {"if": {"repair_eur_min": 166}, "nl": "Twee spoedklussen op één dag. Welke van de twee kon wachten tot morgen?", "en": "Two rush jobs in one day. Which of the two could wait until tomorrow?"},
-      {"if": {}, "nl": "Bijna. Bel meteen voor wat haast heeft, en laat de rest tot morgen wachten.", "en": "Nearly. Call at once for what is urgent, and let the rest wait until tomorrow."}
-     ],
-     "learned": {"nl": "Een zwijgende sensor vind je meteen. De vraag is wat erachter zit. Zonder thermostaat blijft de verwarming van een kamer dicht en wordt het er elk uur kouder. Zonder buitensensor kan het huis een dag verder op de weersverwachting.", "en": "You find a silent sensor at once. The question is what hangs on it. Without its thermostat the heating of a room stays shut and it gets colder every hour. Without the sensor outside the house can carry on for a day with the weather forecast."}
+      "good": [[9.25, "battery", "@battery"], [9.25, "fix", "outside", "morning"], [17, "window", "@window"]],
+      "mistake": [[8, "fix", "outside", "now"], [18, "fix", "@window", "now"]],
+      "careful": [[9.25, "fix", "@battery", "now"], [9.25, "fix", "outside", "now"], [18, "window", "@window"]]
+     }
     },
     {
      "house": "semi",
@@ -802,25 +835,30 @@
      "cat": "hall",
      "id": "6.2",
      "days": 2,
-     "visits": {"now": {"eur": 95}},
-     "faults": [{"what": ["second_bedroom", "kitchen", "bathroom", "living_room"], "kind": "drift", "k": 2.5, "grow_h": 3, "from": 8}],
-     "limits": [{"cold_h_max": 20, "broken_max": 0}, {"cold_h_max": 14, "broken_max": 0, "repair_eur_max": 190}, {"cold_h_max": 10, "broken_max": 0, "repair_eur_max": 95}],
+     "visits": {"now": {"eur": 95, "extra": 35}},
+     "faults": [
+      {"what": ["living_room", "study_in_the_attic", "bathroom"], "kind": "drift", "from": 8, "k": 2.5, "grow_h": 3},
+      {"what": ["bathroom", "kitchen", "large_bedroom"], "kind": "valve", "from": 10},
+      {"what": ["second_bedroom", "bathroom", "living_room"], "kind": "lamp", "from": 17, "k": 3, "lit": [17, 22.5]}
+     ],
+     "hands": true,
+     "limits": [{"cold_h_max": 20, "broken_max": 0}, {"cold_h_max": 14.5, "broken_max": 0, "repair_eur_max": 190}, {"cold_h_max": 12, "broken_max": 0, "repair_eur_max": 130}],
+     "title": {"nl": "De thermostaat die liegt", "en": "The thermostat that lies"},
+     "idea": {"nl": "Drie daders, drie motieven, één kat met een loep.", "en": "Three culprits, three motives, one cat with a magnifying glass."},
+     "story": {"nl": "Drie zaken op één dag. Eén thermostaat liegt: zijn getal is keurig, de kamer koud. Eén radiator doet niets meer: het getal klopt, en zakt. En 's avonds zet iemand een lamp naast een thermostaat, die dan denkt dat het zomer is. Een monteur kost €95. Laat je hem in hetzelfde bezoek nog een kamer doen, dan kost die €35. Zoek dus eerst uit wie het zijn. Mij sturen is gratis en duurt een uur.", "en": "Three cases in one day. One thermostat lies: its number is perfect, the room is cold. One radiator does nothing any more: the number is right, and falls. And in the evening somebody puts a lamp next to a thermostat, which then thinks it is summer. A mechanic costs €95. A second room in the same visit costs €35. So find out who they are first. Sending me is free and takes an hour."},
+     "hints": [
+      {"if": {"broken_min": 1}, "nl": "Er loopt nog een dader vrij rond. Let op de lijnen: de leugenaar blijft op de wens, de radiator zakt, de lamp springt 's avonds omhoog.", "en": "One culprit is still at large. Watch the lines: the liar stays at the wish, the radiator falls, the lamp jumps up in the evening."},
+      {"if": {"repair_eur_min": 131}, "nl": "De monteur kwam vaker dan nodig. Verzamel eerst je bewijs, en geef hem dan twee kamers tegelijk. Een lamp verplaats je zelf.", "en": "The mechanic came more often than needed. Gather your evidence first, then hand over two rooms at once. A lamp you move yourself."},
+      {"if": {"cold_h_min": 12.01}, "nl": "Alles opgelost, maar er is te lang kou geleden. De radiator zie je aan zijn lijn, daar hoef je mij niet voor te sturen. De leugenaar niet.", "en": "All solved, but people were cold for too long. The radiator shows in its line, no need to send me there. The liar does not."},
+      {"if": {}, "nl": "Bijna. Stuur mij meteen naar de leugenaar, en bel daarna één keer voor allebei.", "en": "Nearly. Send me to the liar at once, then make one call for both."}
+     ],
+     "learned": {"nl": "Een thermostaat die te veel aanwijst, ziet er gezond uit: de verwarming stopt zodra zijn getal klopt. Alleen een tweede meting verraadt hem: een thermometer, een mens of een kat. Een dichte kraan zie je wel, want die sensor is eerlijk. En zet nooit een lamp naast een thermostaat.", "en": "A thermostat that reads too high looks healthy: the heating stops as soon as its number is right. Only a second measurement gives it away: a thermometer, a person or a cat. A stuck valve does show, because that sensor is honest. And never put a lamp next to a thermostat."},
      "players": {"good": {}, "mistake": {}, "careful": {}},
      "calls": {
-      "good": [[11, "cat", "large_bedroom"], [12.5, "cat", "broken"], [14, "fix", "broken", "now"]],
-      "mistake": [[13, "fix", "study_in_the_attic", "now"], [15, "fix", "hall", "now"]],
-      "careful": [[13, "fix", "study_in_the_attic", "now"], [16, "fix", "broken", "now"]]
-     },
-     "title": {"nl": "De thermostaat die liegt", "en": "The thermostat that lies"},
-     "idea": {"nl": "Het is koud. Alle getallen zijn prima.", "en": "It is cold. All the numbers are fine."},
-     "story": {"nl": "In de loop van de ochtend klaagt er iemand over kou, maar elke thermostaat staat keurig op de wens. Eén ervan liegt. Een monteur kost €95 per bezoek, ook als hij niets vindt. Je mag mij naar een kamer sturen: dat is gratis, duurt een uur, en ik voel het verschil. Heel soms verraadt hij zich in het beeld Leren.", "en": "During the morning somebody complains about the cold, but every thermostat stands neatly at the wish. One of them lies. A mechanic costs €95 a visit, also when there is nothing to find. You may send me to a room: that is free, takes an hour, and I can feel the difference. Very rarely it gives itself away in the view Learning."},
-     "hints": [
-      {"if": {"broken_min": 1}, "nl": "De leugenaar hangt er nog. Kijk eerst op welke verdieping het koud is, en stuur mij daar een kamer in.", "en": "The liar is still on the wall. See which floor is cold first, and send me into a room there."},
-      {"if": {"wrong_min": 1}, "nl": "De monteur kwam voor niets. Ik ben gratis: laat mij eerst voelen welke kamer het is.", "en": "The mechanic came for nothing. I am free: let me feel first which room it is."},
-      {"if": {"cold_h_min": 10.01}, "nl": "Gevonden, maar het duurde lang. Stuur mij op pad zodra er iemand klaagt.", "en": "Found, but it took long. Send me off as soon as somebody complains."},
-      {"if": {}, "nl": "Bijna. Eerst de verdieping, dan de kat, dan de monteur.", "en": "Nearly. First the floor, then the cat, then the mechanic."}
-     ],
-     "learned": {"nl": "Een thermostaat die te veel aanwijst, ziet er gezond uit: de verwarming stopt zodra zijn getal klopt. Het getal is dus altijd goed en de kamer altijd koud. Alleen een tweede meting verraadt hem: een andere thermometer, een mens of een kat.", "en": "A thermostat that reads too high looks healthy: the heating stops as soon as its number is right. So the number is always fine and the room is always cold. Only a second measurement gives it away: another thermometer, a person or a cat."}
+      "good": [[11, "cat", "@drift"], [13, "fix", "@drift", "now"], [13, "fix", "@valve", "now"], [19, "move", "@lamp"]],
+      "mistake": [[12, "fix", "@valve", "now"], [14, "fix", "@lamp", "now"]],
+      "careful": [[12, "fix", "@valve", "now"], [15, "cat", "@drift"], [16, "fix", "@drift", "now"], [20, "move", "@lamp"]]
+     }
     },
     {
      "house": "semi",
@@ -832,29 +870,33 @@
      "id": "6.3",
      "days": 2,
      "history": 192,
-     "visits": {"now": {"eur": 190}, "morning": {"hour": 9, "eur": 95}},
+     "visits": {"now": {"eur": 190, "extra": 60}, "morning": {"hour": 9, "eur": 95, "extra": 30}},
      "faults": [
-      {"what": "living_room", "kind": "drift", "k": 3, "grow_h": 1, "from": 15, "cat": true},
-      {"what": "outside", "kind": "missing", "from": 17},
-      {"what": ["bathroom", "second_bedroom", "study_in_the_attic"], "kind": "missing", "from": 19}
+      {"what": "living_room", "kind": "drift", "from": 15, "k": 3, "grow_h": 1, "cat": true},
+      {"what": "outside", "kind": "missing", "from": 16},
+      {"what": ["bathroom", "second_bedroom", "study_in_the_attic"], "kind": "window", "from": 17, "k": 60},
+      {"what": ["study_in_the_attic", "bathroom", "second_bedroom"], "kind": "battery", "from": 18, "dies": 5},
+      {"what": ["second_bedroom", "study_in_the_attic", "bathroom"], "kind": "valve", "from": 20}
      ],
-     "limits": [{"cold_h_max": 20}, {"cold_h_max": 17, "repair_eur_max": 190}, {"cold_h_max": 15, "repair_eur_max": 95}],
+     "hands": true,
+     "limits": [{"cold_h_max": 18, "broken_max": 1}, {"cold_h_max": 14.5, "broken_max": 0, "repair_eur_max": 260}, {"cold_h_max": 14.5, "broken_max": 0, "repair_eur_max": 128}],
+     "title": {"nl": "Zaterdagavond", "en": "Saturday night"},
+     "idea": {"nl": "Vijf zaken. Eén speurder. En die is partijdig.", "en": "Five cases. One detective. And he is biased."},
+     "story": {"nl": "Zaterdag. Vanaf drie uur gaat er elk uur iets mis: vijf zaken op één avond. Een monteur kost vanavond €190, zondagochtend om 9:00 €95, en elke volgende kamer in hetzelfde bezoek €60 of €30. Je hebt twee handen, die doen één ding tegelijk, en om elf uur ga je slapen. Bewijs, getuigen en een kat staan tot je beschikking. Mocht het spoor naar de kat leiden: dat is toeval.", "en": "Saturday. From three o'clock on something goes wrong every hour: five cases in one evening. Tonight a mechanic costs €190, on Sunday morning at 9:00 €95, and every further room in the same visit €60 or €30. You have two hands that do one thing at a time, and at eleven you go to bed. Evidence, witnesses and a cat are at your service. Should the trail lead to the cat: coincidence."},
+     "hints": [
+      {"if": {"wrong_min": 1}, "nl": "De monteur vond niets kapots. Er lag wel iemand tegen dat kastje aan. Een warm iemand, met een alibi.", "en": "The mechanic found nothing broken. Somebody was lying against that box, though. Somebody warm, with an alibi."},
+      {"if": {"broken_min": 1}, "nl": "Niet elke zaak is gesloten. Kijk naar alle lijnen voordat je naar bed gaat.", "en": "Not every case is closed. Look at all the lines before you go to bed."},
+      {"if": {"repair_eur_min": 129}, "nl": "Dat was het avondtarief, of twee losse bezoeken. 's Nachts slaapt iedereen: wachten kost dan bijna niets.", "en": "That was the evening rate, or two separate visits. At night everybody sleeps: waiting costs next to nothing then."},
+      {"if": {"cold_h_min": 14.51}, "nl": "Alles gemaakt voor weinig geld, maar het raam of de batterij bleef lang liggen. Die twee kun je meteen zelf.", "en": "Everything mended for little money, but the window or the battery had to wait long. Those two you can do yourself right away."},
+      {"if": {}, "nl": "Bijna. Kat weg, raam dicht, batterij erin, en één bezoek op zondagochtend voor de rest.", "en": "Nearly. Move the cat, shut the window, change the battery, and one visit on Sunday morning for the rest."}
+     ],
+     "learned": {"nl": "Vijf signalen, vier soorten antwoorden. Wat je zelf kunt, doe je meteen. Wat een monteur nodig heeft, verzamel je en stel je uit tot er weer iemand wakker wordt. Wat niet stuk is, verplaats je. En een getuige die op de plaats van het misdrijf ligt, is geen getuige.", "en": "Five signals, four kinds of answers. What you can do yourself you do at once. What needs a mechanic you collect, and put off until somebody wakes up. What isn't broken you move. And a witness lying on the scene of the crime is not a witness."},
      "players": {"good": {}, "mistake": {}, "careful": {}},
      "calls": {
-      "good": [[19, "cat", "kitchen"], [19.5, "fix", "broken", "morning"]],
-      "mistake": [[19, "fix", "living_room", "now"]],
-      "careful": [[19, "cat", "kitchen"], [19.5, "fix", "broken", "now"]]
-     },
-     "title": {"nl": "Zaterdagavond", "en": "Saturday night"},
-     "idea": {"nl": "Wat kost wachten, en wat kost haast?", "en": "What does waiting cost, and what does haste?"},
-     "story": {"nl": "Zaterdag. In de loop van de dag krijg je drie signalen, en er is geld voor één bezoek. Vanavond kost een monteur €190, zondagochtend om 9:00 is het €95. Niet alles wat raar doet, is stuk. Kijk ook wie waar ligt. Dat laatste heb ik niet gezegd.", "en": "Saturday. In the course of the day you get three signals, and there is money for one visit. Tonight a mechanic costs €190, on Sunday morning at 9:00 it is €95. Not everything that acts up is broken. Look at who lies where as well. I did not say that last bit."},
-     "hints": [
-      {"if": {"wrong_min": 1}, "nl": "De monteur vond daar geen kapotte sensor. Er lag wel iemand tegenaan. Een warm iemand.", "en": "The mechanic found no broken sensor there. Somebody was lying against it, though. Somebody warm."},
-      {"if": {"cold_h_min": 15.01}, "nl": "Er bleef een kamer koud. Bij de ene helpt een monteur, bij de andere helpt het om mij te verplaatsen.", "en": "A room stayed cold. For one a mechanic helps, for the other it helps to move me."},
-      {"if": {"repair_eur_min": 96}, "nl": "Dat was het avondtarief, of een bezoek te veel. 's Nachts slaapt iedereen: wachten kost dan bijna niets.", "en": "That was the evening rate, or a visit too many. At night everybody sleeps: waiting costs next to nothing then."},
-      {"if": {}, "nl": "Bijna. Eén bezoek, op het juiste moment, voor de juiste kamer.", "en": "Nearly. One visit, at the right moment, for the right room."}
-     ],
-     "learned": {"nl": "Drie signalen, drie antwoorden. De buitensensor kan wachten. De kamer zonder thermostaat heeft een monteur nodig, maar pas als er weer iemand wakker wordt. En de warme thermostaat was niet stuk: die had bezoek. Leg nooit iets warms tegen een thermostaat.", "en": "Three signals, three answers. The sensor outside can wait. The room without a thermostat needs a mechanic, but only by the time somebody wakes up. And the warm thermostat was not broken: it had company. Never put anything warm against a thermostat."}
+      "good": [[16, "cat", "kitchen"], [18.5, "battery", "@battery"], [18.5, "window", "@window"], [21, "fix", "outside", "morning"], [21, "fix", "@valve", "morning"]],
+      "mistake": [[16, "fix", "living_room", "now"], [19, "battery", "@battery"]],
+      "careful": [[19, "cat", "kitchen"], [20, "window", "@window"], [20, "battery", "@battery"], [21, "fix", "@valve", "now"], [21, "fix", "outside", "now"]]
+     }
     }
    ]
   },
@@ -1115,7 +1157,135 @@
   {
    "id": 8,
    "title": {"nl": "Je eigen huis", "en": "Your own house"},
-   "about": {"nl": "Alles wat je leerde, op het huis waar je echt woont.", "en": "Everything you learned, on the house you really live in."}
+   "about": {"nl": "Mopper trekt bij je in. Hij heeft je niet om toestemming gevraagd.", "en": "Grumbles moves in with you. He did not ask for permission."},
+   "missions": [
+    {
+     "id": "8.1",
+     "title": {"nl": "Ken je huis", "en": "Know your house"},
+     "idea": {"nl": "Elk huis heeft een andere beste eerste stap. Welke heeft het jouwe?", "en": "Every house has another best first step. Which one has yours?"},
+     "story": {"nl": "Hier woon ik nu: {house}, op twee gewone dagen in {month}. Ik heb alle ideeën al doorgerekend en vertel het niet. Je mag er twee uitproberen. Daarna zet je er drie op het podium, de beste bovenaan. Ik wed ook. Ik wed altijd.", "en": "This is where I live now: {house}, on two ordinary days in {month}. I have worked out every idea already and I'm not telling. You may try two. Then you put three on the podium, the best on top. I bet too. I always bet."},
+     "quest": {
+      "tries": 2,
+      "ideas": {
+       "night": {
+        "name": {"nl": "'s Nachts drie graden kouder", "en": "Three degrees cooler at night"},
+        "about": {"nl": "De verwarming lager van 23:00 tot 5:00.", "en": "The heating down from 23:00 to 5:00."},
+        "cat": {"nl": "Mijn voeten zijn tegen.", "en": "My feet are against it."}
+       },
+       "price": {
+        "name": {"nl": "Stoken als stroom goedkoop is", "en": "Heat when power is cheap"},
+        "about": {"nl": "Zes goedkope uren twee graden warmer, vijf dure uren een graad koeler.", "en": "Two degrees warmer in six cheap hours, one cooler in five dear ones."},
+        "cat": {"nl": "Twee graden warmer. Ga door.", "en": "Two degrees warmer. Go on."}
+       },
+       "store": {
+        "name": {"nl": "De batterij laden als stroom goedkoop is", "en": "Charge the battery when power is cheap"},
+        "about": {"nl": "'s Nachts en 's middags vol uit het net, leeg in de dure uren.", "en": "Full from the grid at night and in the afternoon, empty in the dear hours."},
+        "cat": {"nl": "Hij zoemt. Ik ook. Hij is me voor.", "en": "It hums. So do I. It beats me to it."}
+       },
+       "battery": {
+        "name": {"nl": "Een batterij kopen", "en": "Buy a battery"},
+        "about": {"nl": "5 kWh aan de muur, die eerst je eigen zon bewaart.", "en": "5 kWh on the wall, which keeps your own sun first."},
+        "cat": {"nl": "Een warme doos. Ik zie toepassingen.", "en": "A warm box. I see uses for it."}
+       },
+       "car": {
+        "name": {"nl": "De auto na middernacht laden", "en": "Charge the car after midnight"},
+        "about": {"nl": "Niet zodra hij thuiskomt, maar vanaf 0:00.", "en": "Not as soon as it comes home, but from 0:00."},
+        "cat": {"nl": "De motorkap is dan koud. Jammer.", "en": "The bonnet will be cold by then. Pity."}
+       },
+       "panels": {
+        "name": {"nl": "Zonnepanelen", "en": "Solar panels"},
+        "about": {"nl": "4,3 kWp op het dak.", "en": "4.3 kWp on the roof."},
+        "cat": {"nl": "Een dak dat werkt. Dat maakt één van ons.", "en": "A roof that works. That makes one of us."}
+       },
+       "walls": {
+        "name": {"nl": "De muren isoleren", "en": "Insulate the walls"},
+        "about": {"nl": "Een kwart minder warmte door de muren.", "en": "A quarter less heat through the walls."},
+        "cat": {"nl": "Warme muren om tegenaan te liggen. Dit wint.", "en": "Warm walls to lean against. This wins."}
+       },
+       "glass": {
+        "name": {"nl": "Beter glas", "en": "Better glass"},
+        "about": {"nl": "Bijna een vijfde minder warmte door de buitenkant.", "en": "Almost a fifth less heat through the outside."},
+        "cat": {"nl": "Ik zit graag voor het raam. Doe maar.", "en": "I like sitting at the window. Go ahead."}
+       }
+      }
+     },
+     "controls": {},
+     "limits": [{"on_min": 1}, {"first_min": 1}, {"first_min": 1, "right_min": 3}],
+     "players": {
+      "good": {"try": ["fourth", "third"], "bet": ["best", "second", "third"]},
+      "mistake": {"bet": ["worst", "fourth"]},
+      "careful": {"try": ["best"], "bet": ["best", "worst", "fourth"]}
+     },
+     "hints": [
+      {"if": {"on_max": 0}, "nl": "De beste stap stond niet op je podium. Begin met de grootste verbruiker: wie heeft er een auto, en wie een koud huis?", "en": "The best step wasn't on your podium. Start with the largest consumer: is there a car, or a cold house?"},
+      {"if": {"first_max": 0}, "nl": "Hij stond erop, maar niet bovenaan. Gebruik je twee proeven voor de ideeën waar je over twijfelt.", "en": "It was there, but not on top. Use your two trials for the ideas you doubt."},
+      {"if": {}, "nl": "De beste had je. Er stond één idee op dat er niet hoorde. In een ander seizoen ligt dat anders.", "en": "You had the best one. One idea didn't belong there. In another season that may differ."}
+     ],
+     "learned": {"nl": "Er is geen beste maatregel, er is een beste maatregel voor dit huis. Wat het meeste gebruikt, kan het meeste schelen. En dezelfde batterij die in januari geld verdient, kost in april geld. Meten gaat voor kopen.", "en": "There is no best measure, there is a best measure for this house. What uses the most can save the most. And the same battery that earns money in January costs money in April. Measure before you buy."}
+    },
+    {
+     "id": "8.2",
+     "made": "week",
+     "title": {"nl": "Deze week", "en": "This week"},
+     "idea": {"nl": "Elke week een nieuw huis. Voor iedereen hetzelfde, en Mopper was er eerder.", "en": "A new house every week. The same for everybody, and Grumbles got there first."},
+     "story": {"nl": "Week {week}. Iedereen krijgt deze week dit huis: {house}, in {month}{spell}. Ik heb het al gespeeld, op mijn rug. De sterren zijn wat ik haalde. Doe wat ik deed, of beter. Beter is onwaarschijnlijk.", "en": "Week {week}. Everybody gets this house this week: {house}, in {month}{spell}. I have played it already, on my back. The stars are what I reached. Do what I did, or better. Better is unlikely."},
+     "twists": ["work", "strike", "sale", "pump", "broken"],
+     "controls": {},
+     "limits": [{}, {}, {}],
+     "players": {},
+     "hints": [
+      {"if": {"blown_min": 1}, "nl": "De hoofdzekering sloeg eruit. Laad de auto met minder kW, of niet tegelijk met de rest.", "en": "The main fuse blew. Charge the car with fewer kW, or not together with everything else."},
+      {"if": {"short_kwh_min": 0.51}, "nl": "De auto was 's ochtends niet vol. Begin eerder met laden, of laad sneller.", "en": "The car wasn't full in the morning. Start charging earlier, or charge faster."},
+      {"if": {"broken_min": 1}, "nl": "Er is nog iets stuk. Kijk naar het spoor van elke sensor, zoals in hoofdstuk 6.", "en": "Something is still broken. Look at the trail of every sensor, as in chapter 6."},
+      {"if": {"saved_eur_max": 0}, "nl": "Je bent duurder uit dan de buren. Begin met één ding: de auto na middernacht, of de batterij.", "en": "You pay more than the neighbours. Start with one thing: the car after midnight, or the battery."},
+      {"if": {"cold_h_min": 3}, "nl": "Het was te lang koud. Schilder minder uren koeler, of een kleiner verschil.", "en": "It was cold for too long. Paint fewer hours cooler, or a smaller difference."},
+      {"if": {}, "nl": "Bijna. Kijk na de uitslag naar mijn plan, en haal er een kwartje af.", "en": "Nearly. Look at my plan in the result, and shave a quarter off it."}
+     ],
+     "learned": {"nl": "Alles van de eerste zeven hoofdstukken, op één dag. De auto en de batterij doen meestal het grote geld, de muren het kleine. En een kat met een vast plan is te verslaan door iemand die naar déze dag kijkt.", "en": "Everything of the first seven chapters, in one day. The car and the battery usually do the big money, the walls the small. And a cat with a fixed plan can be beaten by somebody who looks at this very day."}
+    },
+    {
+     "id": "8.3",
+     "made": "free",
+     "title": {"nl": "Vrij spel", "en": "Free play"},
+     "idea": {"nl": "Jouw huis, jouw weer, jouw schuld.", "en": "Your house, your weather, your fault."},
+     "story": {"nl": "{house}, in {month}{spell}. Jij koos dit. Ik heb het voorgespeeld, dus het kan. Bevalt het niet, bouw hieronder dan iets anders.", "en": "{house}, in {month}{spell}. You chose this. I played it first, so it can be done. If you don't like it, build something else below."},
+     "twists": ["work", "strike", "sale", "pump", "broken"],
+     "controls": {},
+     "limits": [{}, {}, {}],
+     "players": {},
+     "hints": [
+      {"if": {"blown_min": 1}, "nl": "De hoofdzekering sloeg eruit. Laad de auto met minder kW, of niet tegelijk met de rest.", "en": "The main fuse blew. Charge the car with fewer kW, or not together with everything else."},
+      {"if": {"short_kwh_min": 0.51}, "nl": "De auto was 's ochtends niet vol. Begin eerder met laden, of laad sneller.", "en": "The car wasn't full in the morning. Start charging earlier, or charge faster."},
+      {"if": {"broken_min": 1}, "nl": "Er is nog iets stuk. Kijk naar het spoor van elke sensor, zoals in hoofdstuk 6.", "en": "Something is still broken. Look at the trail of every sensor, as in chapter 6."},
+      {"if": {"saved_eur_max": 0}, "nl": "Je bent duurder uit dan de buren. Begin met één ding: de auto na middernacht, of de batterij.", "en": "You pay more than the neighbours. Start with one thing: the car after midnight, or the battery."},
+      {"if": {"cold_h_min": 3}, "nl": "Het was te lang koud. Schilder minder uren koeler, of een kleiner verschil.", "en": "It was cold for too long. Paint fewer hours cooler, or a smaller difference."},
+      {"if": {}, "nl": "Bijna. Kijk na de uitslag naar mijn plan, en haal er een kwartje af.", "en": "Nearly. Look at my plan in the result, and shave a quarter off it."}
+     ],
+     "learned": {"nl": "Je kunt nu elke vraag aan een huis stellen. Voor je echte huis doen Wat als en Onderzoek dat met echte metingen, en zonder kat. Dat laatste is een gemis.", "en": "You can now ask a house any question. For your real house, What if and Research do that with real measurements, and without a cat. That last part is a loss."}
+    }
+   ],
+   "twists": {
+    "work": {
+     "name": {"nl": "Iedereen op kantoor", "en": "Everybody at the office"},
+     "about": {"nl": "Van 9:00 tot 17:00 is er niemand thuis. Behalve ik, maar dat telt blijkbaar niet.", "en": "Nobody is home from 9:00 to 17:00. Except me, but apparently that doesn't count."}
+    },
+    "strike": {
+     "name": {"nl": "Dure avond", "en": "Dear evening"},
+     "about": {"nl": "Tussen 17:00 en 21:00 kost stroom ruim twee keer zoveel. Het hele land kookt tegelijk.", "en": "Between 17:00 and 21:00 power costs more than twice as much. The whole country cooks at once."}
+    },
+    "sale": {
+     "name": {"nl": "Stormnacht", "en": "Stormy night"},
+     "about": {"nl": "Het waait: van 1:00 tot 5:00 is stroom bijna gratis. Je mag wakker worden.", "en": "It's blowing: from 1:00 to 5:00 power is nearly free. You may wake up."}
+    },
+    "pump": {
+     "name": {"nl": "Halve warmtepomp", "en": "Half a heat pump"},
+     "about": {"nl": "De warmtepomp doet het op halve kracht. Ik ook, maar bij mij is dat normaal.", "en": "The heat pump runs at half strength. So do I, but for me that's normal."}
+    },
+    "broken": {
+     "name": {"nl": "Er gaat iets stuk", "en": "Something breaks"},
+     "about": {"nl": "Ergens gaat iets mis. Waar en wat zeg ik niet. Je hebt de cursus gehad.", "en": "Something goes wrong somewhere. Where and what I won't say. You took the course."}
+    }
+   }
   }
  ]
 }

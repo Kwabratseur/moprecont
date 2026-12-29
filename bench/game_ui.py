@@ -7,14 +7,16 @@ import os
 import subprocess
 import threading
 
-from bench import game, houses
+from bench import game, game_home, houses
 from bench.runtime import game_command, new_group
 
 FILES = ("mpc.json", "live.json", "states.json", "review.json")
 
 
 class GameRunner:
-    def __init__(self, data_dir, env=None):
+    def __init__(self, data_dir, env=None, houses_of=None):
+        """``houses_of``: the HouseBook of the app, for the missions in the house of the player. It is only read."""
+        self.homes = houses_of
         self.dir, self.path, self.env = os.path.join(data_dir, "game"), os.path.join(data_dir, "game.json"), env
         self.book, self.proc, self.lang, self.lock = game.load(), None, None, threading.RLock()
 
@@ -42,8 +44,10 @@ class GameRunner:
             if now["attempt"] <= kept["counted"]:
                 return
             was = kept["missions"].get(now["mission"]) or {"stars": 0, "attempts": 0}
-            better = "score" not in was or (now["stars"], now["score"]["saved_pct"]) > (was["stars"], was["score"]["saved_pct"])
-            kept["missions"][now["mission"]] = {**was, **({"stars": now["stars"], "score": now["score"], "values": now["values"]} if better else {}),
+            week = (now.get("made") or {}).get("week")       # another week is another challenge: its first result counts, the stars stay
+            fresh = week != was.get("week")
+            better = "score" not in was or fresh or (now["stars"], now["score"]["saved_pct"]) > (was["stars"], was["score"]["saved_pct"])
+            kept["missions"][now["mission"]] = {**was, **({"stars": max(now["stars"], was["stars"]), "score": now["score"], "values": now["values"], **({"week": week} if week else {})} if better else {}),
                                                 "attempts": was["attempts"] + 1}
             kept["counted"] = now["attempt"]
             self._keep(kept)
@@ -84,7 +88,8 @@ class GameRunner:
 
     def overview(self):
         kept = self.progress()
-        return {"book": self.book, "progress": kept, "open": self.open_missions(kept), "views": self.views(kept), "status": self.status()}
+        names = {lang: [[h["id"], h["name"]] for h in houses.standard(lang) if h["id"] != "example"] for lang in sorted(houses.LANGS)}
+        return {"houses": names, "book": self.book, "progress": kept, "open": self.open_missions(kept), "views": self.views(kept), "status": self.status()}
 
     def _open(self, lang):
         if self.running() and self.lang == lang:
@@ -115,14 +120,18 @@ class GameRunner:
                 lang, name = raw.get("lang", "en"), raw.get("mission")
                 if lang not in houses.LANGS:
                     raise game.GameError("unknown language")
-                game.mission(name, self.book)
+                one, more = game.mission(name, self.book), {}
+                if "made" in one or "quest" in one:
+                    more["own"] = self.homes.current(lang) if self.homes and self.homes.chosen() else None
+                if one.get("made") == "free":
+                    more["setup"] = game_home.check_setup(raw.get("setup"), one["twists"])
                 kept = self.progress()
                 if name not in self.open_missions(kept):
                     raise game.GameError("this mission is still locked")
                 kept["attempts"] = max(kept["attempts"], kept["counted"]) + 1
                 self._keep(kept)
                 self._open(lang)
-                self._send({"cmd": "start", "mission": name, "attempt": kept["attempts"]})
+                self._send({"cmd": "start", "mission": name, "attempt": kept["attempts"], **more})
                 return {"attempt": kept["attempts"]}
             if action == "set":
                 self._send({"cmd": "set", "values": raw.get("values")})

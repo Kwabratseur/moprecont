@@ -12,11 +12,12 @@ import pytest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 
-from bench import game, game_shop, game_ui, houses, local_house as L, replay as R  # noqa: E402
+from bench import game, game_home, game_shop, game_ui, houses, local_house as L, replay as R  # noqa: E402
 
 BOOK = game.load()
 MISSIONS = [m for c in BOOK["chapters"] for m in c.get("missions", [])]
 LANGS = {"nl", "en"}
+WRITTEN = [m for m in MISSIONS if "made" not in m]            # the others are made on the spot: see chapter 8
 
 
 @pytest.fixture(autouse=True, scope="module")
@@ -58,8 +59,11 @@ def test_every_text_is_there_in_both_languages():
 def test_the_cat_always_has_something_to_say():
     cat = BOOK["cat"]
     assert len(cat["end"]) == 4
-    assert set(cat["service"]) == {"silent", "silentout", "cold", "high", "right", "none", "lying", "fault", "nothing", "cat", "sent", "called"}
+    assert set(cat["service"]) == {"silent", "silentout", "cold", "high", "right", "none", "lying", "fault", "nothing", "cat", "sent", "called",
+                                   "window", "valve", "lamp", "battery", "silly", "hands", "didbattery", "didwindow", "didmove", "didnothing",
+                                   "saywindow", "sayvalve", "saylamp", "saybattery", "saydrift", "saynothing"}
     assert set(cat["shop"]) == {o["id"] for m in MISSIONS if "shop" in m for o in m["shop"]["offers"]} | {"fix", "loan", "back", "hum", "humtuna", "broke", "cold", "gain", "same"}
+    assert set(cat["home"]) == {"making", "try", "trybad", "veto", "bet", "off", "win", "lose", "draw", "share"}
     for kind in ("plan", "run", "ai", "rules"):
         assert cat[kind][-1]["if"] == {} and all(line["if"] for line in cat[kind][:-1])
     assert all(line["mood"] in {"cold", "warm", "sleep", "smug", "angry", "grumpy", "happy"} for line in cat["run"])
@@ -71,7 +75,7 @@ def best():
         return json.load(fh)["missions"]
 
 
-@pytest.mark.parametrize("one", MISSIONS, ids=lambda m: m["id"])
+@pytest.mark.parametrize("one", WRITTEN, ids=lambda m: m["id"])
 def test_a_mission_can_be_won_and_not_by_accident(one):
     got, kept = {}, best().get(one["id"], {})
     for name, values in {**one["players"], "nothing": {}}.items():
@@ -85,7 +89,7 @@ def test_a_mission_can_be_won_and_not_by_accident(one):
     assert got["good"] == 3 and got["mistake"] <= 1 and got["nothing"] <= 1 and 1 <= got["careful"] <= 2, got
 
 
-@pytest.mark.parametrize("one", [m for m in MISSIONS if not m.get("smart") and not set(m["controls"]) <= {"battery", "car_from", "car_kw"}], ids=lambda m: m["id"])          # those with a thermostat
+@pytest.mark.parametrize("one", [m for m in WRITTEN if not m.get("smart") and not set(m["controls"]) <= {"battery", "car_from", "car_kw"}], ids=lambda m: m["id"])          # those with a thermostat
 def test_leaving_the_heating_off_never_wins(one):
     off = {**one, "controls": {**{k: c for k, c in one["controls"].items() if k == "battery"}, "night_k": {"min": 0, "max": 9, "step": 1, "start": 0}, "day_k": {"min": -9, "max": 0, "step": 1, "start": 0}}, "fixed": {}}
     score, stars, _ = game.play(off, {"day_k": -6})
@@ -285,6 +289,8 @@ def test_the_book_is_valid_and_unique():
         for values in one["players"].values():
             if "shop" in one:                                    # a plan is what to buy in which year; whether there is money shows when it is played
                 assert all(1 <= int(y) <= one["shop"]["years"] for y in values) and {w for x in values.values() for w in x} <= {o["id"] for o in one["shop"]["offers"]} | {"fix:" + m["what"] for m in one["shop"].get("mishaps", [])}
+            elif "quest" in one:                                 # which ideas to try and to bet on
+                assert set(values) <= {"try", "bet"}
             else:
                 game.check_values(one, values)
     json.dumps(BOOK, allow_nan=False)
@@ -446,14 +452,56 @@ def test_every_room_that_may_break_can_be_won(one, turn):
 
 def test_a_thermostat_that_lies_makes_its_room_cold():
     """It shows the wish; the room is as much colder as it reads too high. The neighbours have no such trouble."""
-    one = {**game.mission("6.2", BOOK), "days": 1}
+    one = game.mission("6.2", BOOK)
+    one = {**one, "days": 1, "faults": one["faults"][:1]}
     _, _, house = game.play(one, {}, turn=1)
-    assert house.faults[0]["what"] == "kitchen" and house.news == [["cold", 0]]
-    at, wish = list(house.thermal.zone_names).index("Kitchen"), 20.5
-    evening = [(t["mpc"]["Kitchen"], t["base"]["Kitchen"], house.told[house.first + i]["kitchen"]) for i, t in enumerate(house.temps) if 72 <= i < 88]
+    assert house.faults[0]["what"] == "study_in_the_attic" and house.news == [["cold", 2]]
+    room = "Study in the attic"
+    at = list(house.thermal.zone_names).index(room)
+    wish = house.wish[at]
+    evening = [(t["mpc"][room], t["base"][room], house.told[house.first + i]["study_in_the_attic"]) for i, t in enumerate(house.temps) if 72 <= i < 88]
     for true, next_door, says in evening:
         assert says == pytest.approx(wish, abs=.4) and true == pytest.approx(says - 2.5, abs=.01) and next_door == pytest.approx(wish, abs=.4)
-    assert house.wish[at] == wish
+
+
+def alone(kind, what, **more):
+    """One day in which only this goes wrong, from 8:00."""
+    return {**game.mission("6.1", BOOK), "days": 1, "faults": [{"what": what, "kind": kind, "from": 8, **more}]}
+
+
+@pytest.mark.parametrize("kind, more, cure", [("window", {"k": 60}, "window"), ("valve", {}, None), ("lamp", {"k": 3, "lit": [17, 22.5]}, "move"), ("battery", {"dies": 6}, "battery")])
+def test_every_culprit_leaves_its_own_trail(kind, more, cure):
+    """What the sensor says tells them apart; the cat and the witness name it, and only the right hand mends it."""
+    room, slug = "Study in the attic", "study_in_the_attic"
+    calls = [[18, "ask", slug], [18, "cat", slug], [19.5, "fix" if cure is None else cure, slug]]
+    score, _, house = game.play(alone(kind, slug, **more), {}, calls=calls)
+    told = [house.told[house.first + i][slug] for i in range(80)]
+    true = [t["mpc"][room] for t in house.temps]
+    quiet = [v is None for v in told[32:]]
+    assert any(quiet) == (kind == "battery") and (kind != "battery" or not all(quiet[:20]))                            # it blinks before it stays away
+    if kind in ("window", "valve"):
+        assert all(abs(a - b) < .01 for a, b in zip(told[33:], true[33:])) and min(true) < (19 if kind == "window" else 17.5)
+    if kind == "lamp":
+        assert told[70] - true[70] > 2.5 and abs(told[60] - true[60]) < .3
+    assert [t["says"] for t in house.talks] == [kind] and house.reports[0]["verdict"] == kind and house.reports[0]["at"] == 19
+    assert not score["broken"] and house.faults[0]["fixed"] == (20.5 if cure is None else 20)
+    assert score["repair_eur"] == {None: 120, "battery": 3}.get(cure, 0)
+    assert all(abs(t["base"][room] - house.wish[list(house.thermal.zone_names).index(room)]) < .5 for t in house.temps[28:])      # next door nothing is wrong
+
+
+def test_your_own_hands():
+    """One thing at a time, not at night; the wrong thing costs time only. A second room in the same visit costs less."""
+    one = alone("window", "bathroom", k=60)
+    score, _, house = game.play(one, {}, calls=[[9, "battery", "bathroom"], [9, "window", "bathroom"], [10, "ask", "bathroom"], [15, "ask", "bathroom"], [23.25, "move", "kitchen"]])
+    assert [(j["at"], j["do"], j["found"]) for j in house.jobs] == [(9.5, "battery", "nothing"), (10, "window", "fixed")]
+    assert house.asked[0]["at"] == 31.5 and score["repair_eur"] == 3 and [t["says"] for t in house.talks] == ["nothing", "nothing"]
+    score, _, house = game.play({**one, "faults": [*one["faults"], {"what": "kitchen", "kind": "valve", "from": 8}]}, {}, calls=[[9, "fix", "kitchen", "now"], [9, "fix", "bathroom", "now"]])
+    assert [(v["eur"], v["found"]) for v in house.visits] == [(120, "fault"), (40, "silly")] and score["repair_eur"] == 160 and score["wrong"] == 1
+    fresh = game.GameHouse(one)
+    fresh.first, fresh.seen = fresh.k, {"kitchen": 20.0, "outside": 1.0}
+    for bad in (("window", "outside"), ("move", "garage"), ("ask", "outside"), ("ask", "kitchen")):                      # it is midnight: everybody is asleep
+        with pytest.raises(game.GameError):
+            fresh.call_for(*bad)
 
 
 def test_the_board_shows_what_the_sensors_say_and_afterwards_the_truth():
@@ -461,7 +509,7 @@ def test_the_board_shows_what_the_sensors_say_and_afterwards_the_truth():
     _, _, house = game.play(one, {}, unseen=False)
     now, then = ({z["name"]: z["T"] for z in doc["zones"]} for doc in (house.files()["mpc.json"], house.review()["doc"]))
     assert now["Second bedroom"][-1] is None and then["Second bedroom"][-1] < 18.2 and None not in then["Second bedroom"]
-    assert now["Second bedroom"][20] is not None and now["Kitchen"][-1] == pytest.approx(then["Kitchen"][-1], abs=.01)
+    assert now["Second bedroom"][20] is not None and now["Kitchen"][-1] == pytest.approx(then["Kitchen"][-1], abs=.01) and len(house.service()["told"]["kitchen"]) == 97
     assert house.seen["outside"] is None and house.service()["faults"] and [n[:2] for n in house.news][:2] == [["silent", "outside"], ["silent", "second_bedroom"]]
 
 
@@ -501,11 +549,13 @@ def test_the_game_stops_when_something_happens(tmp_path):
             until(lambda: it.status()["state"] == "running")
             stopped = until(lambda: (s := it.status())["state"] == "paused" and s)
             hours.append(stopped["service"]["hours"])
-        assert hours == [8, 10] and stopped["outside"] is None and stopped["service"]["faults"] is None
+        assert hours == [7, 9] and stopped["outside"] is None and stopped["service"]["faults"] is None
         silent = [s["id"] for s in stopped["service"]["sensors"] if s["says"] is None]
         assert len(silent) == 2 and "outside" in silent
         it.command("call", {"do": "fix", "what": silent[0], "when": "now"})
         assert until(lambda: it.status()["service"]["asked"])[0]["eur"] == 120
+        it.command("call", {"do": "ask", "what": silent[0]})
+        assert until(lambda: it.status()["service"]["talks"])[0]["says"] == "battery"
         it.command("call", {"do": "fix", "what": "garage"})
         assert "no such sensor" in until(lambda: it.status().get("error"))
     finally:
@@ -623,3 +673,144 @@ def test_the_shop_names_its_sources():
     for one in (m for m in MISSIONS if "shop" in m):
         for o in one["shop"]["offers"]:
             assert o.get("yearly") or o["source"]["url"].startswith("https://") and "2026" in o["source"]["name"]
+
+
+# ------------------------------------------------------------------ your own house (chapter 8)
+STANDARD = {h["id"]: h for h in houses.standard("en")}
+
+
+def composed(name, setup=None, own=None, attempt=0, now=None):
+    with R.sim_clock() as clk:
+        return game_home.compose(game.mission(name, BOOK), setup, own, "en", clk, attempt, now)
+
+
+def test_the_week_is_the_same_for_everybody():
+    twists = game.mission("8.2", BOOK)["twists"]
+    at = lambda *day: time.mktime((*day, 12, 0, 0, 0, 0, -1))
+    assert game_home.week_of(at(2026, 12, 29)) == (2026, 53) and game_home.week_of(at(2027, 1, 3)) == (2026, 53) and game_home.week_of(at(2027, 1, 4)) == (2027, 1)
+    weeks = [game_home.setup_of_week(2027, w, twists) for w in range(1, 53)]
+    assert weeks == [game_home.setup_of_week(2027, w, twists) for w in range(1, 53)]
+    assert all(a["twists"] != b["twists"] for a, b in zip(weeks, weeks[1:])) and len({w["house"] for w in weeks}) == 4 and {t for w in weeks for t in w["twists"]} == set(twists)
+    for week in weeks:
+        assert game_home.check_setup(week, twists) == week
+
+
+def test_every_hint_is_about_something_that_is_counted():
+    known = {"cold_h", "saved_pct", "saved_eur", "coldest", "sold_kwh", "short_kwh", "peak_kw", "blown", "happy", "late", "shifted_eur", "repair_eur", "broken", "wrong", "kg_less", "ahead_eur", "debt_eur", "on", "first", "right", "owned", "guest_1", "guest_2", "guest_3", "tripped", "spent_eur", "dear_pct"}
+    for one in MISSIONS:
+        for hint in one["hints"]:
+            assert all(key.endswith(("_min", "_max")) and key[:-4] in known for key in hint["if"]), (one["id"], hint["if"])
+
+
+def test_a_house_of_your_own_choice():
+    twists = game.mission("8.3", BOOK)["twists"]
+    assert game_home.check_setup(None, twists) == {"house": "mine", "month": 1, "spell": "none", "twists": []}
+    for bad in ({"house": "castle"}, {"month": 13}, {"month": True}, {"month": "1"}, {"spell": "rain"}, {"twists": ["x"]}, {"twists": "work"}, {"twists": ["work", "work"]}, {"twists": [["work"]]}):
+        with pytest.raises(game.GameError):
+            game_home.check_setup(bad, twists)
+
+
+@pytest.mark.parametrize("setup", [{"house": "terraced", "month": 1, "spell": "cold", "twists": ["work", "strike"]}, {"house": "apartment", "month": 7, "spell": "heat", "twists": ["pump"]},
+                                   {"house": "semi", "month": 11, "spell": "none", "twists": ["sale"]}], ids=lambda s: s["house"])
+def test_what_the_cat_did_wins_and_nothing_does_not(setup):
+    one = composed("8.3", setup)
+    cat = one["shown"]["cat"]
+    score, stars, house = game.play(one, {k: v for k, v in cat["values"].items() if k in one["controls"]})
+    assert stars == 3 and score["saved_eur"] == cat["saved_eur"] and score["cold_h"] == cat["cold_h"]
+    lazy, none, _ = game.play(one, {})
+    assert game.hint(one, lazy) is not None and game.hint(one, score) is not None
+    assert none <= 2 or cat["saved_eur"] <= .05, (none, lazy)                                  # in some houses there is nothing to win, and that is the answer
+    assert set(one["shown"]) >= {"limits", "controls", "setup", "cat", "name"} and one["shown"]["week"] is None
+    by_hour = house.day_prices()
+    if "strike" in setup["twists"]:
+        assert min(by_hour[17:21]) > max(by_hour[9:16])
+    if "sale" in setup["twists"]:
+        assert max(by_hour[1:5]) == pytest.approx(.02) and min(by_hour[5:]) > .05
+
+
+def test_something_breaks_in_your_own_house():
+    """The rooms of a house that is not in the book have numbers, and what breaks is somewhere else every time."""
+    own = houses.normalize({**STANDARD["terraced"], "id": "my_house", "name": "Ours", "source": "own"})
+    one = composed("8.3", {"house": "mine", "twists": ["broken"]}, own, attempt=3)
+    other = [composed_fault(own, n) for n in range(8)]
+    assert one["own"] and one["shown"]["mine"] and one["shown"]["name"] == "Ours" and len({(f["what"], f["kind"]) for f in other}) > 3
+    fault = one["faults"][0]
+    cure = next(k["cure"] for k in game_home.KINDS if k["kind"] == fault["kind"])
+    at = 18 if "lit" in fault else fault["from"] + 2
+    values = {k: v for k, v in one["shown"]["cat"]["values"].items() if k in one["controls"]}
+    score, stars, house = game.play(one, values, calls=[[at, cure, fault["what"], *(["now"] if cure == "fix" else [])]])
+    assert stars == 3 and not score["broken"] and fault["what"] in {s["id"] for s in house.service()["sensors"]} and house.service()["sensors"][0]["name"]
+    score, stars, _ = game.play(one, values)
+    assert stars <= 1 and "stuk" in one["hints"][game.hint(one, score)]["nl"]
+
+
+def composed_fault(own, attempt):
+    """Only the choice of what breaks, without the cat playing it."""
+    was = game.live
+    game.live = lambda one, *a, **k: (_ for _ in ()).throw(StopIteration)
+    try:
+        with R.sim_clock() as clk, pytest.raises(StopIteration):
+            seen = {}
+            game.live = lambda one, *a, **k: seen.update(one) or (_ for _ in ()).throw(StopIteration)
+            game_home.compose(game.mission("8.3", BOOK), {"house": "mine", "twists": ["broken"]}, own, "en", clk, attempt)
+    finally:
+        game.live = was
+    return seen["faults"][0]
+
+
+def test_know_your_house():
+    """Another house has another best step; a trial tells the truth, and the cat may forbid an idea."""
+    one = game.mission("8.1", BOOK)
+    score, stars, quest = game_home.play(one, {"bet": ["best", "second", "third"]}, own=STANDARD["apartment"])
+    assert stars == 3 and score["right"] == 3 and quest.order_of()[0] == "panels" and quest.cold["price"] > game_home.VETO_H and quest.worth("price") == 0
+    assert set(quest.ideas) == {"night", "price", "battery", "panels", "walls", "glass"} and set(quest.ideas) <= set(one["quest"]["ideas"])
+    assert quest.status()["known"]["panels"]["eur"] == quest.gain["panels"] and quest.files()["mpc.json"]["zones"] and len(quest.extra()["rows"]) == 192
+    fresh = game_home.Quest(one, None)
+    assert "car" in fresh.ideas and "store" in fresh.ideas and not fresh.mine and set(fresh.ideas) <= set(one["quest"]["ideas"])
+    fresh.gain, fresh.cold = dict.fromkeys(fresh.ideas, 1.0), dict.fromkeys(fresh.ideas, 0.0)
+    with pytest.raises(game.GameError, match="three"):
+        fresh.go()
+    fresh.order("try:car")
+    fresh.order("try:car")
+    fresh.order("try:walls")
+    assert set(fresh.status()["known"]) == {"car", "walls"} and fresh.status()["order"] is None
+    for name in ("car", "walls", "glass"):
+        fresh.order(name)
+    for bad in ("try:glass", "night", "moat", "buy:car", ""):
+        with pytest.raises(game.GameError):
+            fresh.order(bad)
+    fresh.order("walls")
+    fresh.order("night")
+    fresh.go()
+    assert fresh.podium == ["car", "glass", "night"] and fresh.done
+    with pytest.raises(game.GameError, match="over"):
+        fresh.order("car")
+
+
+def test_another_week_is_another_result(tmp_path):
+    it = game_ui.GameRunner(str(tmp_path))
+    done = lambda n, week, stars, eur: it._count({"mission": "8.2", "attempt": n, "stars": stars, "score": {"saved_pct": eur}, "values": {"n": n}, "made": {"week": week}})
+    done(1, [2027, 1], 2, 9)
+    done(2, [2027, 1], 2, 5)
+    assert it.progress()["missions"]["8.2"]["values"] == {"n": 1}
+    done(3, [2027, 2], 1, 3)
+    kept = it.progress()["missions"]["8.2"]
+    assert kept["stars"] == 2 and kept["values"] == {"n": 3} and kept["week"] == [2027, 2] and kept["attempts"] == 3
+
+
+def test_free_play_in_the_app(tmp_path):
+    class Homes:
+        chosen = staticmethod(lambda: "somewhere")
+        current = staticmethod(lambda lang: STANDARD["apartment"])
+    it = game_ui.GameRunner(str(tmp_path), dict(os.environ, PYTHONPATH=os.pathsep.join([os.path.join(ROOT, "src"), ROOT])), Homes())
+    (tmp_path / "game.json").write_text(json.dumps({"attempts": 4, "missions": {m["id"]: {"stars": 1, "attempts": 1} for m in MISSIONS}}))
+    try:
+        with pytest.raises(game.GameError, match="unknown twist"):
+            it.command("start", {"mission": "8.3", "lang": "en", "setup": {"twists": ["dragon"]}})
+        it.command("start", {"mission": "8.3", "lang": "en", "setup": {"month": 11, "twists": ["sale"]}})
+        now = until(lambda: (s := it.status()).get("state") == "ready" and s, 90)
+        assert now["made"]["mine"] and now["made"]["name"] == STANDARD["apartment"]["name"] and now["made"]["setup"]["month"] == 11 and now["service"] is None
+        it.command("set", {"values": {"late_k": 2}})
+        assert until(lambda: it.status()["values"]["late_k"] == 2)
+    finally:
+        it.stop()
