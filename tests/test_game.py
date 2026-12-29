@@ -91,6 +91,30 @@ def test_values_are_checked():
             game.check_values(one, bad)
 
 
+def test_painted_hours():
+    one = game.mission("2.1", BOOK)
+    hours = [1] * 6 + [0] * 12 + [-1] * 6
+    plan = game.check_values(one, {"hours": hours})
+    assert [game.offset(plan, h) for h in (0, 5.75, 6, 18, 23.75)] == [1, 1, 0, -1, -1]
+    assert game.offset(game.check_values(game.mission("2.3", BOOK), {"hours": hours, "early_k": 3, "late_k": 2}), 20) == -2
+    for bad in ([0] * 23, [0] * 23 + [2], [0] * 23 + [True], [0] * 23 + ["1"], 3, None):
+        with pytest.raises(game.GameError):
+            game.check_values(one, {"hours": bad})
+
+
+def test_the_day_of_chapter_2():
+    """The prices of the day that is shown are those that are paid, and the house has nothing but its heat pump."""
+    house = game.GameHouse(game.mission("2.3", BOOK))
+    house.first = house.k = game.HISTORY
+    assert min(house.day_prices()) == pytest.approx(.26, abs=.01) and max(house.day_prices()) == pytest.approx(1.09, abs=.01)
+    assert not (house.house["pv_kwp"] or house.house["battery_kwh"] or house.house["car_kwh"])
+
+
+def test_the_page_knows_the_same_paces():
+    with open(os.path.join(ROOT, "bench", "game.html"), encoding="utf-8") as fh:
+        assert f"const TEMPO = {list(game.DAY_S)};" in fh.read()
+
+
 def test_the_plan_of_a_day():
     plan = {"night_k": 3, "night_from": 23, "night_to": 5, "away_from": 9, "away_to": 13, "day_k": 1}
     assert [game.offset(plan, h) for h in (22.75, 23, 0, 4.75, 5, 9, 12.75, 13)] == [1, -3, -3, -3, 1, -3, -3, 1]
@@ -146,6 +170,24 @@ def test_playing_through_the_server(tmp_path):
     assert again.progress()["missions"][first]["stars"] == 3 and again.progress()["missions"][first]["attempts"] == 2
     again.command("forget", {})
     assert again.open_missions() == [first]
+
+
+def test_the_same_plan_in_another_house(tmp_path):
+    """Mission 2.2 ends with the apartment next to it; the result of the house itself stays what it is."""
+    one = game.mission("2.2", BOOK)
+    (tmp_path / "game.json").write_text(json.dumps({"attempts": 5, "missions": {m["id"]: {"stars": 1, "attempts": 1} for m in MISSIONS if m["id"] < "2.2"}}))
+    it = game_ui.GameRunner(str(tmp_path), dict(os.environ, PYTHONPATH=os.pathsep.join([os.path.join(ROOT, "src"), ROOT])))
+    try:
+        it.command("start", {"mission": "2.2", "lang": "en"})
+        assert len(until(lambda: it.status().get("prices"))) == 24
+        it.command("set", {"values": one["players"]["good"]})
+        it.command("speed", {"x": game.SPEEDS[-1]})
+        done = until(lambda: (s := it.status())["state"] in ("done", "failed") and s, 90)
+        assert done["state"] == "done" and done["stars"] == 3 and done["score"]["cold_h"] <= 1 and done["other"]["cold_h"] > 5 and done["other"]["saved_pct"] < 3
+        it.command("start", {"mission": "1.1", "lang": "en"})                               # and another house can follow
+        assert until(lambda: (s := it.status()).get("mission") == "1.1" and s)["other"] is None
+    finally:
+        it.stop()
 
 
 def test_damaged_progress_is_a_new_player(tmp_path):

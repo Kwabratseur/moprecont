@@ -23,7 +23,7 @@ How each chapter is built, part by part, stands in [game-build.md](game-build.md
 
 1. **Assignment**: the residents say what they need; the goal and the three stars are shown.
 2. **Plan**: set the day on the Diorama (rooms, battery, car: only what this chapter has).
-3. **Run**: the day passes in the Diorama, about 20 seconds; pause and change whenever you like.
+3. **Run**: the days pass in the Diorama, at 100 to 6 seconds a day as you like; pause and change whenever you like.
 4. **Look back**: one chart with the moment that decided it, next to an ordinary thermostat.
 5. **Again or on**: every attempt is kept; the best one counts.
 
@@ -71,7 +71,7 @@ With the days off as well (1.2) the best night starts earlier, at 2:30, because 
 | 2.2 The house as a battery | A heavy floor keeps heat | Heat early, stay comfortable |
 | 2.3 The expensive evening | A price peak | Get through a day from 0.26 to 1.09 euro per kWh |
 
-*Tried:* heating early saves 5 % on ordinary days and 9 % on the peak day with a few slightly cooler hours, and 3 % and 5 %
+*First tries, before the player could paint hours:* heating early saves 5 % on ordinary days and 9 % on the peak day with a few slightly cooler hours, and 3 % and 5 %
 without any. In the apartment of chapter 1 the same plan gives 0 to 2 %. That is why this chapter needs the heavy house, and 2.2 shows both.
 
 ### 3. Sun and battery

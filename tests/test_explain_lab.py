@@ -154,7 +154,7 @@ def test_the_whole_app_explains_itself(lab):
     board = next(f for f in game.child_frames if f.query_selector("#sp-go"))
     unknown = """d => [...d.querySelectorAll('#paneel button, #paneel input, #paneel label, #paneel p, #paneel li, #paneel span')].filter(e => { const f = HM_HELP.lookup(d, 'diorama', e); return !f || f.row.wide; }).map(e => e.id || e.textContent)"""
     assert page.evaluate(f"() => LAB.shown(document).filter(([d]) => d.getElementById('sp-go')).flatMap(([d]) => ({unknown})(d))") == []
-    board.evaluate("() => { document.getElementById('sp-snel').click(); document.getElementById('sp-go').click(); }")
+    board.evaluate("() => { const t = document.getElementById('sp-tempo'); t.value = 4; t.dispatchEvent(new Event('input')); document.getElementById('sp-go').click(); }")
     game.wait_for_selector("#uitslag:not([hidden])", timeout=90000)
     lab.look(game)
 

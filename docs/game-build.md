@@ -18,13 +18,17 @@ one for the obvious mistake), when every field explains itself in both languages
 **The recipe for a mission:** measure first (`python -m bench.game --try 1.1 night_to=3`), pick limits with room on both sides, write the texts,
 add the players, then play it. When two missions have the same answer, one of them changes: that happened to 1.2.
 
-## Chapter 2: electricity has a price
+## Chapter 2: electricity has a price (built)
 
-1. Controls `early_k` (warmer in cheap hours) and `late_k` (cooler in dear hours), with the number of hours as a second choice. The cheapest hours are
-   taken from the prices of that day. The strip in the panel gets the price behind the plan.
-2. Score: costs of the heating at the hourly price; new limit `peak_eur` for 2.3 (what was used in the five dearest hours).
-3. 2.1 starts with pointing at hours on the strip, before the heating may run. 2.2 plays the same plan in the heavy and the light house, side by side.
-4. View: Time. *Cat:* finds a price per hour an insult, and sleeps on the warm floor when it works.
+1. The player paints the 24 hours of the day on bars of its price: warmer, cooler or as usual (`hours`). From 2.2 on also by how many degrees
+   (`early_k`, `late_k`). The new house, without its panels, battery and car: those come in chapter 3.
+2. Three real kinds of day: cheap at noon (2.1), dear in the afternoon (2.2) and a price peak (2.3). The best plan differs each time.
+3. The look back adds what every hour cost, and in 2.2 what the same plan does in the apartment of chapter 1.
+4. *Measured:* good plans save 9.5 %, 7 % and 35 % with 0.5, 0 and 3 hours too cold in two days; extra heat in the evening of the peak day costs
+   21 % more. In the apartment the good plan of 2.2 saves 1.5 % and gives 9 hours of cold.
+5. *Fair counting:* heat left over at the end is worth the price of the cheapest hours. At the average price, filling the floor in the last cheap
+   hours won the peak day.
+6. View: Time. *Cat:* finds a price per hour an insult, and sleeps on the warm floor when it works.
 
 ## Chapter 3: sun and battery
 
