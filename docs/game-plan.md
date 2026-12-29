@@ -92,7 +92,7 @@ without any. In the apartment of chapter 1 the same plan gives 0 to 2 %. That is
 
 | Mission | Idea | Assignment |
 |---|---|---|
-| 4.1 Full at seven | The car is the largest appliance | Ready on time, for little money |
+| 4.1 Full at eight | The car is the largest appliance | Ready on time, for little money |
 | 4.2 The fuse | Everything at once does not fit | Stay below 3 x 25 A (17.25 kW) |
 | 4.3 Quiet street | A low peak helps everybody | The lowest peak that still works |
 

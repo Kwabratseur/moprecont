@@ -49,11 +49,26 @@ add the players, then play it. When two missions have the same answer, one of th
 4. The board shows ahead what the battery will hold with these orders and this sun, and afterwards what it did. What it earns is not told.
 5. Views: Power, Battery. *Cat:* lies on the inverter and claims the sun.
 
-## Chapter 4: the car and the grid
+## Chapter 4: the car and the grid (built)
 
-1. Car: from, until and how fast. Ready at seven is a condition, measured at the moment it leaves.
-2. New in the score: highest quarter from the grid in kW, and the fuse (3 x 25 A = 17.25 kW). Above it the lights go out: the attempt stops there, with the cat in the dark.
-3. View: Energy. *Cat:* two eyes in a black house.
+The other house is that of the neighbours: the same house, whose car charges at full power the moment it comes home. The car
+leaves every day at 8:00 and is back at 18:00, 30 kWh emptier. The player says from when and how fast it charges.
+
+| Mission | House | Three stars | Good plan | Measured |
+|---|---|---|---|---|
+| 4.1 Full at eight | new-build without battery, January | full, 8 euros cheaper | from 0:00 at 7 kW | 8.74 euros, peak 8.1 kW |
+| 4.2 The fuse | semi-detached with battery, January | full, 12 euros cheaper | the same, battery charges at night and at midday | 12.45 euros, peak 13.7 kW |
+| 4.3 Quiet street | new-build with battery, November | full, 9.50 euros cheaper, at most 6 kW | from 0:00 at 4 kW, battery on own use | 10.06 euros, peak 5.1 kW (neighbours 12.3) |
+
+1. *Full* is 90 %, measured when the car leaves. What it misses on the road is bought at the average price; otherwise an empty
+   car would make a cheap bill.
+2. *The fuse* is that of the house: 3 x 25 A = 17.25 kW, per quarter. In 4.2 the plan that is best on paper (car at 11 kW and
+   battery, both at midnight) asks 17.6 kW. The attempt ends at that hour with no stars, and the board shows a black house with
+   two eyes for four seconds before the result comes.
+3. *New in the panel:* the hours in which the car charges, under the prices and in the time line, and the highest peak so far. *New
+   in the result:* power from the grid per quarter, next to the neighbours and below the line of the fuse.
+4. *View:* Energy. It needs to know where the heat of every room comes from; `GameHouse` lets the engine work that out again, which
+   it skips when it does not search for a plan. It is kept per quarter, so looking back shows what it was then.
 
 ## Chapter 5: HeatMind joins
 

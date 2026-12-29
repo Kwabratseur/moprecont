@@ -61,7 +61,7 @@ def test_a_mission_can_be_won_and_not_by_accident(one):
     assert got["good"] == 3 and got["mistake"] <= 1 and got["nothing"] <= 1 and 1 <= got["careful"] <= 2, got
 
 
-@pytest.mark.parametrize("one", [m for m in MISSIONS if set(m["controls"]) != {"battery"}], ids=lambda m: m["id"])          # those with a thermostat
+@pytest.mark.parametrize("one", [m for m in MISSIONS if not set(m["controls"]) <= {"battery", "car_from", "car_kw"}], ids=lambda m: m["id"])          # those with a thermostat
 def test_leaving_the_heating_off_never_wins(one):
     off = {**one, "controls": {**{k: c for k, c in one["controls"].items() if k == "battery"}, "night_k": {"min": 0, "max": 9, "step": 1, "start": 0}, "day_k": {"min": -9, "max": 0, "step": 1, "start": 0}}, "fixed": {}}
     score, stars, _ = game.play(off, {"day_k": -6})
@@ -261,3 +261,36 @@ def test_the_book_is_valid_and_unique():
             game.check_values(one, values)
     json.dumps(BOOK, allow_nan=False)
     assert R.BENCH_DATA in game.MISSIONS
+
+
+def test_the_car_and_the_fuse():
+    """The car charges when and as fast as it is told; too much at once ends the attempt; a car that is not full does not make a cheap bill."""
+    one = game.mission("4.2", BOOK)
+    plan = game.check_values(one, {"car_from": 24.5, "car_kw": 7})
+    assert [game.charging(plan, h) for h in (18, 0.25, 0.5, 7.75, 8)] == [0, 0, 7000, 7000, 0]
+    score, stars, house = game.play(one, one["players"]["mistake"])
+    grid = [r[house.ROWS.index("grid")] for r in house.rows]
+    assert house.fuse_kw == pytest.approx(17.25) and score["blown"] == 1 and stars == 0
+    assert max(grid[:house.blown]) <= 17250 < grid[house.blown] and len(house.rows) < one["days"] * game.DAY and house.done
+    assert all(r[house.ROWS.index("car")] == 0 for r in house.rows[house.blown + 1:])
+    car = game.mission("4.1", BOOK)
+    late, _, house = game.play(car, car["players"]["mistake"])
+    good, _, _ = game.play(car, car["players"]["good"])
+    assert late["short_kwh"] > 10 and good["short_kwh"] == 0 and late["saved_eur"] < good["saved_eur"]
+    assert not house.house["battery_kwh"] and "ev" in house.ROWS
+
+
+def test_looking_back_works_when_the_fuse_ended_it():
+    one = game.mission("4.2", BOOK)
+    _, _, house = game.play(one, one["players"]["mistake"])
+    view = house.review()
+    assert view["from"] == (house.k - house.first - 2 * game.DAY) / 4 < 0                                   # the picture reaches back before the start
+    assert len(view["doc"]["past"]["P"]) == 2 * game.DAY and len(view["doc"]["outlook"]["battery"]["load_h"]) == 48
+
+
+def test_the_view_of_the_energy_has_its_numbers():
+    """Where the heat of the rooms comes from, now and when looking back."""
+    one = {**game.mission("4.1", BOOK), "days": 2}
+    _, _, house = game.play(one, one["players"]["good"], unseen=False)
+    now, then = ({n["name"]: n["inputs"] for n in doc["network"]["nodes"] if "inputs" in n} for doc in (house.files()["mpc.json"], house.review()["doc"]))
+    assert len(now) > 3 and all("ventilatie" in v for v in now.values()) and then.keys() == now.keys() and then != now

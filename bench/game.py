@@ -35,6 +35,7 @@ SPEEDS = (0.0, *(86400.0 / s for s in DAY_S))        # simulated seconds per sec
 SHOW_EVERY = 2                           # quarters between two pictures while the days run fast; every quarter when there is time for it
 RULES = ("use", "charge", "sell", "wait")  # what the battery does: own use, from the grid, empty into the grid, nothing
 PARTS = (0, 6, 11, 17)                   # the hours at which the four parts of a day begin, each with its own rule
+CAR_FULL, CAR_AWAY = .9, (8, 18)         # what "full" is for a car, and when it is out, every day
 DEAR_H = 5                               # the dearest hours of a day, counted apart
 
 
@@ -98,6 +99,11 @@ def offset(values, hour):
     return values.get("day_k", 0.0)
 
 
+def charging(values, hour):
+    """W the car may take at this hour of the day: from the hour the player chose until it leaves."""
+    return values["car_kw"] * 1000.0 if "car_kw" in values and in_night(hour, values["car_from"], CAR_AWAY[0]) else 0.0
+
+
 def rule(values, hour):
     """What the battery has to do at this hour of the day."""
     return values["battery"][sum(hour >= begin for begin in PARTS) - 1]
@@ -105,8 +111,11 @@ def rule(values, hour):
 
 # ------------------------------------------------------------------ the house
 class Store(L.Meter):
-    """The meter of the player's house: the battery follows the rule of this part of the day."""
-    rule = "use"
+    """The meter of the player's house: the battery follows the rule of this part of the day, the car charges when and as fast as told."""
+    rule, car_w = "use", 0.0
+
+    def car(self, want):
+        return super().car(min(want, self.car_w))
 
     def battery(self, want):
         return super().battery({"charge": 1e6, "sell": -1e6, "wait": 0.0}.get(self.rule, want))
@@ -139,7 +148,14 @@ class GameHouse(L.LocalHouse):
             self.Y["price"] = np.full(self.Y["n"], float(one["price"]))
             self.Y["sell"] = self.Y["price"] / 1.21 - .11
         self.home_hours = one.get("home") or HOME
-        self.stores = "battery" in one["controls"] or "battery" in one.get("fixed", {})
+        self.stores, self.drives = ("battery" in one["controls"] or "battery" in one.get("fixed", {})), "car_kw" in one["controls"]
+        self.bills = self.stores or self.drives             # the whole bill counts, not only that of the heating
+        self.fuse_kw = self.house["fuse_a"] * self.house["phases"] * .23
+        self.blown, self.short, self.walked = None, [0.0, 0.0], [0.0, 0.0]      # the quarter in which the fuse blew; kWh missing in the car when it left; kWh it needed on the road and did not have
+        if self.drives:
+            self.trips = np.full_like(self.trips, float(one["trip_kwh"]))
+        self.inputs = {}                                     # per quarter where the heat in every room came from
+        self.eng._network_block = lambda *a: None if self.unseen else R.EngineCore._network_block(self.eng, *a)     # for the view of the energy; without the plan search the engine leaves it out
         self.rows, self.spent, self.dear = [], {"mpc": 0.0, "base": 0.0}, {"mpc": 0.0, "base": 0.0}
 
     @property
@@ -155,13 +171,22 @@ class GameHouse(L.LocalHouse):
         """HeatMind reads the sensors and draws the picture, but does not search; what happens is the player's."""
         self.eng.scout = True
         out = self.out if self.unseen and self.values is not None else super().plan()
+        self.inputs[self.k] = {node["id"]: node["inputs"] for node in (out.get("network") or {}).get("nodes", []) if node.get("inputs")}
         if self.values is not None:
             t = self._local()
-            if self.stores:
-                self.mpc.rule = rule(self.values, t.tm_hour)
+            if self.bills:
+                self.command(self.mpc, t.tm_hour + t.tm_min / 60)
             supply = simcase.curve_supply(self.case, float(self.Y["t_out"][self.k])) or 36.5
             self.thermal.decided = (self.wish, self.wish + offset(self.values, t.tm_hour + t.tm_min / 60), float(supply))
         return out
+
+    def car_home(self, k=None):
+        return super().car_home(k) if not self.drives else not CAR_AWAY[0] <= self._local(k).tm_hour < CAR_AWAY[1]
+
+    def command(self, meter, hour):
+        """Tell battery and car what this hour is for. In a dark house nothing charges."""
+        meter.rule = "wait" if self.blown is not None else rule(self.values, hour) if self.stores else "use"
+        meter.car_w = 0.0 if self.blown is not None else charging(self.values, hour)
 
     def files(self, *args):
         """The picture of the board. What HeatMind expects of the rooms stays out: it does not know the plan of the player, who has to find
@@ -183,19 +208,28 @@ class GameHouse(L.LocalHouse):
             for key in ("P", "P_base", "sup", "sup_base", "Tw", "heating", "Qv", "cop"):
                 if key in mpc["future"]:
                     mpc["future"][key] = mpc["future"][key][:1] + [None] * (ahead - 1)
-            if self.stores:
-                mpc["battery"] |= self.charge_ahead([v or 0.0 for v in mpc["past"]["P"][-DAY:]])
+            if self.bills:
+                plan, car = self.charge_ahead([v or 0.0 for v in mpc["past"]["P"][-DAY:]])
+                if self.stores:
+                    mpc["battery"] |= plan
+                if self.drives:
+                    mpc["future"]["ev_plan"] = (car + [None] * ahead)[:ahead]
         return out
 
     def charge_ahead(self, heat_pump):
         """What the battery will hold when the player's rules meet the sun of the forecast and a heat pump that does as in the day before."""
-        meter, t, rows = copy.copy(self.mpc), self._local(), []
+        meter, t, rows, car = copy.copy(self.mpc), self._local(), [], []
         for i, k in enumerate(range(self.k, self.first + self.days * DAY)):
-            meter.rule = rule(self.values, (t.tm_hour + (t.tm_min / 60 + i / 4)) % 24)
-            net = float(self.Y["base"][k]) + heat_pump[i % len(heat_pump)] - float(self.Y["solar"][k])
+            self.command(meter, (t.tm_hour + (t.tm_min / 60 + i / 4)) % 24)
+            home = self.drives and self.car_home(k)
+            meter.ev_w = meter.car(max(0.0, CAR_FULL - meter.ev) * meter.ev_kwh * 3.6e6 / STEP_S) if home else 0.0
+            car.append(round(meter.ev_w))
+            if self.drives:
+                meter.ev = max(.05, meter.ev - self.driven(k, home))
+            net = float(self.Y["base"][k]) + heat_pump[i % len(heat_pump)] - float(self.Y["solar"][k]) + meter.ev_w
             bat = meter.battery(-net)
             rows.append([meter.soc, bat, net + bat])
-        return self.by_hour(rows, self.k)
+        return self.by_hour(rows, self.k), car
 
     def by_hour(self, rows, k):
         """Quarters of [content 0-1, W into the battery, W from the grid] from ``k`` on, as the plan the pages read."""
@@ -224,15 +258,22 @@ class GameHouse(L.LocalHouse):
             "t_out": past["To"][at], "price": past["price"][at], "hp_power_w": past["P"][at],
             "zones": {z["id"]: {"t": z["T"][at], "sp": (z.get("sp") or [None] * n)[at]} for z in [*doc["zones"], *doc["uncontrolled"]]}}}
         begin = self.k - n
-        load = np.array([r[self.ROWS.index("hp")] for r in rows]) + self.Y["base"][begin:self.k]
+        hp = [v or 0.0 for v in past["P"][:n - len(rows)]] + [r[self.ROWS.index("hp")] for r in rows]      # a day before the start as well, when the fuse ended it
+        lived = self.Y["base"][max(0, begin):self.k]
+        load = np.array(hp) + np.concatenate([np.full(n - len(lived), lived[0]), lived])            # nothing is known of the time before that day
         doc["outlook"] = {"t0": self.start + begin * STEP_S, "battery": {"load_h": [round(float(v)) for v in load.reshape(-1, 4).mean(axis=1)]}}
         if self.stores:                                     # what the battery did, in the place of its plan
             col = [self.ROWS.index(key) for key in ("soc", "bat", "grid")]
-            doc["battery"] |= {**self.by_hour([[r[col[0]] / 100, r[col[1]], r[col[2]]] for r in rows], begin), "value": {}, "soc_kwh": None}
-            doc["now_values"]["bat_soc"] = rows[at][col[0]]
+            lived = [[self.mpc.begin[0], 0.0, float(v)] for v in load[:n - len(rows)]] + [[r[col[0]] / 100, r[col[1]], r[col[2]]] for r in rows]
+            doc["battery"] |= {**self.by_hour(lived, begin), "value": {}, "soc_kwh": None}
+            doc["now_values"]["bat_soc"] = round(lived[at][0] * 100, 1)
         doc["energy"] = {"hist": (doc.get("energy") or {}).get("hist")}
         for edge in (doc.get("network") or {}).get("edges", []):
             edge["flow"] = None                              # that was the flow at the end
+        then = self.inputs.get(begin + at + 1) or {}
+        for node in (doc.get("network") or {}).get("nodes", []):
+            if node.get("inputs"):
+                node["inputs"] = then.get(node["id"]) or node["inputs"]
         return {"from": (self.k - self.first - n) * STEP_S / 3600, "doc": doc}
 
     def weather(self):
@@ -250,43 +291,63 @@ class GameHouse(L.LocalHouse):
         """The day before, then the player's turn."""
         self.warm_up(clk)
         self.values, self.first = check_values(self.mission, {}), self.k
-        if self.stores:                                     # the player's battery, next to the same house without one; both bills from zero
-            self.controls["switch.mpc_heating_battery_control"][0] = "off"
-            self.mpc = Store(self.house, self.mpc.soc, self.mpc.ev)
-            self.base = L.Meter({**self.house, "battery_kwh": 0.0, "battery_kw": 0.0}, ev=self.base.ev)
+        if self.bills:                                      # the player's battery and car, next to the same house without a battery; both bills from zero
+            ev = CAR_FULL - self.mission["trip_kwh"] / self.house["car_kwh"] if self.drives else self.mpc.ev      # it came home yesterday, like every day
+            for entity, value in (("switch.mpc_heating_battery_control", "off"), ("switch.mpc_heating_ev_control", "off"), ("number.mpc_heating_ev_target", CAR_FULL * 100)):
+                if entity in self.controls:
+                    self.controls[entity][0] = value
+            self.mpc = Store(self.house, self.mpc.soc, ev)
+            self.base = L.Meter({**self.house, "battery_kwh": 0.0, "battery_kw": 0.0}, ev=ev)
         clk["t"] = self.now()
         self.plan()
 
     @property
     def done(self):
-        return self.k >= self.first + self.days * DAY
+        return self.k >= self.first + self.days * DAY or self.blown is not None and (self.k - self.first) % 4 == 0
 
     def quarter(self, clk):
         """Carry out this quarter and note what it did."""
         price, t = float(self.Y["price"][self.k]), self._local()
         dear = price >= sorted(self.day_prices())[-DEAR_H]
+        trip = self.driven(self.k, self.car_home()) if self.drives else 0.0
+        cars = (self.mpc, self.base)
+        before = [m.ev for m in cars]
         self.advance()
+        if trip:                                            # it just left: what was missing?
+            left = [ev + m.ev_w * STEP_S / 3.6e6 / m.ev_kwh for ev, m in zip(before, cars)]
+            self.short = [max(was, (CAR_FULL - ev) * m.ev_kwh) for was, ev, m in zip(self.short, left, cars)]
+            self.walked = [was + max(0.0, trip - (ev - m.ev)) * m.ev_kwh for was, ev, m in zip(self.walked, left, cars)]
+        if self.drives and self.blown is None and self.mpc.grid_w > self.fuse_kw * 1000:
+            self.blown = len(self.rows)
         for kind in self.spent:
             kwh = self.realized[kind]["hp_el_w"] * STEP_S / 3.6e6
             self.spent[kind] += kwh * price
             self.dear[kind] += kwh * dear
-        if self.stores:                                     # the whole bill, not only that of the heating
+        if self.bills:
             self.spent = {"mpc": self.mpc.cost, "base": self.base.cost}
         zones = self.thermal.zone_names
         low = {kind: min(self.realized[kind]["T"][z] - w for z, w in zip(zones, self.wish)) for kind in self.spent}
         self.rows.append([round(self.now() - STEP_S), any(a <= t.tm_hour < b for a, b in self.home_hours), round(float(low["mpc"]), 2), round(float(low["base"]), 2),
                           round(self.realized["mpc"]["hp_el_w"]), round(self.realized["base"]["hp_el_w"]), round(offset(self.values, t.tm_hour + t.tm_min / 60), 2),
                           round(price, 4), round(float(self.Y["t_out"][self.k - 1]), 1), round(self.spent["mpc"], 3), round(self.spent["base"], 3), t.tm_hour,
-                          round(self.mpc.soc * 100, 1), round(self.mpc.bat_w), round(self.mpc.grid_w), round(self.base.grid_w)])
+                          round(self.mpc.soc * 100, 1), round(self.mpc.bat_w), round(self.mpc.grid_w), round(self.base.grid_w),
+                          round(self.mpc.ev * 100, 1), round(self.mpc.ev_w)])
         clk["t"] = self.now()
         self.plan()
 
-    ROWS = ("t", "home", "low", "low_ref", "hp", "hp_ref", "set", "price", "t_out", "cost", "cost_ref", "hour", "soc", "bat", "grid", "grid_ref")
+    ROWS = ("t", "home", "low", "low_ref", "hp", "hp_ref", "set", "price", "t_out", "cost", "cost_ref", "hour", "soc", "bat", "grid", "grid_ref", "ev", "car")
 
     def _heat(self, kind):
         """kWh in rooms, floors and walls, seen from 0 degrees."""
         heat = np.concatenate([self.thermal.p["Cz"], self.thermal.p["Cm"]])      # not mc.NX: that is the size of the house made last
         return float(np.sum(heat * self.thermal.x[kind][:len(heat)]) / 3.6e6)
+
+    def grid_score(self):
+        """The highest quarter from the grid, what the car missed when it left, and whether the lights went out."""
+        if not self.drives:
+            return {}
+        top = lambda key: round(max((r[self.ROWS.index(key)] for r in self.rows), default=0) / 1000, 2)
+        return {"peak_kw": top("grid"), "peak_kw_ref": top("grid_ref"), "short_kwh": round(max(0.0, self.short[0]), 1), "blown": int(self.blown is not None)}
 
     def score(self):
         """What counts so far. A house that ends colder than the other has to pay for the heat it still needs, at the average price;
@@ -294,11 +355,11 @@ class GameHouse(L.LocalHouse):
         rows, prices = self.rows, self.day_prices()
         short = (self._heat("base") - self._heat("mpc")) / HEAT_COP
         owed = short * float(np.mean(prices if short > 0 else sorted(prices)[:DEAR_H]))
-        more = self.mpc.kept(1.0) if self.stores else 0.0     # kWh in the battery, more than at the start: worth the same two prices
+        more = self.mpc.kept(1.0) - self.base.kept(1.0) - self.walked[0] + self.walked[1] if self.bills else 0.0      # kWh in battery and car, more than next door: worth the same two prices
         owed -= more * float(np.mean(sorted(prices)[:DEAR_H] if more > 0 else prices))
         cost, ref = self.spent["mpc"] + owed, self.spent["base"]
         cold = lambda i: sum(bool(r[1] and r[i] < -COLD_K) for r in rows) * STEP_S / 3600.0
-        return {"cost": round(cost, 3), "cost_ref": round(ref, 3), "owed": round(owed, 3), "saved_eur": round(ref - cost, 2), "sold_kwh": round(self.mpc.sold if self.stores else 0.0, 2),
+        return {"cost": round(cost, 3), "cost_ref": round(ref, 3), "owed": round(owed, 3), "saved_eur": round(ref - cost, 2), "sold_kwh": round(self.mpc.sold if self.bills else 0.0, 2), **self.grid_score(),
                 "saved_pct": round(100 * (ref - cost) / ref, 2) if ref > .01 else 0.0,
                 "dear_pct": round(100 * (1 - self.dear["mpc"] / self.dear["base"]), 1) if self.dear["base"] > .01 else 0.0,
                 "cold_h": round(cold(2), 2), "cold_h_ref": round(cold(3), 2),
@@ -313,6 +374,8 @@ def meets(score, limits):
 def stars(one, score):
     """0 to 3: each star has its own limits and needs the one before."""
     n = 0
+    if score.get("blown"):
+        return 0
     for limits in one["limits"]:
         if not meets(score, limits):
             break
@@ -374,7 +437,7 @@ def serve(out_dir, lang="en", stdin=sys.stdin, book=None):
             score = house.score()
             now |= {"mission": house.mission["id"], "t": house.now() + house.again, "begin": house.start + house.first * STEP_S, "part": (house.k - house.first) / (house.days * DAY),
                     "values": house.values, "score": score, "stars": stars(house.mission, score) if house.done else None, "hint": hint(house.mission, score) if house.done else None,
-                    "keys": GameHouse.ROWS, "rows": house.rows, "prices": house.day_prices(), "weather": house.weather(), "sun": house.sun(), "outside": float(house.Y["t_out"][house.k]), "other": other, "wish": float(np.mean(house.wish))}
+                    "keys": GameHouse.ROWS, "rows": house.rows, "prices": house.day_prices(), "weather": house.weather(), "sun": house.sun(), "fuse_kw": house.fuse_kw if house.drives else None, "outside": float(house.Y["t_out"][house.k]), "other": other, "wish": float(np.mean(house.wish))}
         L.write_json(os.path.join(out_dir, "status.json"), clean(now))
 
     def show():

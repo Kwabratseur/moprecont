@@ -73,6 +73,11 @@
    {"if": {"low_max": -0.5, "home_min": 1}, "mood": "cold", "nl": ["Er is iemand thuis en het is koud. Dat ben ik. Ik ben iemand.", "Frisjes. Ik ga op de router liggen, dat is de enige die hier werkt.", "Dit is geen kamertemperatuur. Dit is gangtemperatuur.", "Mijn linkerpoot is officieel een ijslolly.", "Melding: kat koud. Prioriteit: hoogst.", "Ik lig nu op drie truien. Van jou. Met haar."], "en": ["Someone is home and it is cold. That's me. I am someone.", "Chilly. I'll lie on the router, the only one here doing its job.", "This is not room temperature. This is hallway temperature.", "My left paw is officially an ice lolly.", "Report: cat cold. Priority: highest.", "I am now lying on three jumpers. Yours. With hair."]},
    {"if": {"low_max": -1.5, "home_max": 0, "night_min": 1}, "mood": "sleep", "nl": ["Zzz… wie heeft de deken… zzz… oh, ik.", "Koud, maar iedereen slaapt. Ik klaag morgen wel. Uitgebreid.", "Ik lig op je voeten. Voor de warmte, niet uit liefde.", "Mijn droom ging over een radiator. Hij was gelukkig. Ik ook."], "en": ["Zzz… who took the blanket… zzz… oh, me.", "Cold, but everyone is asleep. I'll complain tomorrow. At length.", "I'm on your feet. For the heat, not out of love.", "I dreamt about a radiator. It was happy. So was I."]},
    {"if": {"home_max": 0, "night_max": 0}, "mood": "smug", "nl": ["Niemand thuis. Eindelijk. Ik zit op het aanrecht.", "Jullie zijn weg, de verwarming ook. Typisch, wie blijft hier zitten? Precies.", "Ik heb iets van tafel geduwd. Zwaartekracht werkt nog.", "Alleen thuis. Ik heb met de plant gepraat. Hij heeft het ook koud.", "De postbode kwam. Ik heb hem aangekeken. Hij komt niet meer."], "en": ["Nobody home. Finally. I'm on the worktop.", "You're out, the heating is out. And who is left here? Exactly.", "I pushed something off the table. Gravity still works.", "Home alone. I talked to the plant. It is cold too.", "The postman came. I looked at him. He won't be back."]},
+   {"if": {"car_min": 0.5, "dear_min": 1}, "mood": "angry", "nl": ["De auto laadt nu, in het duurste uur. Ik kijk de andere kant op."], "en": ["The car is charging now, in the dearest hour. I'm looking the other way."]},
+   {"if": {"grid_min": 14}, "mood": "angry", "nl": ["{grid} kW door één kabel. Ik ruik iets. Jij?"], "en": ["{grid} kW through one cable. I smell something. Do you?"]},
+   {"if": {"grid_min": 9}, "mood": "grumpy", "nl": ["{grid} kW uit het net. De meterkast bromt. Ik brom terug."], "en": ["{grid} kW from the grid. The fuse box growls. I growl back."]},
+   {"if": {"car_min": 0.5, "carpct_min": 80}, "mood": "smug", "nl": ["Auto op {car}%. Bijna vol. Ik ook, maar dat vraagt niemand."], "en": ["Car at {car}%. Nearly full. So am I, but nobody asks."]},
+   {"if": {"car_min": 0.5}, "mood": "grumpy", "nl": ["De auto eet {carkw} kW. Hij krijgt de hele nacht te eten. Ik niet.", "Auto op {car}%. Hij zegt niet eens dankjewel."], "en": ["The car eats {carkw} kW. It gets fed all night long. I don't.", "Car at {car}%. It doesn't even say thank you."]},
    {"if": {"export_min": 1200, "soc_min": 99}, "mood": "angry", "nl": ["Batterij vol, zon over. We geven stroom weg. Ik geef nooit iets weg.", "Vol. De rest gaat voor een paar cent naar de buren. Die hebben een hond."], "en": ["Battery full, sun left over. We're giving power away. I never give anything away.", "Full. The rest goes to the neighbours for a few cents. They have a dog."]},
    {"if": {"export_min": 1000, "gives_min": 800}, "mood": "angry", "nl": ["Je verkoopt mijn avondstroom. Waar moet ik dan bij in slaap vallen?", "{kw} kW het net op. Ik zwaai het uit. Met één poot."], "en": ["You're selling my evening power. What am I to fall asleep next to?", "{kw} kW into the grid. I'm waving it off. With one paw."]},
    {"if": {"dear_min": 1, "soc_max": 11}, "mood": "angry", "nl": ["Leeg. Precies nu het duur is. Zo ging het ook met mijn bak.", "De batterij is op en de prijs niet. Slim."], "en": ["Empty. Just when it's dear. The same happened to my bowl.", "The battery has run out and the price hasn't. Clever."]},
@@ -137,11 +142,20 @@
    "on": {"nl": ["Hier ging de verwarming weer aan. Het huis stond {low} graden te laag. Kijk hoe lang het duurt.", "De pomp begint. {low} graden in te halen. De muren eten eerst, dan pas de kat."], "en": ["Here the heating came back on. The house was {low} degrees short. Watch how long it takes.", "The pump starts. {low} degrees to catch up. The walls eat first, then the cat."]},
    "full": {"nl": ["Hier was de batterij vol. Net als ik na zijn brokjes en de mijne.", "Vol. Vanaf hier paste er niets meer bij. Dat gevoel heb ik nooit."], "en": ["Here the battery was full. Like me after his dinner and mine.", "Full. From here on nothing more would fit. A feeling I have never had."]},
    "empty": {"nl": ["Hier was hij leeg. Stroom kostte {price}, en op z'n duurst {top}.", "Leeg. Vanaf hier kocht je alles weer zelf, voor {price}."], "en": ["Here it was empty. Power cost {price}, and {top} at its dearest.", "Empty. From here on you bought everything yourself, at {price}."]},
-   "sold": {"nl": ["{kw} kW het net op. Kijk hoe het wegloopt. Ik doe dat ook, maar dan waardig."], "en": ["{kw} kW into the grid. Watch it leave. I do that too, but with dignity."]}
+   "sold": {"nl": ["{kw} kW het net op. Kijk hoe het wegloopt. Ik doe dat ook, maar dan waardig."], "en": ["{kw} kW into the grid. Watch it leave. I do that too, but with dignity."]},
+   "dark": {"nl": ["{grid} kW, en er past {fuse} door. Klik. Hier werd ik de enige lichtbron."], "en": ["{grid} kW, and {fuse} fits through. Click. This is where I became the only light."]},
+   "peak": {"nl": ["{grid} kW, de hoogste piek. De auto nam er {car} van. De rest was ook niet stil."], "en": ["{grid} kW, the highest peak. The car took {car} of it. The rest wasn't quiet either."]},
+   "late": {"nl": ["Vertrek met {car}%. Vol is 90%. Hij keek me nog zo aan toen hij de straat uit reed."], "en": ["Leaving with {car}%. Full is 90%. It gave me such a look as it drove off."]},
+   "dearcar": {"nl": ["{cost} in één uur, en de auto stond aan de stekker. Dat zijn {snacks} brokjes. Hij at ze alleen op."], "en": ["{cost} in one hour, and the car was plugged in. That is {snacks} pieces of kibble. It ate them alone."]},
+   "leaves": {"nl": ["Vertrek met {car}%. Netjes op tijd. Ik had een klacht klaarliggen."], "en": ["Leaving with {car}%. Right on time. I had a complaint ready."]}
   },
   "aiopen": {"nl": ["Ik heb {n} kwartieren bekeken, en bij {asleep} geslapen.", "Ik heb {n} kwartieren nageteld. En één vogel.", "Analyse klaar. Duur: één dutje."], "en": ["I went over {n} quarters, and slept through {asleep}.", "I counted {n} quarters. And one bird.", "Analysis complete. Duration: one nap."]},
   "ai": [
    {"if": {"stars_min": 3}, "nl": ["Conclusie: ik vind niets. Ik blijf zoeken.", "Conclusie: je mag blijven."], "en": ["Conclusion: I found nothing. I'll keep looking.", "Conclusion: you may stay."]},
+   {"if": {"blown_min": 1}, "nl": ["Meer dan {fuse} kW gevraagd. Gekregen: nul. Ik vond het gezellig.", "Bij {peak} kW was het klaar. De koelkast ook. Mijn zalm ligt daarin."], "en": ["Asked for more than {fuse} kW. Got zero. I found it cosy.", "At {peak} kW it was over. For the fridge too. My salmon is in there."]},
+   {"if": {"short_min": 0.6}, "nl": ["{short} kWh te weinig in de auto. Iemand stond langs de weg. Niet ik.", "De auto miste {short} kWh. Zo ver kun jij niet lopen. Ik heb het nagerekend."], "en": ["{short} kWh missing in the car. Somebody stood by the road. Not me.", "The car was {short} kWh short. You can't walk that far. I did the sums."]},
+   {"if": {"drives_min": 1, "car_dear_min": 5}, "nl": ["{cardear} kWh geladen in de vijf duurste uren van de dag. De auto had geen haast. Jij wel."], "en": ["{cardear} kWh charged in the five dearest hours of the day. The car was in no hurry. You were."]},
+   {"if": {"drives_min": 1, "peak_min": 9}, "nl": ["Hoogste piek: {peak} kW. Verderop in de straat knipperde een lamp. De hond keek op."], "en": ["Highest peak: {peak} kW. Down the street a lamp flickered. The dog looked up."]},
    {"if": {"battery_min": 1, "dumped_min": 3}, "nl": ["Je verkocht {sold} kWh. Verkopen levert steeds minder op dan zelf gebruiken: de belasting blijft bij de buren."], "en": ["You sold {sold} kWh. Selling always earns less than using it yourself: the tax does not come back."]},
    {"if": {"battery_min": 1, "dear_charge_min": 1.5}, "nl": ["Je kocht {bought} kWh voor de batterij in de vijf duurste uren. Dat is het hele idee, maar dan andersom."], "en": ["You bought {bought} kWh for the battery in the five dearest hours. That's the whole idea, backwards."]},
    {"if": {"battery_min": 1, "full_sun_min": 2}, "nl": ["{full} uur was de batterij vol terwijl de zon doorging. Maak eerder ruimte, of geef het huis de rest."], "en": ["For {full} hours the battery was full while the sun went on. Make room earlier, or give the rest to the house."]},
@@ -165,6 +179,16 @@
    {"if": {"use_min": 4}, "nl": ["Alles op eigen gebruik. Redelijk. Dat zeg ik niet graag."], "en": ["Own use all day. Reasonable. I don't enjoy saying that."]},
    {"if": {"charge_min": 1, "use_min": 1}, "nl": ["Laden als het goedkoop is, opeten als het duur is. Je denkt als een kat.", "Ik herken een plan. Dat is zeldzaam in dit huis."], "en": ["Charge when it's cheap, eat when it's dear. You think like a cat.", "I recognise a plan. Rare, in this house."]},
    {"if": {}, "nl": ["Ik lig op de omvormer. Die is warm. De rest is jouw probleem.", "Interessant. Ik bedoel: ik kijk ernaar."], "en": ["I'm lying on the inverter. It's warm. The rest is your problem.", "Interesting. By which I mean: I'm looking at it."]}
+  ],
+  "dark": {"nl": ["Klik. En toen was er kat.", "Ik heb niets aangeraakt. Ik zie jou wel. Jij mij niet.", "Donker. Eindelijk doet dit huis wat ik wil."], "en": ["Click. And then there was cat.", "I touched nothing. I can see you. You can't see me.", "Dark. At last this house does what I want."]},
+  "car": [
+   {"if": {"both_min": 1, "kw_min": 10, "from_min": 24}, "nl": ["Auto op vol vermogen, batterij erbij. Ik ga vast bij de meterkast zitten.", "Alles tegelijk na middernacht. Ik zet mijn ogen alvast op donker."], "en": ["Car at full power, and the battery too. I'll go and sit by the fuse box.", "Everything at once after midnight. I'm setting my eyes to dark."]},
+   {"if": {"late_min": 0.01}, "nl": ["Klaar om {ready}? Hij vertrekt om 8:00. Jij mag duwen.", "{kw} kW vanaf {from}. Dat wordt lopen. Ik zwaai wel."], "en": ["Ready at {ready}? It leaves at 8:00. You get to push.", "{kw} kW from {from}. That means walking. I'll wave."]},
+   {"if": {"late_min": -0.75}, "nl": ["Vol om {ready}. Vertrek om 8:00. Jij houdt van spanning, zie ik."], "en": ["Full at {ready}. It leaves at 8:00. You like suspense, I see."]},
+   {"if": {"from_max": 20}, "nl": ["Laden zodra hij thuis is. Net als de buren. De buren hebben een hond.", "Om {from} beginnen. Het duurste moment van de dag. Lekker op tijd."], "en": ["Charging the moment it's home. Just like the neighbours. The neighbours have a dog.", "Starting at {from}. The dearest moment of the day. Nice and early."]},
+   {"if": {"kw_max": 4}, "nl": ["{kw} kW. Rustig aan. Eindelijk iemand die mijn tempo begrijpt."], "en": ["{kw} kW. Nice and slow. At last someone who understands my pace."]},
+   {"if": {"kw_min": 10}, "nl": ["{kw} kW. Voor een auto die daarna uren stilstaat. Mensen.", "{kw} kW! De meter draait harder dan ik achter een laserlampje."], "en": ["{kw} kW. For a car that then stands still for hours. People.", "{kw} kW! The meter runs faster than I do after a laser pointer."]},
+   {"if": {}, "nl": ["Vanaf {from}, klaar om {ready}. Het klinkt bijna doordacht.", "De motorkap is koud als hij niet laadt. Ook als hij wel laadt. Ik heb een klacht."], "en": ["From {from}, ready at {ready}. It almost sounds thought through.", "The bonnet is cold when it isn't charging. Also when it is. I have a complaint."]}
   ]
  },
  "chapters": [
@@ -423,7 +447,93 @@
   {
    "id": 4,
    "title": {"nl": "De auto en het net", "en": "The car and the grid"},
-   "about": {"nl": "Alles tegelijk aan, en het wordt heel donker.", "en": "Everything on at once, and it gets very dark."}
+   "about": {"nl": "Alles tegelijk aan, en het wordt heel donker.", "en": "Everything on at once, and it gets very dark."},
+   "missions": [
+    {
+     "id": "4.1",
+     "house": "newbuild",
+     "without": ["battery_kwh"],
+     "month": 1,
+     "days": 3,
+     "trip_kwh": 30,
+     "fixed": {},
+     "controls": {"car_from": {"min": 18, "max": 32, "step": 0.5, "start": 18}, "car_kw": {"min": 2, "max": 11, "step": 1, "start": 11}},
+     "limits": [{"short_kwh_max": 0.5}, {"short_kwh_max": 0.5, "saved_eur_min": 4}, {"short_kwh_max": 0.5, "saved_eur_min": 8}],
+     "players": {"good": {"car_from": 24, "car_kw": 7}, "mistake": {"car_from": 29, "car_kw": 5}, "careful": {"car_from": 20, "car_kw": 5}},
+     "title": {"nl": "Vol om acht", "en": "Full at eight"},
+     "idea": {"nl": "De auto is het grootste apparaat in huis.", "en": "The car is the largest appliance in the house."},
+     "story": {"nl": "Elke dag om acht uur rijdt de auto weg, elke avond om zes uur komt hij leeg terug: 30 kWh. De buren steken meteen de stekker erin. Volle auto, vol tarief.", "en": "Every day at eight the car drives off, every evening at six it comes back empty: 30 kWh. The neighbours plug in at once. Full car, full price."},
+     "hints": [
+      {"if": {"short_kwh_min": 0.6}, "nl": "De auto vertrok niet vol. Reken mee: 30 kWh gedeeld door de laadsnelheid is het aantal uren dat je nodig hebt vóór 8:00.", "en": "The car left without a full battery. Do the sum: 30 kWh divided by the charging speed is the number of hours you need before 8:00."},
+      {"if": {"saved_eur_max": 3.99}, "nl": "Hij laadt nu mee met de avondpiek. Schuif de start naar rechts, tot voorbij de hoge staven.", "en": "It charges along with the evening peak now. Move the start to the right, past the high bars."},
+      {"if": {}, "nl": "Bijna. De laagste staven liggen na middernacht. Begin daar, en snel genoeg om op tijd klaar te zijn.", "en": "Nearly. The lowest bars are after midnight. Start there, and fast enough to be ready in time."}
+     ],
+     "learned": {"nl": "Een auto die 's nachts laadt kost minder dan een auto die meteen laadt, en hij staat er toch. Belangrijk is alleen dat hij op tijd vol is.", "en": "A car that charges at night costs less than one that charges at once, and it is parked anyway. All that matters is that it is full in time."}
+    },
+    {
+     "id": "4.2",
+     "house": "semi",
+     "month": 1,
+     "days": 3,
+     "trip_kwh": 30,
+     "fixed": {},
+     "controls": {
+      "battery": {"kind": "battery", "start": ["wait", "wait", "wait", "wait"]},
+      "car_from": {"min": 18, "max": 32, "step": 0.5, "start": 18},
+      "car_kw": {"min": 2, "max": 11, "step": 1, "start": 11}
+     },
+     "limits": [{"short_kwh_max": 0.5}, {"short_kwh_max": 0.5, "saved_eur_min": 6}, {"short_kwh_max": 0.5, "saved_eur_min": 12}],
+     "reward": "energie",
+     "players": {
+      "good": {"battery": ["charge", "use", "charge", "use"], "car_from": 24, "car_kw": 7},
+      "mistake": {"battery": ["charge", "use", "charge", "use"], "car_from": 24, "car_kw": 11},
+      "careful": {"battery": ["use", "use", "use", "use"], "car_from": 24, "car_kw": 7}
+     },
+     "title": {"nl": "De zekering", "en": "The fuse"},
+     "idea": {"nl": "Alles tegelijk past niet door één kabel.", "en": "Everything at once does not fit through one cable."},
+     "story": {"nl": "Een auto, een batterij en een warmtepomp, en ze willen allemaal stroom als die goedkoop is. De hoofdzekering houdt 17,25 kW. Daarna is het donker. Ik zie dan nog prima.", "en": "A car, a battery and a heat pump, and all of them want power when it is cheap. The main fuse holds 17.25 kW. After that it is dark. I can still see fine."},
+     "hints": [
+      {"if": {"blown_min": 1}, "nl": "Auto, batterij en warmtepomp trokken samen meer dan 17,25 kW. Laat de auto langzamer laden, of niet tegelijk met de batterij.", "en": "Car, battery and heat pump together drew more than 17.25 kW. Charge the car more slowly, or not together with the battery."},
+      {"if": {"short_kwh_min": 0.6}, "nl": "De auto vertrok niet vol. Begin eerder, of laad iets sneller.", "en": "The car left without a full battery. Start earlier, or charge a little faster."},
+      {"if": {"saved_eur_max": 5.99}, "nl": "De auto laadt nog in dure uren. Na middernacht zijn de staven laag.", "en": "The car still charges in dear hours. After midnight the bars are low."},
+      {"if": {}, "nl": "De auto zit goed. Laat nu de batterij beide dalen gebruiken, 's nachts en 's middags, en houd de auto daarbij rustig.", "en": "The car is fine. Now let the battery use both dips, at night and at midday, and keep the car calm while it does."}
+     ],
+     "learned": {"nl": "Goedkoop is voor iedereen op hetzelfde moment goedkoop. Een auto op 7 kW is ruim op tijd vol en laat plaats voor de rest.", "en": "Cheap is cheap for everybody at the same moment. A car at 7 kW is full well in time and leaves room for the rest."}
+    },
+    {
+     "id": "4.3",
+     "house": "newbuild",
+     "month": 11,
+     "days": 3,
+     "trip_kwh": 30,
+     "fixed": {},
+     "controls": {
+      "battery": {"kind": "battery", "start": ["wait", "wait", "wait", "wait"]},
+      "car_from": {"min": 18, "max": 32, "step": 0.5, "start": 18},
+      "car_kw": {"min": 2, "max": 11, "step": 1, "start": 11}
+     },
+     "limits": [
+      {"short_kwh_max": 0.5, "peak_kw_max": 10},
+      {"short_kwh_max": 0.5, "peak_kw_max": 8, "saved_eur_min": 7},
+      {"short_kwh_max": 0.5, "peak_kw_max": 6, "saved_eur_min": 9.5}
+     ],
+     "players": {
+      "good": {"battery": ["use", "use", "use", "use"], "car_from": 24, "car_kw": 4},
+      "mistake": {"battery": ["charge", "use", "charge", "use"], "car_from": 24, "car_kw": 4},
+      "careful": {"battery": ["use", "use", "use", "use"], "car_from": 24, "car_kw": 7}
+     },
+     "title": {"nl": "Rustige straat", "en": "Quiet street"},
+     "idea": {"nl": "Een lage piek helpt de hele straat.", "en": "A low peak helps the whole street."},
+     "story": {"nl": "Alle buren laden om zes uur en de kabel in de straat bromt ervan. Ik kan daar niet van slapen. Zorg voor een lage piek. En ja, het moet ook nog goedkoop.", "en": "All the neighbours charge at six and it makes the cable in the street hum. I can't sleep through that. Keep the peak low. And yes, it has to be cheap as well."},
+     "hints": [
+      {"if": {"short_kwh_min": 0.6}, "nl": "De auto vertrok niet vol. Langzaam laden mag, maar dan moet je eerder beginnen.", "en": "The car left without a full battery. Charging slowly is fine, but then you have to start earlier."},
+      {"if": {"peak_kw_min": 8.01}, "nl": "Kijk bij de hoogste piek wat er samen aanstond. Een batterij die laadt doet er 5 kW bovenop.", "en": "Look at the highest peak and see what ran together. A battery that charges puts 5 kW on top."},
+      {"if": {"peak_kw_min": 6.01}, "nl": "De auto heeft de hele nacht. 30 kWh in acht uur is minder dan 4 kW.", "en": "The car has the whole night. 30 kWh in eight hours is less than 4 kW."},
+      {"if": {}, "nl": "De piek is laag. Nu de prijs: laad de auto na de avondpiek en laat de batterij het huis voeden.", "en": "The peak is low. Now the price: charge the car after the evening peak and let the battery feed the house."}
+     ],
+     "learned": {"nl": "Snel is zelden nodig. Met minder dan de helft van de snelheid was de auto net zo vol, was de nacht net zo goedkoop en was de piek minder dan de helft.", "en": "Fast is seldom needed. At less than half the speed the car was just as full, the night just as cheap and the peak less than half."}
+    }
+   ]
   },
   {
    "id": 5,
