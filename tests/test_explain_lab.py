@@ -133,7 +133,7 @@ def lab(browser, tmp_path, request):
 
 
 @pytest.mark.parametrize("lab", ["nl", "en"], indirect=True)
-def test_the_whole_app_explains_itself(lab):
+def test_the_whole_app_explains_itself(lab, tmp_path):
     page = lab.page
     lab.open("twin")
     lab.until(lambda: lab.ask("/api/house")["state"] == "running" and page.locator("#tweeling").is_visible())
@@ -160,6 +160,17 @@ def test_the_whole_app_explains_itself(lab):
     game.click("#sp-huis")                                                                    # and back through the house
     board.wait_for_selector(".sp-moment")
     assert page.evaluate(f"() => LAB.shown(document).filter(([d]) => d.getElementById('sp-go')).flatMap(([d]) => ({unknown})(d))") == []
+    kept = {m["id"]: {"stars": 1, "attempts": 1} for c in lab.ask("/api/game")["book"]["chapters"] for m in c.get("missions", [])}      # the shop has a panel of its own
+    (tmp_path / "game.json").write_text(json.dumps({"attempts": 9, "counted": 9, "missions": kept}))
+    game.evaluate("SPEL.begin('7.2')")
+    lab.until(lambda: page.evaluate("() => LAB.shown(document).some(([d]) => d.querySelector('#sp-seizoenen button:enabled'))"), 90)      # the board of 7.2 takes the place of the other one
+    assert page.evaluate(f"() => LAB.shown(document).filter(([d]) => d.getElementById('sp-winkel')).flatMap(([d]) => ({unknown})(d))") == []
+    press = "sel => LAB.shown(document).map(([d]) => d.querySelector(sel)).find(e => e).click()"
+    page.evaluate(press, "[data-koop=walls] button")
+    lab.until(lambda: game.evaluate("SPEL.state.S.shop.basket.length") == 1)
+    page.evaluate(press, "#sp-go")
+    game.wait_for_selector("#sp-kasboek", timeout=90000)
+    lab.look(game)
 
     what_if = lab.open("whatif", "/app/whatif", "#voet button")
     lab.look(what_if)

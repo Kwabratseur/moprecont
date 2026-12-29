@@ -446,6 +446,995 @@
     },
     "guests": []
    }
+  },
+  "7.1": {
+   "good": {
+    "values": {
+     "1": [
+      "walls",
+      "panels"
+     ]
+    },
+    "score": {
+     "cost": 1879.98,
+     "cost_ref": 2500.84,
+     "saved_eur": 620.86,
+     "kg": 1493,
+     "kg_less": 695,
+     "spent_eur": 5300,
+     "cold_h": 0,
+     "ahead_eur": 425,
+     "debt_eur": 0,
+     "money_eur": 1321,
+     "worth_eur": 5104,
+     "owned": 2,
+     "saved_pct": 6.21
+    },
+    "ledger": [
+     {
+      "year": 1,
+      "bought": [
+       "walls",
+       "panels"
+      ],
+      "paid": 5300,
+      "cost": 1879.98,
+      "cost_ref": 2500.84,
+      "kg": 1493,
+      "kg_ref": 2188,
+      "cold_h": 0,
+      "interest": 0,
+      "money": 1321,
+      "broken": []
+     }
+    ]
+   },
+   "mistake": {
+    "values": {
+     "1": [
+      "battery",
+      "floor"
+     ]
+    },
+    "score": {
+     "cost": 2461.7,
+     "cost_ref": 2500.84,
+     "saved_eur": 39.14,
+     "kg": 2162,
+     "kg_less": 26,
+     "spent_eur": 6000,
+     "cold_h": 0,
+     "ahead_eur": -291,
+     "debt_eur": 0,
+     "money_eur": 39,
+     "worth_eur": 5670,
+     "owned": 2,
+     "saved_pct": 0.39
+    },
+    "ledger": [
+     {
+      "year": 1,
+      "bought": [
+       "battery",
+       "floor"
+      ],
+      "paid": 6000,
+      "cost": 2461.7,
+      "cost_ref": 2500.84,
+      "kg": 2162,
+      "kg_ref": 2188,
+      "cold_h": 0,
+      "interest": 0,
+      "money": 39,
+      "broken": []
+     }
+    ]
+   },
+   "careful": {
+    "values": {
+     "1": [
+      "walls",
+      "glass"
+     ]
+    },
+    "score": {
+     "cost": 2105.64,
+     "cost_ref": 2500.84,
+     "saved_eur": 395.2,
+     "kg": 1846,
+     "kg_less": 342,
+     "spent_eur": 5200,
+     "cold_h": 0,
+     "ahead_eur": 233,
+     "debt_eur": 0,
+     "money_eur": 1195,
+     "worth_eur": 5037,
+     "owned": 2,
+     "saved_pct": 3.95
+    },
+    "ledger": [
+     {
+      "year": 1,
+      "bought": [
+       "walls",
+       "glass"
+      ],
+      "paid": 5200,
+      "cost": 2105.64,
+      "cost_ref": 2500.84,
+      "kg": 1846,
+      "kg_ref": 2188,
+      "cold_h": 0,
+      "interest": 0,
+      "money": 1195,
+      "broken": []
+     }
+    ]
+   },
+   "nothing": {
+    "values": {},
+    "score": {
+     "cost": 2500.84,
+     "cost_ref": 2500.84,
+     "saved_eur": 0.0,
+     "kg": 2188,
+     "kg_less": 0,
+     "spent_eur": 0,
+     "cold_h": 0,
+     "ahead_eur": 0,
+     "debt_eur": 0,
+     "money_eur": 6000,
+     "worth_eur": 0,
+     "owned": 0,
+     "saved_pct": 0.0
+    },
+    "ledger": [
+     {
+      "year": 1,
+      "bought": [],
+      "paid": 0,
+      "cost": 2500.84,
+      "cost_ref": 2500.84,
+      "kg": 2188,
+      "kg_ref": 2188,
+      "cold_h": 0,
+      "interest": 0,
+      "money": 6000,
+      "broken": []
+     }
+    ]
+   }
+  },
+  "7.2": {
+   "good": {
+    "values": {
+     "1": [
+      "walls",
+      "panels",
+      "glass"
+     ]
+    },
+    "score": {
+     "cost": 2170.7,
+     "cost_ref": 3007.87,
+     "saved_eur": 837.17,
+     "kg": 1765,
+     "kg_less": 869,
+     "spent_eur": 9700,
+     "cold_h": 0,
+     "ahead_eur": 495,
+     "debt_eur": 0,
+     "money_eur": 1137,
+     "worth_eur": 9357,
+     "owned": 3,
+     "saved_pct": 8.69
+    },
+    "ledger": [
+     {
+      "year": 1,
+      "bought": [
+       "walls",
+       "panels",
+       "glass"
+      ],
+      "paid": 9700,
+      "cost": 2170.7,
+      "cost_ref": 3007.87,
+      "kg": 1765,
+      "kg_ref": 2634,
+      "cold_h": 0,
+      "interest": 0,
+      "money": 1137,
+      "broken": []
+     }
+    ]
+   },
+   "mistake": {
+    "values": {
+     "1": [
+      "panels",
+      "battery"
+     ]
+    },
+    "score": {
+     "cost": 2472.97,
+     "cost_ref": 3007.87,
+     "saved_eur": 534.9,
+     "kg": 2116,
+     "kg_less": 518,
+     "spent_eur": 9000,
+     "cold_h": 0,
+     "ahead_eur": 55,
+     "debt_eur": 0,
+     "money_eur": 1535,
+     "worth_eur": 8520,
+     "owned": 2,
+     "saved_pct": 5.18
+    },
+    "ledger": [
+     {
+      "year": 1,
+      "bought": [
+       "panels",
+       "battery"
+      ],
+      "paid": 9000,
+      "cost": 2472.97,
+      "cost_ref": 3007.87,
+      "kg": 2116,
+      "kg_ref": 2634,
+      "cold_h": 0,
+      "interest": 0,
+      "money": 1535,
+      "broken": []
+     }
+    ]
+   },
+   "careful": {
+    "values": {
+     "1": [
+      "walls",
+      "panels",
+      "battery"
+     ]
+    },
+    "score": {
+     "cost": 2180.78,
+     "cost_ref": 3007.87,
+     "saved_eur": 827.09,
+     "kg": 1862,
+     "kg_less": 772,
+     "spent_eur": 9800,
+     "cold_h": 0,
+     "ahead_eur": 331,
+     "debt_eur": 0,
+     "money_eur": 1027,
+     "worth_eur": 9304,
+     "owned": 3,
+     "saved_pct": 7.72
+    },
+    "ledger": [
+     {
+      "year": 1,
+      "bought": [
+       "walls",
+       "panels",
+       "battery"
+      ],
+      "paid": 9800,
+      "cost": 2180.78,
+      "cost_ref": 3007.87,
+      "kg": 1862,
+      "kg_ref": 2634,
+      "cold_h": 0,
+      "interest": 0,
+      "money": 1027,
+      "broken": []
+     }
+    ]
+   },
+   "nothing": {
+    "values": {},
+    "score": {
+     "cost": 3007.87,
+     "cost_ref": 3007.87,
+     "saved_eur": 0.0,
+     "kg": 2634,
+     "kg_less": 0,
+     "spent_eur": 0,
+     "cold_h": 0,
+     "ahead_eur": 0,
+     "debt_eur": 0,
+     "money_eur": 10000,
+     "worth_eur": 0,
+     "owned": 0,
+     "saved_pct": 0.0
+    },
+    "ledger": [
+     {
+      "year": 1,
+      "bought": [],
+      "paid": 0,
+      "cost": 3007.87,
+      "cost_ref": 3007.87,
+      "kg": 2634,
+      "kg_ref": 2634,
+      "cold_h": 0,
+      "interest": 0,
+      "money": 10000,
+      "broken": []
+     }
+    ]
+   }
+  },
+  "7.3": {
+   "good": {
+    "values": {
+     "1": [
+      "walls"
+     ],
+     "3": [
+      "floor"
+     ],
+     "4": [
+      "fix:pump"
+     ],
+     "7": [
+      "panels"
+     ],
+     "9": [
+      "glass"
+     ]
+    },
+    "score": {
+     "cost": 2234.89,
+     "cost_ref": 3263.03,
+     "saved_eur": 1028.14,
+     "kg": 1343,
+     "kg_less": 845,
+     "spent_eur": 12700,
+     "cold_h": 0,
+     "ahead_eur": 3944,
+     "debt_eur": 0,
+     "money_eur": 4158,
+     "worth_eur": 9787,
+     "owned": 4,
+     "saved_pct": 39.44
+    },
+    "ledger": [
+     {
+      "year": 1,
+      "bought": [
+       "walls"
+      ],
+      "paid": 800,
+      "cost": 2249.63,
+      "cost_ref": 2500.84,
+      "kg": 1971,
+      "kg_ref": 2188,
+      "cold_h": 0,
+      "interest": 0,
+      "money": 1951,
+      "broken": []
+     },
+     {
+      "year": 2,
+      "bought": [],
+      "paid": 0,
+      "cost": 2317.12,
+      "cost_ref": 2575.87,
+      "kg": 1971,
+      "kg_ref": 2188,
+      "cold_h": 0,
+      "interest": 0,
+      "money": 3210,
+      "broken": []
+     },
+     {
+      "year": 3,
+      "bought": [
+       "floor"
+      ],
+      "paid": 1500,
+      "cost": 2355.03,
+      "cost_ref": 2653.14,
+      "kg": 1945,
+      "kg_ref": 2188,
+      "cold_h": 0,
+      "interest": 0,
+      "money": 3008,
+      "broken": []
+     },
+     {
+      "year": 4,
+      "bought": [
+       "fix:pump"
+      ],
+      "paid": 1500,
+      "cost": 2425.68,
+      "cost_ref": 2732.74,
+      "kg": 1945,
+      "kg_ref": 2188,
+      "cold_h": 0,
+      "interest": 0,
+      "money": 2815,
+      "broken": []
+     },
+     {
+      "year": 5,
+      "bought": [],
+      "paid": 0,
+      "cost": 2498.45,
+      "cost_ref": 2814.72,
+      "kg": 1945,
+      "kg_ref": 2188,
+      "cold_h": 0,
+      "interest": 0,
+      "money": 4131,
+      "broken": []
+     },
+     {
+      "year": 6,
+      "bought": [],
+      "paid": 0,
+      "cost": 2573.4,
+      "cost_ref": 2899.16,
+      "kg": 1945,
+      "kg_ref": 2188,
+      "cold_h": 0,
+      "interest": 0,
+      "money": 5457,
+      "broken": []
+     },
+     {
+      "year": 7,
+      "bought": [
+       "panels"
+      ],
+      "paid": 4500,
+      "cost": 2210.74,
+      "cost_ref": 2986.14,
+      "kg": 1467,
+      "kg_ref": 2188,
+      "cold_h": 0,
+      "interest": 0,
+      "money": 2733,
+      "broken": []
+     },
+     {
+      "year": 8,
+      "bought": [],
+      "paid": 0,
+      "cost": 2277.07,
+      "cost_ref": 3075.72,
+      "kg": 1467,
+      "kg_ref": 2188,
+      "cold_h": 0,
+      "interest": 0,
+      "money": 4531,
+      "broken": []
+     },
+     {
+      "year": 9,
+      "bought": [
+       "glass"
+      ],
+      "paid": 4400,
+      "cost": 2169.79,
+      "cost_ref": 3167.99,
+      "kg": 1343,
+      "kg_ref": 2188,
+      "cold_h": 0,
+      "interest": 0,
+      "money": 2129,
+      "broken": []
+     },
+     {
+      "year": 10,
+      "bought": [],
+      "paid": 0,
+      "cost": 2234.89,
+      "cost_ref": 3263.03,
+      "kg": 1343,
+      "kg_ref": 2188,
+      "cold_h": 0,
+      "interest": 0,
+      "money": 4158,
+      "broken": []
+     }
+    ]
+   },
+   "mistake": {
+    "values": {
+     "2": [
+      "floor"
+     ],
+     "4": [
+      "fix:pump"
+     ],
+     "8": [
+      "vent"
+     ]
+    },
+    "score": {
+     "cost": 2992.41,
+     "cost_ref": 3263.03,
+     "saved_eur": 270.62,
+     "kg": 2009,
+     "kg_less": 179,
+     "spent_eur": 8000,
+     "cold_h": 0,
+     "ahead_eur": -33,
+     "debt_eur": 0,
+     "money_eur": 4487,
+     "worth_eur": 5480,
+     "owned": 2,
+     "saved_pct": -0.33
+    },
+    "ledger": [
+     {
+      "year": 1,
+      "bought": [],
+      "paid": 0,
+      "cost": 2500.84,
+      "cost_ref": 2500.84,
+      "kg": 2188,
+      "kg_ref": 2188,
+      "cold_h": 0,
+      "interest": 0,
+      "money": 2500,
+      "broken": []
+     },
+     {
+      "year": 2,
+      "bought": [
+       "floor"
+      ],
+      "paid": 1500,
+      "cost": 2545.18,
+      "cost_ref": 2575.87,
+      "kg": 2162,
+      "kg_ref": 2188,
+      "cold_h": 0,
+      "interest": 0,
+      "money": 2031,
+      "broken": []
+     },
+     {
+      "year": 3,
+      "bought": [],
+      "paid": 0,
+      "cost": 2621.54,
+      "cost_ref": 2653.14,
+      "kg": 2162,
+      "kg_ref": 2188,
+      "cold_h": 0,
+      "interest": 0,
+      "money": 3062,
+      "broken": []
+     },
+     {
+      "year": 4,
+      "bought": [
+       "fix:pump"
+      ],
+      "paid": 1500,
+      "cost": 2700.18,
+      "cost_ref": 2732.74,
+      "kg": 2162,
+      "kg_ref": 2188,
+      "cold_h": 0,
+      "interest": 0,
+      "money": 2595,
+      "broken": []
+     },
+     {
+      "year": 5,
+      "bought": [],
+      "paid": 0,
+      "cost": 2781.19,
+      "cost_ref": 2814.72,
+      "kg": 2162,
+      "kg_ref": 2188,
+      "cold_h": 0,
+      "interest": 0,
+      "money": 3628,
+      "broken": []
+     },
+     {
+      "year": 6,
+      "bought": [],
+      "paid": 0,
+      "cost": 2864.62,
+      "cost_ref": 2899.16,
+      "kg": 2162,
+      "kg_ref": 2188,
+      "cold_h": 0,
+      "interest": 0,
+      "money": 4663,
+      "broken": []
+     },
+     {
+      "year": 7,
+      "bought": [],
+      "paid": 0,
+      "cost": 2950.56,
+      "cost_ref": 2986.14,
+      "kg": 2162,
+      "kg_ref": 2188,
+      "cold_h": 0,
+      "interest": 0,
+      "money": 5698,
+      "broken": []
+     },
+     {
+      "year": 8,
+      "bought": [
+       "vent"
+      ],
+      "paid": 5000,
+      "cost": 2820.63,
+      "cost_ref": 3075.72,
+      "kg": 2009,
+      "kg_ref": 2188,
+      "cold_h": 0,
+      "interest": 0,
+      "money": 1954,
+      "broken": []
+     },
+     {
+      "year": 9,
+      "bought": [],
+      "paid": 0,
+      "cost": 2905.25,
+      "cost_ref": 3167.99,
+      "kg": 2009,
+      "kg_ref": 2188,
+      "cold_h": 0,
+      "interest": 0,
+      "money": 3216,
+      "broken": []
+     },
+     {
+      "year": 10,
+      "bought": [],
+      "paid": 0,
+      "cost": 2992.41,
+      "cost_ref": 3263.03,
+      "kg": 2009,
+      "kg_ref": 2188,
+      "cold_h": 0,
+      "interest": 0,
+      "money": 4487,
+      "broken": []
+     }
+    ]
+   },
+   "careful": {
+    "values": {
+     "1": [
+      "walls"
+     ],
+     "4": [
+      "fix:pump"
+     ]
+    },
+    "score": {
+     "cost": 2935.26,
+     "cost_ref": 3263.03,
+     "saved_eur": 327.77,
+     "kg": 1971,
+     "kg_less": 217,
+     "spent_eur": 2300,
+     "cold_h": 0,
+     "ahead_eur": 2720,
+     "debt_eur": 0,
+     "money_eur": 12080,
+     "worth_eur": 640,
+     "owned": 1,
+     "saved_pct": 27.2
+    },
+    "ledger": [
+     {
+      "year": 1,
+      "bought": [
+       "walls"
+      ],
+      "paid": 800,
+      "cost": 2249.63,
+      "cost_ref": 2500.84,
+      "kg": 1971,
+      "kg_ref": 2188,
+      "cold_h": 0,
+      "interest": 0,
+      "money": 1951,
+      "broken": []
+     },
+     {
+      "year": 2,
+      "bought": [],
+      "paid": 0,
+      "cost": 2317.12,
+      "cost_ref": 2575.87,
+      "kg": 1971,
+      "kg_ref": 2188,
+      "cold_h": 0,
+      "interest": 0,
+      "money": 3210,
+      "broken": []
+     },
+     {
+      "year": 3,
+      "bought": [],
+      "paid": 0,
+      "cost": 2386.63,
+      "cost_ref": 2653.14,
+      "kg": 1971,
+      "kg_ref": 2188,
+      "cold_h": 0,
+      "interest": 0,
+      "money": 4476,
+      "broken": []
+     },
+     {
+      "year": 4,
+      "bought": [
+       "fix:pump"
+      ],
+      "paid": 1500,
+      "cost": 2458.23,
+      "cost_ref": 2732.74,
+      "kg": 1971,
+      "kg_ref": 2188,
+      "cold_h": 0,
+      "interest": 0,
+      "money": 4251,
+      "broken": []
+     },
+     {
+      "year": 5,
+      "bought": [],
+      "paid": 0,
+      "cost": 2531.98,
+      "cost_ref": 2814.72,
+      "kg": 1971,
+      "kg_ref": 2188,
+      "cold_h": 0,
+      "interest": 0,
+      "money": 5534,
+      "broken": []
+     },
+     {
+      "year": 6,
+      "bought": [],
+      "paid": 0,
+      "cost": 2607.94,
+      "cost_ref": 2899.16,
+      "kg": 1971,
+      "kg_ref": 2188,
+      "cold_h": 0,
+      "interest": 0,
+      "money": 6825,
+      "broken": []
+     },
+     {
+      "year": 7,
+      "bought": [],
+      "paid": 0,
+      "cost": 2686.18,
+      "cost_ref": 2986.14,
+      "kg": 1971,
+      "kg_ref": 2188,
+      "cold_h": 0,
+      "interest": 0,
+      "money": 8125,
+      "broken": []
+     },
+     {
+      "year": 8,
+      "bought": [],
+      "paid": 0,
+      "cost": 2766.76,
+      "cost_ref": 3075.72,
+      "kg": 1971,
+      "kg_ref": 2188,
+      "cold_h": 0,
+      "interest": 0,
+      "money": 9434,
+      "broken": []
+     },
+     {
+      "year": 9,
+      "bought": [],
+      "paid": 0,
+      "cost": 2849.77,
+      "cost_ref": 3167.99,
+      "kg": 1971,
+      "kg_ref": 2188,
+      "cold_h": 0,
+      "interest": 0,
+      "money": 10752,
+      "broken": []
+     },
+     {
+      "year": 10,
+      "bought": [],
+      "paid": 0,
+      "cost": 2935.26,
+      "cost_ref": 3263.03,
+      "kg": 1971,
+      "kg_ref": 2188,
+      "cold_h": 0,
+      "interest": 0,
+      "money": 12080,
+      "broken": []
+     }
+    ]
+   },
+   "nothing": {
+    "values": {},
+    "score": {
+     "cost": 3007.53,
+     "cost_ref": 3263.03,
+     "saved_eur": 255.5,
+     "kg": 2033,
+     "kg_less": 155,
+     "spent_eur": 0,
+     "cold_h": 10297,
+     "ahead_eur": 1640,
+     "debt_eur": 0,
+     "money_eur": 13140,
+     "worth_eur": 0,
+     "owned": 0,
+     "saved_pct": 16.4
+    },
+    "ledger": [
+     {
+      "year": 1,
+      "bought": [],
+      "paid": 0,
+      "cost": 2500.84,
+      "cost_ref": 2500.84,
+      "kg": 2188,
+      "kg_ref": 2188,
+      "cold_h": 0,
+      "interest": 0,
+      "money": 2500,
+      "broken": []
+     },
+     {
+      "year": 2,
+      "bought": [],
+      "paid": 0,
+      "cost": 2575.87,
+      "cost_ref": 2575.87,
+      "kg": 2188,
+      "kg_ref": 2188,
+      "cold_h": 0,
+      "interest": 0,
+      "money": 3500,
+      "broken": []
+     },
+     {
+      "year": 3,
+      "bought": [],
+      "paid": 0,
+      "cost": 2653.14,
+      "cost_ref": 2653.14,
+      "kg": 2188,
+      "kg_ref": 2188,
+      "cold_h": 0,
+      "interest": 0,
+      "money": 4500,
+      "broken": []
+     },
+     {
+      "year": 4,
+      "bought": [],
+      "paid": 0,
+      "cost": 2518.76,
+      "cost_ref": 2732.74,
+      "kg": 2033,
+      "kg_ref": 2188,
+      "cold_h": 1471,
+      "interest": 0,
+      "money": 5714,
+      "broken": [
+       "pump"
+      ]
+     },
+     {
+      "year": 5,
+      "bought": [],
+      "paid": 0,
+      "cost": 2594.32,
+      "cost_ref": 2814.72,
+      "kg": 2033,
+      "kg_ref": 2188,
+      "cold_h": 1471,
+      "interest": 0,
+      "money": 6934,
+      "broken": [
+       "pump"
+      ]
+     },
+     {
+      "year": 6,
+      "bought": [],
+      "paid": 0,
+      "cost": 2672.15,
+      "cost_ref": 2899.16,
+      "kg": 2033,
+      "kg_ref": 2188,
+      "cold_h": 1471,
+      "interest": 0,
+      "money": 8161,
+      "broken": [
+       "pump"
+      ]
+     },
+     {
+      "year": 7,
+      "bought": [],
+      "paid": 0,
+      "cost": 2752.32,
+      "cost_ref": 2986.14,
+      "kg": 2033,
+      "kg_ref": 2188,
+      "cold_h": 1471,
+      "interest": 0,
+      "money": 9395,
+      "broken": [
+       "pump"
+      ]
+     },
+     {
+      "year": 8,
+      "bought": [],
+      "paid": 0,
+      "cost": 2834.88,
+      "cost_ref": 3075.72,
+      "kg": 2033,
+      "kg_ref": 2188,
+      "cold_h": 1471,
+      "interest": 0,
+      "money": 10636,
+      "broken": [
+       "pump"
+      ]
+     },
+     {
+      "year": 9,
+      "bought": [],
+      "paid": 0,
+      "cost": 2919.93,
+      "cost_ref": 3167.99,
+      "kg": 2033,
+      "kg_ref": 2188,
+      "cold_h": 1471,
+      "interest": 0,
+      "money": 11884,
+      "broken": [
+       "pump"
+      ]
+     },
+     {
+      "year": 10,
+      "bought": [],
+      "paid": 0,
+      "cost": 3007.53,
+      "cost_ref": 3263.03,
+      "kg": 2033,
+      "kg_ref": 2188,
+      "cold_h": 1471,
+      "interest": 0,
+      "money": 13140,
+      "broken": [
+       "pump"
+      ]
+     }
+    ]
+   }
   }
  }
 }

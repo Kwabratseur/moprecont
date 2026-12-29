@@ -6,12 +6,13 @@ import re
 import sys
 import time
 
+import numpy as np
 import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 
-from bench import game, game_ui, local_house as L, replay as R  # noqa: E402
+from bench import game, game_shop, game_ui, houses, local_house as L, replay as R  # noqa: E402
 
 BOOK = game.load()
 MISSIONS = [m for c in BOOK["chapters"] for m in c.get("missions", [])]
@@ -58,6 +59,7 @@ def test_the_cat_always_has_something_to_say():
     cat = BOOK["cat"]
     assert len(cat["end"]) == 4
     assert set(cat["service"]) == {"silent", "silentout", "cold", "high", "right", "none", "lying", "fault", "nothing", "cat", "sent", "called"}
+    assert set(cat["shop"]) == {o["id"] for m in MISSIONS if "shop" in m for o in m["shop"]["offers"]} | {"fix", "loan", "back", "hum", "humtuna", "broke", "cold", "gain", "same"}
     for kind in ("plan", "run", "ai", "rules"):
         assert cat[kind][-1]["if"] == {} and all(line["if"] for line in cat[kind][:-1])
     assert all(line["mood"] in {"cold", "warm", "sleep", "smug", "angry", "grumpy", "happy"} for line in cat["run"])
@@ -281,7 +283,10 @@ def test_the_book_is_valid_and_unique():
     for one in MISSIONS:
         assert len(one["limits"]) == 3 and one["hints"][-1]["if"] == {}
         for values in one["players"].values():
-            game.check_values(one, values)
+            if "shop" in one:                                    # a plan is what to buy in which year; whether there is money shows when it is played
+                assert all(1 <= int(y) <= one["shop"]["years"] for y in values) and {w for x in values.values() for w in x} <= {o["id"] for o in one["shop"]["offers"]} | {"fix:" + m["what"] for m in one["shop"].get("mishaps", [])}
+            else:
+                game.check_values(one, values)
     json.dumps(BOOK, allow_nan=False)
     assert R.BENCH_DATA in game.MISSIONS
 
@@ -505,3 +510,116 @@ def test_the_game_stops_when_something_happens(tmp_path):
         assert "no such sensor" in until(lambda: it.status().get("error"))
     finally:
         it.stop()
+
+
+# ------------------------------------------------------------------ the shop (chapter 7)
+@pytest.fixture
+def quick_years(monkeypatch):
+    """Years without a house: every purchase saves a round amount, and a broken heat pump leaves the house cold."""
+    saves = {"walls": 250, "panels": 400, "floor": 30, "glass": 190, "vent": 180, "battery": 10}
+
+    def season(one, owned, broken, month, clk, lang="en", picture=False):
+        on = [w for w in owned if not (w == "panels" and "inverter" in broken)]
+        return {"month": month, "cost": (2500 - sum(saves[w] for w in on)) / 4, "kg": 500.0, "cold_h": 300.0 if "pump" in broken else 0.0, "kwh": 0.0}
+    monkeypatch.setattr(game_shop, "kept_season", season)
+
+
+def test_the_purse(quick_years):
+    shop = game_shop.Shop(game.mission("7.3", BOOK))
+    shop.begin(None)
+    with pytest.raises(game.GameError):
+        shop.order("panels")                                    # 4500, and there is 1500
+    with pytest.raises(game.GameError):
+        shop.order("fix:pump")                                  # nothing is broken yet
+    with pytest.raises(game.GameError):
+        shop.order("a yacht")
+    shop.order("walls"); shop.order("tuna"); shop.order("tuna")  # in, and back on the shelf
+    assert shop.basket == ["walls"] and shop.left() == 700 and shop.money == 1500
+    shop.go(None)
+    assert shop.owned == {"walls": 1} and shop.money == 700 + 1000 + 250 and shop.year == 2
+    with pytest.raises(game.GameError):
+        shop.order("walls")
+    shop.go(None)
+    assert shop.money == pytest.approx(1950 + 1000 + 250 * 1.03)     # power got dearer, so the walls save more
+    assert shop.ledger[-1]["ahead"] == round(shop.money + 800 * (1 - 2 / 50) - 3500)
+
+
+def test_things_break_and_a_loan_costs_interest(quick_years):
+    one = game.mission("7.3", BOOK)
+    shop = game_shop.Shop({**one, "shop": {**one["shop"], "money": 0, "allowance": 0}})
+    shop.begin(None)
+    for _ in range(3):
+        assert not shop.broken
+        shop.go(None)
+    assert shop.broken == {"pump": 1500}
+    shop.go(None)
+    assert shop.ledger[-1]["cold_h"] == 1200 and shop.broken                       # nobody called the mechanic
+    shop.order("fix:pump")
+    with pytest.raises(game.GameError):
+        shop.order("tuna")                                                       # not on credit
+    shop.go(None)
+    assert not shop.broken and shop.money == -1500 * 1.08 and shop.score()["debt_eur"] == 1500
+    shop.go(None)
+    assert not shop.broken                                                       # no panels, so no inverter that can break
+    assert shop.ledger[-1]["interest"] == round(1500 * 1.08 * .08)
+
+
+def test_a_purchase_does_not_pay_for_a_repair_on_credit(quick_years):
+    one = game.mission("7.3", BOOK)
+    shop = game_shop.Shop({**one, "shop": {**one["shop"], "money": 1000, "allowance": 0}})
+    shop.begin(None)
+    for _ in range(3):
+        shop.go(None)
+    shop.order("walls")
+    with pytest.raises(game.GameError):
+        shop.order("fix:pump")
+
+
+def test_the_cat_hears_it_coming_and_tells_it_for_tuna(quick_years):
+    shop = game_shop.Shop(game.mission("7.3", BOOK))
+    shop.begin(None)
+    assert shop.status()["hum"] is None
+    shop.go(None)
+    assert shop.status()["hum"] == {"what": None, "eur": None}
+    shop.order("tuna")
+    shop.go(None)
+    assert shop.status()["hum"] == {"what": "pump", "eur": 1500}
+    shop.order("tuna")                                                           # she eats it again next year
+    shop.go(None)
+    assert shop.status()["hum"] is None and shop.broken
+
+
+def test_panels_without_an_inverter_give_nothing():
+    std = houses.normalize(next(h for h in houses.standard("en") if h["id"] == "terraced"))
+    bare = {**std, "pv_kwp": 0, "battery_kwh": 0, "battery_kw": 0}
+    assert game_shop.equip(bare, ["panels"])["pv_kwp"] == 4.3 and game_shop.equip(bare, ["panels"], {"inverter"})["pv_kwp"] == 0
+    loss = lambda h: sum(r["loss_w_k"] for r in h["rooms"])
+    assert loss(game_shop.equip(bare, ["walls"])) == pytest.approx(.75 * loss(bare), rel=.01) and loss(bare) == loss(std)      # and the house in the shop window stays as it was
+
+
+def test_the_year_of_the_grid_is_near_the_real_one():
+    mean = np.mean([game_shop.gram(m, h) for m, _ in game_shop.SEASONS for h in range(24)])
+    assert 265 < mean < 285                                                      # 274 g/kWh in 2025, says Electricity Maps
+    assert game_shop.gram(7, 13) == 92 and game_shop.gram(1, 17) == 371
+
+
+def test_shopping_through_the_server(tmp_path, monkeypatch):
+    """The commands of the page: buy, let the year pass, and every season of it is there to look at."""
+    played = []
+    real = game_shop.season
+    monkeypatch.setattr(game_shop, "KEPT", {})
+    monkeypatch.setattr(game_shop, "season", lambda *a, **k: played.append(a[3]) or real(*a, **k))
+    book = json.loads(json.dumps(BOOK))
+    lines = iter([{"cmd": "start", "mission": "7.1", "attempt": 4}, {"cmd": "set", "values": {}}, {"cmd": "call", "do": "buy", "what": "vent"}, {"cmd": "call", "do": "buy", "what": "glass"}, {"cmd": "call", "do": "year"}])
+    game.serve(str(tmp_path), "nl", stdin=(json.dumps(x) + "\n" for x in lines), book=book)
+    now, kept = (json.loads((tmp_path / n).read_text(encoding="utf-8")) for n in ("status.json", "review.json"))
+    assert now["state"] == "done" and now["stars"] >= 1 and now["shop"]["owned"] == {"vent": 1} and played == [1, 4, 7, 10] * 2      # glass did not fit
+    assert kept["attempt"] == 4 and [s["month"] for s in kept["seasons"]] == [1, 4, 7, 10]
+    for s in kept["seasons"]:
+        assert len(s["rows"]) == 192 and len(s["weather"]) == 49 and s["sun"] is None and len(s["gram"]) == 24 and s["doc"]["past"]
+
+
+def test_the_shop_names_its_sources():
+    for one in (m for m in MISSIONS if "shop" in m):
+        for o in one["shop"]["offers"]:
+            assert o.get("yearly") or o["source"]["url"].startswith("https://") and "2026" in o["source"]["name"]

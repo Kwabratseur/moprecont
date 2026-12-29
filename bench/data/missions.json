@@ -164,6 +164,10 @@
   },
   "aiopen": {"nl": ["Ik heb {n} kwartieren bekeken, en bij {asleep} geslapen.", "Ik heb {n} kwartieren nageteld. En één vogel.", "Analyse klaar. Duur: één dutje."], "en": ["I went over {n} quarters, and slept through {asleep}.", "I counted {n} quarters. And one bird.", "Analysis complete. Duration: one nap."]},
   "ai": [
+   {"if": {"shop_min": 1, "debt_min": 1}, "nl": ["Je hebt geleend om warm te blijven. De bank spint.", "Schulden, en toch geen krabpaal. Knap."], "en": ["You borrowed to stay warm. The bank is purring.", "Debts, and still no scratching post. Well done."]},
+   {"if": {"shop_min": 1, "cold_min": 51}, "nl": ["Het was {cold} uur te koud. In de sok van de buren was het warm.", "Bezuinigd op de monteur. Betaald met mijn oren."], "en": ["It was too cold for {cold} hours. It was warm in the neighbours' sock.", "Saved on the mechanic. Paid with my ears."]},
+   {"if": {"shop_min": 1, "owned_max": 0}, "nl": ["Niets gekocht. De bouwmarkt heeft gebeld of alles goed gaat.", "Je hield je geld. En je tocht."], "en": ["Bought nothing. The hardware shop called to ask if you're all right.", "You kept your money. And your draught."]},
+   {"if": {"shop_min": 1}, "nl": ["Ik heb het nagerekend: {eur} per jaar goedkoper. Dat klopt, tot mijn spijt.", "Het huis werd beter. Het gezelschap bleef gelijk."], "en": ["I checked the sums: {eur} a year cheaper. That is correct, I'm sorry to say.", "The house got better. The company stayed the same."]},
    {"if": {"tripped_min": 1}, "nl": ["De keukengroep lag eruit. {group} kW, meer zit er niet in. Bij mij ook niet.", "Alles tegelijk aan. Alles tegelijk uit. Dat noem ik dan weer efficiënt."], "en": ["The kitchen group tripped. {group} kW, there is no more in it. Nor in me.", "Everything on at once. Everything off at once. That I do call efficient."]},
    {"if": {"chores_min": 1, "late_min": 1}, "nl": ["{late} keer liep het huishouden mis. Ik houd dat bij voor de verjaardag.", "Goedkoop, maar {late} keer ging het mis met was of water."], "en": ["The household went wrong {late} time(s). I'm saving that for the birthday.", "Cheap, but washing or water went wrong {late} time(s)."]},
    {"if": {"service_min": 1, "wrong_min": 1}, "nl": ["{wrong} keer een monteur voor niets. Ik doe dat werk gratis, en met meer haar.", "{eur} aan monteurs. Eén ervan kwam voor de gezelligheid."], "en": ["{wrong} time(s) a mechanic for nothing. I do that job for free, and with more hair.", "{eur} on mechanics. One of them came for the company."]},
@@ -250,7 +254,25 @@
    {"if": {"wrong_min": 1}, "nl": ["Er klopt iets niet onder het planbord. Ik lees het niet voor.", "Nat wasgoed, koud water. Welkom in mijn jeugd."], "en": ["Something is off below the planner. I won't read it to you.", "Wet laundry, cold water. Welcome to my childhood."]},
    {"if": {"dear_min": 1}, "nl": ["Wassen als stroom het duurst is. Schoon, arm en tevreden.", "Dure uren. Ik was mij gewoon met mijn tong. Kost niets."], "en": ["Washing when power is dearest. Clean, poor and content.", "Dear hours. I just use my tongue. Costs nothing."]},
    {"if": {}, "nl": ["Dat past. Zet je de droger wel aan als ik er níét in lig?", "Een mens met een wasrooster. HeatMind doet de auto en jij de sokken."], "en": ["That fits. You will check that I'm not in the dryer?", "A human with a laundry schedule. HeatMind does the car and you do the socks."]}
-  ]
+  ],
+  "shop": {
+   "walls": {"nl": ["Schuim in de muur. Daar woonde een muis. Ik eis een schadevergoeding.", "Eindelijk iets saais dat werkt. Jullie moesten trouwen."], "en": ["Foam in the wall. A mouse lived there. I demand compensation.", "Finally something boring that works. You two should marry."]},
+   "floor": {"nl": ["De vloer. Ik lig er elke dag op en niemand vroeg mij iets.", "Warme voeten voor de spinnen in de kruipruimte."], "en": ["The floor. I lie on it every day and nobody asked me.", "Warm feet for the spiders in the crawl space."]},
+   "glass": {"nl": ["Nieuw glas. De vogels blijven dus onbereikbaar, maar dan energiezuinig.", "Drie dagen een open raam in de woonkamer. Voor het milieu."], "en": ["New glass. So the birds stay out of reach, but efficiently.", "Three days without a window in the living room. For the climate."]},
+   "panels": {"nl": ["Panelen op mijn dak. Ik lag daar. In de zon. Snap je het probleem?", "Gratis stroom, zeg je. Voor €4500."], "en": ["Panels on my roof. I used to lie there. In the sun. See the problem?", "Free power, you say. For €4500."]},
+   "battery": {"nl": ["Een doos die stroom bewaart. Ik bewaar ook dingen in een doos. Mij bijvoorbeeld.", "Hij bromt, hij is warm en hij doet niets. Mijn plek is ingepikt."], "en": ["A box that keeps power. I keep things in a box too. Me, for instance.", "It hums, it's warm and it does nothing. My position has been taken."]},
+   "vent": {"nl": ["Een machine die mijn lucht hergebruikt. Weet je dat zeker? Ik at vis.", "Frisse lucht die niet koud is. Verdacht."], "en": ["A machine that reuses my air. Are you sure? I had fish.", "Fresh air that isn't cold. Suspicious."]},
+   "tuna": {"nl": ["Eindelijk een investering. Kom dichterbij, dan vertel ik je iets.", "Tonijn. Het rendement is nul en de sfeer is uitstekend."], "en": ["Finally an investment. Come closer, I'll tell you something.", "Tuna. The return is zero and the mood is excellent."]},
+   "fix": {"nl": ["Betalen dus. Van de tonijn, neem ik aan.", "Gemaakt. De monteur aaide mij. Zet dat ook op de rekening."], "en": ["So we pay. Out of the tuna, I presume.", "Mended. The mechanic stroked me. Put that on the bill too."]},
+   "loan": {"nl": ["Lenen tegen 8%. De bank heeft ook een kat. Een dikke.", "Rood staan. Mijn favoriete kleur is het niet."], "en": ["Borrowing at 8%. The bank has a cat too. A fat one.", "In the red. It's not my favourite colour."]},
+   "back": {"nl": ["Terug in het schap. Twijfel staat je goed.", "Niet dus. Ik had al ruimte gemaakt."], "en": ["Back on the shelf. Doubt suits you.", "Not that, then. I had already made room."]},
+   "hum": {"nl": ["Er bromt iets in dit huis en ik ben het niet.", "Ik hoor een geluidje. Ik zeg niet waar. Ik heb honger."], "en": ["Something in this house is humming and it isn't me.", "I hear a little noise. I won't say where. I'm hungry."]},
+   "humtuna": {"nl": ["Voor wat tonijn: volgend jaar begeeft {what} het. Dat wordt {eur}.", "Goed. Je hoort het van mij: {what}, volgend jaar, {eur}."], "en": ["For some tuna: next year {what} gives up. That will be {eur}.", "Fine. You heard it from me: {what}, next year, {eur}."]},
+   "broke": {"nl": ["Daar gaat {what}. {eur}. Ik lag er niet op, dit keer.", "Klonk, en toen stilte: {what}. {eur}, zegt de monteur."], "en": ["There goes {what}. {eur}. I wasn't lying on it, this time.", "Clunk, and then silence: {what}. {eur}, says the mechanic."]},
+   "cold": {"nl": ["Een jaar lang kou. Ik heb gewoond in jouw trui, met jou erin.", "{cold} uur te koud. Ik heb ze geteld. Hardop."], "en": ["A year of cold. I lived in your jumper, with you in it.", "{cold} hours too cold. I counted them. Aloud."]},
+   "gain": {"nl": ["Jaar voorbij. {eur} goedkoper dan de buren. Ze vroegen of we ruzie hadden met de meter.", "{eur} bespaard. Dat zijn {cans} blikjes. Ik noem maar wat."], "en": ["A year gone. {eur} cheaper than the neighbours. They asked if we had words with the meter.", "{eur} saved. That is {cans} tins. Just saying."]},
+   "same": {"nl": ["Een jaar voorbij, en alles is hetzelfde. Ik herken een meesterplan.", "Precies zo duur als de buren. Gezellig."], "en": ["A year gone, and everything is the same. I know a master plan when I see one.", "Exactly as dear as the neighbours. Cosy."]}
+  }
  },
  "chapters": [
   {
@@ -839,7 +861,256 @@
   {
    "id": 7,
    "title": {"nl": "Wat koop je eerst?", "en": "What to buy first?"},
-   "about": {"nl": "Isolatie, panelen of tonijn. Er is een voorkeur.", "en": "Insulation, panels or tuna. There is a preference."}
+   "about": {"nl": "Isolatie, panelen of tonijn. Er is een voorkeur.", "en": "Insulation, panels or tuna. There is a preference."},
+   "missions": [
+    {
+     "id": "7.1",
+     "house": "terraced",
+     "month": 1,
+     "days": 2,
+     "controls": {},
+     "shop": {
+      "years": 1,
+      "money": 6000,
+      "counts": "saved_eur",
+      "offers": [
+       {
+        "id": "panels",
+        "eur": 4500,
+        "life": 25,
+        "name": {"nl": "10 zonnepanelen", "en": "10 solar panels"},
+        "about": {"nl": "4,3 kWp op het dak. Wat je over hebt, verkoop je zonder belasting terug.", "en": "4.3 kWp on the roof. What is left over is sold back without the taxes."},
+        "source": {"name": "Consumentenbond, maart 2026", "url": "https://www.consumentenbond.nl/zonnepanelen/kosten-opbrengsten"}
+       },
+       {
+        "id": "battery",
+        "eur": 4500,
+        "life": 15,
+        "name": {"nl": "Batterij van 5 kWh", "en": "Battery of 5 kWh"},
+        "about": {"nl": "Bewaart stroom van je eigen dak voor de avond.", "en": "Keeps power from your own roof for the evening."},
+        "source": {"name": "ANWB via Keuze.nl, 2026", "url": "https://www.keuze.nl/energie/thuisbatterij-zonnepanelen"}
+       },
+       {
+        "id": "vent",
+        "eur": 5000,
+        "life": 20,
+        "name": {"nl": "Ventilatie met warmteterugwinning", "en": "Ventilation with heat recovery"},
+        "about": {"nl": "Haalt driekwart van de warmte uit de lucht die weggaat.", "en": "Takes three quarters of the heat out of the air that leaves."},
+        "source": {"name": "Slimster, 2026", "url": "https://slimster.nl/ventilatie/ventilatiesystemen/ventilatiesysteem-d/"}
+       },
+       {
+        "id": "walls",
+        "eur": 800,
+        "life": 50,
+        "name": {"nl": "Spouwmuur isoleren", "en": "Cavity walls"},
+        "about": {"nl": "De muren verliezen een kwart minder, samen met de ramen gerekend.", "en": "Walls and windows together lose a quarter less."},
+        "source": {"name": "Nationale-Nederlanden / Milieu Centraal, mei 2026", "url": "https://www.nn.nl/Particulier/Hypotheken/Uw-hypotheek/Verbouwen/Uw-huis-energiezuinig-maken/"}
+       },
+       {
+        "id": "glass",
+        "eur": 4400,
+        "life": 30,
+        "name": {"nl": "HR++ glas", "en": "Better glass"},
+        "about": {"nl": "Een vijfde minder verlies door muren en ramen.", "en": "A fifth less loss through walls and windows."},
+        "source": {"name": "Nationale-Nederlanden / Milieu Centraal, mei 2026", "url": "https://www.nn.nl/Particulier/Hypotheken/Uw-hypotheek/Verbouwen/Uw-huis-energiezuinig-maken/"}
+       },
+       {
+        "id": "floor",
+        "eur": 1500,
+        "life": 50,
+        "name": {"nl": "Vloer isoleren", "en": "Floor insulation"},
+        "about": {"nl": "Halveert wat er naar de kruipruimte lekt.", "en": "Halves what leaks into the crawl space."},
+        "source": {"name": "Univé, 2026", "url": "https://www.unive.nl/wonen/duurzaam-wonen/woning-energieneutraal-maken"}
+       }
+      ]
+     },
+     "limits": [{"saved_eur_min": 150}, {"saved_eur_min": 370}, {"saved_eur_min": 600}],
+     "players": {"good": {"1": ["walls", "panels"]}, "mistake": {"1": ["battery", "floor"]}, "careful": {"1": ["walls", "glass"]}},
+     "title": {"nl": "De eerste aankoop", "en": "The first purchase"},
+     "idea": {"nl": "€6000, en iedereen heeft een advies.", "en": "€6000, and everybody has advice."},
+     "story": {"nl": "Een rijtjeshuis uit de jaren tachtig met een warmtepomp, en verder niets. Je hebt €6000. Hieronder zie je wat vorig jaar elk seizoen kostte. Bekijk eerst in Warmte en Energie waar het lekt. Koop dan, en laat het jaar gaan. In de winkel staat overal bij wat het kost. Wat het oplevert, weet hier niemand.", "en": "A terraced house from the eighties with a heat pump, and nothing else. You have €6000. Below you see what every season cost last year. First look in Heat and Energy where it leaks. Then buy, and let the year pass. The shop says what everything costs. What it brings, nobody here knows."},
+     "hints": [
+      {"if": {"spent_eur_max": 0}, "nl": "Je hebt niets gekocht. Dat bespaart vooral moeite.", "en": "You bought nothing. That mostly saves effort."},
+      {"if": {"saved_eur_max": 149}, "nl": "Een batterij zonder panelen heeft niets te bewaren. En deze vloer lekte nauwelijks. Kijk waar de dikste stroom warmte het huis uit gaat.", "en": "A battery without panels has nothing to keep. And this floor hardly leaked. Look where the widest stream of heat leaves the house."},
+      {"if": {"saved_eur_max": 369}, "nl": "Dat hielp. Er was nog geld over, of het duurste ding was niet het beste.", "en": "That helped. There was money left, or the dearest thing was not the best."},
+      {"if": {}, "nl": "Bijna. Met €6000 kun je twee dingen kopen: iets kleins dat elke winter werkt, en iets groots dat elke zomer werkt.", "en": "Nearly. €6000 buys two things: something small that works every winter, and something large that works every summer."}
+     ],
+     "learned": {"nl": "De goedkoopste maatregel gaf per euro het meest: een spouwmuur verdient zich in een paar jaar terug. Een batterij zonder panelen deed bijna niets. Wat het beste is, hangt af van je huis en van wat je al hebt.", "en": "The cheapest measure gave most per euro: cavity walls pay back in a few years. A battery without panels did next to nothing. What is best depends on your house and on what you already have."}
+    },
+    {
+     "id": "7.2",
+     "house": "semi",
+     "month": 1,
+     "days": 2,
+     "controls": {},
+     "shop": {
+      "years": 1,
+      "money": 10000,
+      "counts": "kg_less",
+      "offers": [
+       {
+        "id": "panels",
+        "eur": 4500,
+        "life": 25,
+        "name": {"nl": "10 zonnepanelen", "en": "10 solar panels"},
+        "about": {"nl": "4,3 kWp op het dak. Wat je over hebt, verkoop je zonder belasting terug.", "en": "4.3 kWp on the roof. What is left over is sold back without the taxes."},
+        "source": {"name": "Consumentenbond, maart 2026", "url": "https://www.consumentenbond.nl/zonnepanelen/kosten-opbrengsten"}
+       },
+       {
+        "id": "battery",
+        "eur": 4500,
+        "life": 15,
+        "name": {"nl": "Batterij van 5 kWh", "en": "Battery of 5 kWh"},
+        "about": {"nl": "Bewaart stroom van je eigen dak voor de avond.", "en": "Keeps power from your own roof for the evening."},
+        "source": {"name": "ANWB via Keuze.nl, 2026", "url": "https://www.keuze.nl/energie/thuisbatterij-zonnepanelen"}
+       },
+       {
+        "id": "vent",
+        "eur": 5000,
+        "life": 20,
+        "name": {"nl": "Ventilatie met warmteterugwinning", "en": "Ventilation with heat recovery"},
+        "about": {"nl": "Haalt driekwart van de warmte uit de lucht die weggaat.", "en": "Takes three quarters of the heat out of the air that leaves."},
+        "source": {"name": "Slimster, 2026", "url": "https://slimster.nl/ventilatie/ventilatiesystemen/ventilatiesysteem-d/"}
+       },
+       {
+        "id": "walls",
+        "eur": 800,
+        "life": 50,
+        "name": {"nl": "Spouwmuur isoleren", "en": "Cavity walls"},
+        "about": {"nl": "De muren verliezen een kwart minder, samen met de ramen gerekend.", "en": "Walls and windows together lose a quarter less."},
+        "source": {"name": "Nationale-Nederlanden / Milieu Centraal, mei 2026", "url": "https://www.nn.nl/Particulier/Hypotheken/Uw-hypotheek/Verbouwen/Uw-huis-energiezuinig-maken/"}
+       },
+       {
+        "id": "glass",
+        "eur": 4400,
+        "life": 30,
+        "name": {"nl": "HR++ glas", "en": "Better glass"},
+        "about": {"nl": "Een vijfde minder verlies door muren en ramen.", "en": "A fifth less loss through walls and windows."},
+        "source": {"name": "Nationale-Nederlanden / Milieu Centraal, mei 2026", "url": "https://www.nn.nl/Particulier/Hypotheken/Uw-hypotheek/Verbouwen/Uw-huis-energiezuinig-maken/"}
+       },
+       {
+        "id": "floor",
+        "eur": 1500,
+        "life": 50,
+        "name": {"nl": "Vloer isoleren", "en": "Floor insulation"},
+        "about": {"nl": "Halveert wat er naar de kruipruimte lekt.", "en": "Halves what leaks into the crawl space."},
+        "source": {"name": "Univé, 2026", "url": "https://www.unive.nl/wonen/duurzaam-wonen/woning-energieneutraal-maken"}
+       }
+      ]
+     },
+     "limits": [{"kg_less_min": 450}, {"kg_less_min": 750}, {"kg_less_min": 850}],
+     "players": {"good": {"1": ["walls", "panels", "glass"]}, "mistake": {"1": ["panels", "battery"]}, "careful": {"1": ["walls", "panels", "battery"]}},
+     "title": {"nl": "Niet alleen geld", "en": "Not only money"},
+     "idea": {"nl": "Nu telt de schoorsteen van de centrale.", "en": "Now the chimney of the power station counts."},
+     "story": {"nl": "Een ander huis, €10.000, en een andere vraag: zo veel mogelijk minder CO2. Stroom is niet altijd even schoon. Op een zomermiddag komt hij van daken en molens, op een winteravond vooral uit een centrale. Het gaat dus om wat je bespaart én wanneer. Het verloop per uur is een voorbeeld, geen meting. Mijn eigen uitstoot blijft buiten beschouwing.", "en": "Another house, €10,000, and another question: as much less CO2 as possible. Power is not always equally clean. On a summer afternoon it comes from roofs and turbines, on a winter evening mostly from a power station. So it matters what you save and when. The course over the day is an example, not a measurement. My own emissions are left out of this."},
+     "hints": [
+      {"if": {"spent_eur_max": 0}, "nl": "Niets kopen is ook niets uitstoten, dacht je. De buren doen precies hetzelfde.", "en": "Buying nothing is emitting nothing, you thought. The neighbours do exactly the same."},
+      {"if": {"kg_less_max": 449}, "nl": "Eén ding is te weinig, of een batterij heeft niets te bewaren. Er is geld voor drie dingen.", "en": "One thing is not enough, or a battery has nothing to keep. There is money for three things."},
+      {"if": {"kg_less_max": 749}, "nl": "Goed begin. Muren en panelen passen allebei, en dan is er nog €4700.", "en": "A good start. Walls and panels both fit, and then there is €4700 left."},
+      {"if": {}, "nl": "Bijna. Een batterij verschuift stroom, maar bespaart er geen. Wat bespaart er op een winteravond?", "en": "Nearly. A battery moves power, but saves none. What saves on a winter evening?"}
+     ],
+     "learned": {"nl": "In euro's lagen de batterij en het glas vlak bij elkaar, in CO2 niet. Een batterij verplaatst stroom en verliest er onderweg wat van. Glas bespaart juist op winteravonden, als de stroom het vuilst is.", "en": "In euros the battery and the glass were close together, in CO2 they were not. A battery moves power and loses some on the way. Glass saves on winter evenings, when power is dirtiest."}
+    },
+    {
+     "id": "7.3",
+     "house": "terraced",
+     "month": 1,
+     "days": 2,
+     "controls": {},
+     "shop": {
+      "years": 10,
+      "money": 1500,
+      "allowance": 1000,
+      "rise": 0.03,
+      "interest": 0.08,
+      "counts": "ahead_eur",
+      "offers": [
+       {
+        "id": "panels",
+        "eur": 4500,
+        "life": 25,
+        "name": {"nl": "10 zonnepanelen", "en": "10 solar panels"},
+        "about": {"nl": "4,3 kWp op het dak. Wat je over hebt, verkoop je zonder belasting terug.", "en": "4.3 kWp on the roof. What is left over is sold back without the taxes."},
+        "source": {"name": "Consumentenbond, maart 2026", "url": "https://www.consumentenbond.nl/zonnepanelen/kosten-opbrengsten"}
+       },
+       {
+        "id": "battery",
+        "eur": 4500,
+        "life": 15,
+        "name": {"nl": "Batterij van 5 kWh", "en": "Battery of 5 kWh"},
+        "about": {"nl": "Bewaart stroom van je eigen dak voor de avond.", "en": "Keeps power from your own roof for the evening."},
+        "source": {"name": "ANWB via Keuze.nl, 2026", "url": "https://www.keuze.nl/energie/thuisbatterij-zonnepanelen"}
+       },
+       {
+        "id": "vent",
+        "eur": 5000,
+        "life": 20,
+        "name": {"nl": "Ventilatie met warmteterugwinning", "en": "Ventilation with heat recovery"},
+        "about": {"nl": "Haalt driekwart van de warmte uit de lucht die weggaat.", "en": "Takes three quarters of the heat out of the air that leaves."},
+        "source": {"name": "Slimster, 2026", "url": "https://slimster.nl/ventilatie/ventilatiesystemen/ventilatiesysteem-d/"}
+       },
+       {
+        "id": "walls",
+        "eur": 800,
+        "life": 50,
+        "name": {"nl": "Spouwmuur isoleren", "en": "Cavity walls"},
+        "about": {"nl": "De muren verliezen een kwart minder, samen met de ramen gerekend.", "en": "Walls and windows together lose a quarter less."},
+        "source": {"name": "Nationale-Nederlanden / Milieu Centraal, mei 2026", "url": "https://www.nn.nl/Particulier/Hypotheken/Uw-hypotheek/Verbouwen/Uw-huis-energiezuinig-maken/"}
+       },
+       {
+        "id": "glass",
+        "eur": 4400,
+        "life": 30,
+        "name": {"nl": "HR++ glas", "en": "Better glass"},
+        "about": {"nl": "Een vijfde minder verlies door muren en ramen.", "en": "A fifth less loss through walls and windows."},
+        "source": {"name": "Nationale-Nederlanden / Milieu Centraal, mei 2026", "url": "https://www.nn.nl/Particulier/Hypotheken/Uw-hypotheek/Verbouwen/Uw-huis-energiezuinig-maken/"}
+       },
+       {
+        "id": "floor",
+        "eur": 1500,
+        "life": 50,
+        "name": {"nl": "Vloer isoleren", "en": "Floor insulation"},
+        "about": {"nl": "Halveert wat er naar de kruipruimte lekt.", "en": "Halves what leaks into the crawl space."},
+        "source": {"name": "Univé, 2026", "url": "https://www.unive.nl/wonen/duurzaam-wonen/woning-energieneutraal-maken"}
+       },
+       {
+        "id": "tuna",
+        "eur": 60,
+        "life": 1,
+        "yearly": true,
+        "name": {"nl": "Tonijn voor de kat", "en": "Tuna for the cat"},
+        "about": {"nl": "Bespaart niets. Maar ik hoor alles in dit huis, en tonijn maakt me spraakzaam.", "en": "Saves nothing. But I hear everything in this house, and tuna makes me talk."}
+       }
+      ],
+      "mishaps": [
+       {"what": "pump", "year": 4, "eur": 1500},
+       {
+        "what": "inverter",
+        "year": 7,
+        "needs": "panels",
+        "eur": 1400,
+        "source": {"name": "Homedeal, december 2026", "url": "https://www.homedeal.nl/zonnepanelen/omvormer-zonnepanelen-prijs/"}
+       }
+      ]
+     },
+     "limits": [{"ahead_eur_min": 1800}, {"ahead_eur_min": 2600, "cold_h_max": 120}, {"ahead_eur_min": 3400, "cold_h_max": 120}],
+     "players": {
+      "good": {"1": ["walls"], "3": ["floor"], "4": ["fix:pump"], "7": ["panels"], "9": ["glass"]},
+      "mistake": {"2": ["floor"], "4": ["fix:pump"], "8": ["vent"]},
+      "careful": {"1": ["walls"], "4": ["fix:pump"]}
+     },
+     "title": {"nl": "Tien jaar", "en": "Ten years"},
+     "idea": {"nl": "Kopen, sparen, en dan gaat er iets stuk.", "en": "Buy, save, and then something breaks."},
+     "story": {"nl": "Tien jaar in het rijtjeshuis. Je begint met €1500, elk jaar komt er €1000 bij, plus alles wat je bespaart. Stroom wordt elk jaar 3% duurder. Aan het eind telt je geld en wat je aankopen nog waard zijn. De buren stoppen alles in een sok. Dingen gaan stuk: betaal het uit je spaarpot, leen tegen 8%, of laat het zo en krijg een koude kat. Ik zou voor de sok kiezen. Die is warm.", "en": "Ten years in the terraced house. You start with €1500, every year €1000 is added, plus all that you save. Power gets 3% dearer every year. At the end your money counts, and what your purchases are still worth. The neighbours put everything in a sock. Things break: pay from your savings, borrow at 8%, or leave it and have a cold cat. I would go for the sock. It's warm."},
+     "hints": [
+      {"if": {"cold_h_min": 121}, "nl": "Er bleef iets stuk, en het was hier koud. Zorg dat er geld is als de warmtepomp ermee ophoudt, of dat je huis zonder kan.", "en": "Something stayed broken, and it was cold here. Have money when the heat pump gives up, or a house that can do without."},
+      {"if": {"ahead_eur_max": 1799}, "nl": "Wat vroeg bespaart, bespaart tien keer. Begin met wat zich het snelst terugverdient.", "en": "What saves early saves ten times. Begin with what pays back fastest."},
+      {"if": {"ahead_eur_max": 2599}, "nl": "De volgorde kan beter. De spouwmuur in jaar één betaalt mee aan alles wat daarna komt.", "en": "The order can be better. The cavity walls in year one help to pay for everything after them."},
+      {"if": {}, "nl": "Bijna. Laat geen groot bedrag jaren stilliggen, en koop niets wat zich in dit huis nooit terugverdient.", "en": "Nearly. Don't let a large sum lie idle for years, and don't buy what never pays back in this house."}
+     ],
+     "learned": {"nl": "Volgorde is geld: wat het snelst terugverdient eerst, want dat betaalt de rest. Houd iets achter voor pech, want lenen kost meer dan de meeste maatregelen opbrengen. En hoe beter je huis is geïsoleerd, hoe minder erg het is als de verwarming hapert.", "en": "Order is money: what pays back fastest goes first, because it pays for the rest. Keep something for bad luck, because a loan costs more than most measures bring. And the better your house is insulated, the less it matters when the heating falters."}
+    }
+   ]
   },
   {
    "id": 8,

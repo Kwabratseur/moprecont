@@ -133,11 +133,21 @@ as `window` in mpc.json; the Diorama reads its length once and lets *now* move t
 
 ## Chapter 7: what to buy first?
 
-1. A year out of eight typical days, four seasons side by side, with `changed_house` of What if. The shop has prices with source and date.
-2. CO2 per hour, when a source allows it (see the plan); the score gets kg CO2 and money together, never added up.
-3. End game (idea of the user): things break, and you pay for them from what you saved. A worn compressor, an inverter, a leaking tank; who
-   played thriftily has the money, who did not chooses between a cold cat and a loan. Belongs in 7.3 and goes on in chapter 8.
-4. 7.3: ten years with a budget per year. *Cat:* the budget has a line for tuna.
+*Built.* All of it is in `bench/game_shop.py`, a small layer on top of `GameHouse`; the page has its own panel and result for it.
+
+1. A year is eight typical days, two in each of four seasons, played by the ordinary house with an ordinary thermostat. A purchase changes
+   the house (`equip`), so what it saves depends on the house and on what is already there. No saving is written down anywhere.
+2. The neighbours are the same house without purchases: the year before the first one. A season that was played before is kept (`KEPT`),
+   because the same house in the same weather gives the same year. A new season takes about two seconds.
+3. The prices are data of the mission, with source and date, and the page shows both. They are examples for the Netherlands without subsidies.
+4. CO2 per hour is an example drawn by hand (`CO2`), close to what Electricity Maps tells of 2025. Their hourly numbers may not be copied.
+   What is sold spares somebody else the same power at that hour. Money and kg stand side by side and are never added up.
+5. 7.1: €6000, one year. A battery without panels does nothing. 7.2: €10,000, least CO2; the battery and the glass save the same money, the
+   glass saves more CO2. 7.3: ten years with €1000 a year. What pays back fastest goes first, because it pays for the rest.
+6. In 7.3 things break (idea of the user): the heat pump in year 4, the inverter in year 7 for who has panels. Pay, borrow at 8%, or live with
+   it. A house with walls and glass hardly gets cold on 2 kW, which is a second way to two stars. The cat hears it two years ahead and tells it for tuna.
+7. The end counts money and what purchases are still worth, less what the neighbours have in their sock. Every plan of 7.3 was tried with a table
+   of all combinations: about one in sixteen plans that stay warm gets three stars.
 
 ## Chapter 8: your own house
 

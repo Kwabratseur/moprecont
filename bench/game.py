@@ -191,7 +191,7 @@ class GameHouse(L.LocalHouse):
     def __init__(self, one, lang="en", turn=0):
         """``turn``: which attempt this is; what breaks may be in another room every time."""
         self.mission, self.values, self.days = one, None, one["days"]
-        house = next(h for h in houses.standard(lang) if h["id"] == one["house"])
+        house = one.get("doc") or next(h for h in houses.standard(lang) if h["id"] == one["house"])
         if one.get("without"):                              # this chapter has no panels, battery or car yet
             house = houses.normalize({**house, **{key: 0 for key in one["without"]}})
         super().__init__(seed=one.get("seed", 20261213), scenario=one.get("scenario"), lang=lang, days=self.days + 5, history=one.get("history", HISTORY),
@@ -467,7 +467,7 @@ class GameHouse(L.LocalHouse):
             mpc["future"]["P"] = [day[i % DAY] for i in range(ahead)]          # until it is known: what the heat pump did at this hour the day before
             if self.bills:
                 plan, car = self.charge_ahead(day)
-                if self.stores:
+                if self.stores and mpc.get("battery"):       # the shop of chapter 7 sells one: until then there is none to plan for
                     mpc["battery"] |= plan
                 if self.drives:
                     mpc["future"]["ev_plan"] = car
@@ -748,6 +748,9 @@ def live(one, values, clk, lang="en", unseen=True, calls=(), turn=0):
 
 def play(one, values, lang="en", unseen=True, calls=(), turn=0):
     """One attempt from start to end: (score, stars, house)."""
+    if "shop" in one:
+        from bench import game_shop
+        return game_shop.play(one, values, lang)
     with R.sim_clock() as clk:
         house = live(one, check_values(one, values), clk, lang, unseen, calls, turn)
     score = house.score()
@@ -758,6 +761,9 @@ def play(one, values, lang="en", unseen=True, calls=(), turn=0):
 def _record(job):
     one, name, turn = job
     values = one["players"].get(name, {})
+    if "shop" in one:
+        score, _, shop = play(one, values)
+        return one["id"], name, {"values": values, "score": score, "ledger": shop.ledger}
     score, _, house = play(one, values, calls=one.get("calls", {}).get(name, ()), turn=turn)
     return one["id"], name + (f"/{turn}" if turn else ""), {"values": check_values(one, values), "score": score, "guests": house.guests()}
 
@@ -766,7 +772,7 @@ def record(only=(), path=BEST, book=None):
     """Play every mission in which HeatMind plans, with all its players, and keep the results: that takes minutes, so the tests
     read them. Needed again when such a mission changes, or when HeatMind steers differently (a test tells)."""
     turns = lambda one: max([len(f["what"]) for f in one.get("faults", []) if isinstance(f["what"], list)], default=1)      # a mission of chapter 6 breaks in another room every attempt
-    jobs = [(one, name, turn) for c in (book or load())["chapters"] for one in c.get("missions", []) if one.get("smart") and (not only or one["id"] in only) for name in (*one["players"], "nothing") for turn in range(turns(one) if name == "good" else 1)]
+    jobs = [(one, name, turn) for c in (book or load())["chapters"] for one in c.get("missions", []) if (one.get("smart") or "shop" in one) and (not only or one["id"] in only) for name in (*one["players"], "nothing") for turn in range(turns(one) if name == "good" else 1)]
     kept = {}
     if hasattr(time, "tzset"):
         os.environ["TZ"] = ZONE
@@ -786,6 +792,7 @@ def record(only=(), path=BEST, book=None):
 # ------------------------------------------------------------------ the worker of the tab
 def serve(out_dir, lang="en", stdin=sys.stdin, book=None):
     """Play missions until ``stdin`` closes. Commands: start (mission), set (values), speed (x), call (do, what, when)."""
+    from bench.game_shop import Shop                         # here: that file builds on this one
     os.makedirs(out_dir, exist_ok=True)
     inbox = queue.Queue()
 
@@ -804,6 +811,12 @@ def serve(out_dir, lang="en", stdin=sys.stdin, book=None):
 
     def status():
         nonlocal rev
+        if isinstance(house, Shop):
+            rev += 1
+            score = house.score()
+            L.write_json(os.path.join(out_dir, "status.json"), clean({"state": state, "rev": rev, "attempt": attempt, "speed": 0.0, "error": error, "step_s": STEP_S, "at": L.REAL_TIME(), "lang": lang, "mission": house.mission["id"], "keys": GameHouse.ROWS,
+                "values": {}, "score": score, "stars": stars(house.mission, score) if state == "done" else None, "hint": hint(house.mission, score) if state == "done" else None, "shop": house.status()}))
+            return
         rev += 1
         now = {"state": state, "rev": rev, "attempt": attempt, "speed": speed, "error": error, "step_s": STEP_S, "at": L.REAL_TIME(), "lang": lang}
         if house:
@@ -815,6 +828,13 @@ def serve(out_dir, lang="en", stdin=sys.stdin, book=None):
         L.write_json(os.path.join(out_dir, "status.json"), clean(now))
 
     def show():
+        if isinstance(house, Shop):
+            files = house.files()
+            files["review.json"]["attempt"] = attempt
+            for name, obj in files.items():
+                L.write_json(os.path.join(out_dir, name), clean(obj))
+            status()
+            return
         for name, obj in house.files().items():
             L.write_json(os.path.join(out_dir, name), obj)
 
@@ -848,12 +868,26 @@ def serve(out_dir, lang="en", stdin=sys.stdin, book=None):
                     one, state, house, other = mission(msg.get("mission"), book), "starting", None, None
                     attempt = int(msg.get("attempt") or attempt + 1)
                     status()
+                    if "shop" in one:
+                        fresh = Shop(one, lang, pictures=True)
+                        fresh.begin(clk)
+                        house, state, speed = fresh, "ready", 0.0
+                        show()
+                        continue
                     fresh = GameHouse(one, lang, attempt - 1)
                     fresh.begin(clk)
                     house, state, speed = fresh, "ready", 0.0
                     show()
                 elif house is None:
                     raise GameError("choose a mission first")
+                elif isinstance(house, Shop):
+                    if what == "call" and msg.get("do") == "buy":
+                        house.order(str(msg.get("what")))
+                    elif what == "call" and msg.get("do") == "year":
+                        state = "running"
+                        house.go(clk, show)
+                        state = "done" if house.done else "paused"
+                        show()
                 elif what == "set":
                     house.values = check_values(house.mission, msg.get("values") or {}, house.values)
                     if not house.done:
@@ -893,4 +927,5 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    from bench import game                                  # the shop knows the game by that name, and its errors with it
+    sys.exit(game.main())

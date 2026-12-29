@@ -134,7 +134,7 @@ colder, so the game shifts its setpoint; with that the room is 2 degrees colder,
 | 7.2 Not only money | Cheap is not always clean | The least CO2 within the budget |
 | 7.3 Ten years | Order matters | Buy, save, buy again |
 
-*Tried, per year, from eight days:* better insulation saves about 430 euro, 4 kWp more panels 480, a battery twice as large
+*Tried before building (what was built is in game-build.md), per year, from eight days:* better insulation saves about 430 euro, 4 kWp more panels 480, a battery twice as large
 20. Using the *same* small battery smartly saves 140, more than doubling it.
 
 *CO2, seen in hourly values of Electricity Maps for the Netherlands:* in July power is three to six times cleaner in the
