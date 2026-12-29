@@ -70,13 +70,37 @@ leaves every day at 8:00 and is back at 18:00, 30 kWh emptier. The player says f
 4. *View:* Energy. It needs to know where the heat of every room comes from; `GameHouse` lets the engine work that out again, which
    it skips when it does not search for a plan. It is kept per quarter, so looking back shows what it was then.
 
-## Chapter 5: HeatMind joins
+## Chapter 5: HeatMind joins (built)
 
-1. The worker lets HeatMind plan for real (no measuring along only); the player sets goals with the existing controls.
-2. Results of HeatMind for the missions before it in `bench/data/game_best.json`, made by one command, remade when the controller changes.
-3. 5.2: three families with their own limits on the same house. 5.3: absence and a cold snap.
-4. Measure on slow computers first: one simulated day costs 42 to 74 seconds here. Views: Choices, Twin, Week.
-   *Cat:* jealous of somebody who looks ahead and does not need petting.
+| Mission | House | Three stars | Plan that wins | Result |
+|---|---|---|---|---|
+| 5.1 Hand over the keys | that of 4.2, the same days | car full, 15 euros cheaper | HeatMind for battery and car, car to 90 % | 16.94 euros (battery by itself 11.80), by hand 12.45 |
+| 5.2 What do you want, anyway? | semi-detached without car and battery, January | all three guests satisfied | Comfort, Cheap, Balance | 3 of 3; three times Balance: 1 |
+| 5.3 Cold on the way, nobody home | the same, cold spell, away from hour 8 to 64 | at most 2.5 h too cold, 3.10 euros cheaper | warm again after 46 hours | 3.28 euros, 2.25 h (40 hours: 3.03; the full 56 hours: 8 h cold) |
+
+1. *HeatMind plans for real* (`"smart": true`), every half hour; in the quarters in between it carries out its plan. The player
+   only sets what a person sets in HeatMind (`AIMS`): profile, battery, car, and how long everybody is away. The look at the week
+   ahead comes every six hours instead of every hour. A simulated day costs about 35 seconds on the build machine, so the pace in
+   the panel reads "at least".
+2. *Next door* the thermostat stays at the wish, also when nobody is home, and the car charges when it comes home. HeatMind's own
+   night and away settings would otherwise lower the neighbours too.
+3. *5.1* sets the result next to the player's own best of 4.2. HeatMind charges the car exactly as far as it is told: at 70 %
+   the car is short on the road.
+4. *5.2* has `guests`: every day other people with their own limits (`coldest_min`, `saved_eur_min`), judged when the day is over;
+   the score has `happy`. A day that is over is fixed.
+5. *5.3*: with "I am away" HeatMind starts to warm up at the moment that was named, not before it. In a heavy house the player has
+   to name it about ten hours early. Heating before the return is an improvement for HeatMind itself, not for the game.
+6. *Results vary by some dimes*: every change makes HeatMind plan again. Keep the limits at least 0.15 euros from the players.
+7. *Kept results*: `python -m bench.game --record [mission ...]` plays these missions with all players and writes
+   `bench/data/game_best.json`; that takes about ten minutes on three processors. The tests read it, and play one day for real to see whether
+   HeatMind still steers the same way.
+8. *Time line:* whether the house heats more or less than the neighbours, with below it what battery and car did.
+   Views: Choices, Twin, Week. *Cat:* jealous of somebody who looks ahead and does not need petting.
+
+**The window of the board** (all chapters, asked by the player of chapter 4): Flat, Time, Power and the other views show the mission
+from its first hour to its last, instead of 12 hours back and 36 ahead. What was lived grows from left to right; price, weather, sun,
+household, car and battery are there to the end, and the heat pump as on the day before until it is known. `GameHouse.whole()` makes it,
+as `window` in mpc.json; the Diorama reads its length once and lets *now* move through it. Looking back is one picture of all days.
 
 ## Chapter 6: on call
 

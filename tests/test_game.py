@@ -52,16 +52,26 @@ def test_the_cat_always_has_something_to_say():
 
 
 # ------------------------------------------------------------------ the missions
+def best():
+    with open(game.BEST, encoding="utf-8") as fh:
+        return json.load(fh)["missions"]
+
+
 @pytest.mark.parametrize("one", MISSIONS, ids=lambda m: m["id"])
 def test_a_mission_can_be_won_and_not_by_accident(one):
-    got = {}
+    got, kept = {}, best().get(one["id"], {})
     for name, values in {**one["players"], "nothing": {}}.items():
-        score, got[name], _ = game.play(one, values)
+        if one.get("smart"):                                                                # minutes each: played by `python -m bench.game --record`
+            assert kept[name]["values"] == game.check_values(one, values), "record the missions of HeatMind again"
+            score = kept[name]["score"]
+            got[name] = game.stars(one, score)
+        else:
+            score, got[name], _ = game.play(one, values)
         assert got[name] == 3 or game.hint(one, score) is not None                          # there is always a next step
     assert got["good"] == 3 and got["mistake"] <= 1 and got["nothing"] <= 1 and 1 <= got["careful"] <= 2, got
 
 
-@pytest.mark.parametrize("one", [m for m in MISSIONS if not set(m["controls"]) <= {"battery", "car_from", "car_kw"}], ids=lambda m: m["id"])          # those with a thermostat
+@pytest.mark.parametrize("one", [m for m in MISSIONS if not m.get("smart") and not set(m["controls"]) <= {"battery", "car_from", "car_kw"}], ids=lambda m: m["id"])          # those with a thermostat
 def test_leaving_the_heating_off_never_wins(one):
     off = {**one, "controls": {**{k: c for k, c in one["controls"].items() if k == "battery"}, "night_k": {"min": 0, "max": 9, "step": 1, "start": 0}, "day_k": {"min": -9, "max": 0, "step": 1, "start": 0}}, "fixed": {}}
     score, stars, _ = game.play(off, {"day_k": -6})
@@ -121,7 +131,7 @@ def test_the_board_does_not_tell_what_the_plan_will_do():
         for room in mpc["zones"] + mpc["uncontrolled"]:
             assert room["T_plan"][0] is not None and set(room["T_plan"][4:]) == {None} == set(room["T_base"][4:])
             assert any(v is not None for v in room["T"])
-        assert set(mpc["future"]["P"][1:]) == {None}
+        assert set(mpc["future"]["sup"][1:]) == {None} and mpc["future"]["P"][:game.DAY] == mpc["future"]["P"][game.DAY:2 * game.DAY]      # the heat pump as the day before
         assert zone["sp_plan"][0] == house.wish[0] - 5 and zone["sp_plan"][40] == house.wish[0]                # midnight and ten in the morning
         assert None not in mpc["future"]["price"] and None not in mpc["future"]["To"]
 
@@ -211,9 +221,10 @@ def test_playing_through_the_server(tmp_path):
             kept = json.load(fh)
         assert kept["attempt"] == done["attempt"] and [w["from"] for w in kept["windows"]] == [0]
         doc = kept["windows"][0]["doc"]
-        assert doc["t_past0"] == done["begin"] + game.STEP_S and doc["t_now"] == done["begin"] + 12 * 3600 and doc["future"] == {}
+        hours = 24 * MISSIONS[0]["days"]
+        assert doc["t_past0"] == done["begin"] and doc["t_now"] == done["begin"] + 12 * 3600 and doc["future"] == {} and doc["window"] == {"t0": done["begin"], "hours": hours, "measured": True}
         coldest = [min(z["T"][i] - done["wish"] for z in doc["zones"]) for i in (30, 150)]
-        assert None not in doc["zones"][0]["T"] + doc["past"]["To"] + doc["past"]["P"] and len(set(coldest)) == 2
+        assert None not in doc["zones"][0]["T"] + doc["past"]["To"] + doc["past"]["P"][:-1] and len(doc["past"]["P"]) == 4 * hours + 1 and len(set(coldest)) == 2
         it.status()
         assert it.progress()["missions"][first] == {"stars": 3, "score": done["score"], "values": done["values"], "attempts": 1}
         assert it.open_missions() == [m["id"] for m in MISSIONS[:2]] and it.views() == ["huis", MISSIONS[0]["reward"]]
@@ -284,8 +295,8 @@ def test_looking_back_works_when_the_fuse_ended_it():
     one = game.mission("4.2", BOOK)
     _, _, house = game.play(one, one["players"]["mistake"])
     view = house.review()
-    assert view["from"] == (house.k - house.first - 2 * game.DAY) / 4 < 0                                   # the picture reaches back before the start
-    assert len(view["doc"]["past"]["P"]) == 2 * game.DAY and len(view["doc"]["outlook"]["battery"]["load_h"]) == 48
+    assert view["from"] == 0 and view["doc"]["n_past"] == len(house.rows) + 1 == len(view["doc"]["past"]["P"])
+    assert view["doc"]["window"]["hours"] == 72 and len(view["doc"]["energy"]["hist"]["grid"]) == len(house.rows)       # the hours after it stay empty
 
 
 def test_the_view_of_the_energy_has_its_numbers():
@@ -294,3 +305,71 @@ def test_the_view_of_the_energy_has_its_numbers():
     _, _, house = game.play(one, one["players"]["good"], unseen=False)
     now, then = ({n["name"]: n["inputs"] for n in doc["network"]["nodes"] if "inputs" in n} for doc in (house.files()["mpc.json"], house.review()["doc"]))
     assert len(now) > 3 and all("ventilatie" in v for v in now.values()) and then.keys() == now.keys() and then != now
+
+
+def test_heatmind_still_plays_as_it_was_kept():
+    """The first of the three days of 5.2, planned for real. When this fails HeatMind steers differently: `python -m bench.game --record`."""
+    one, kept, profile = game.mission("5.2", BOOK), best()["5.2"]["good"], "select.mpc_heating_profiel"
+    with game.R.sim_clock() as clk:
+        house = game.GameHouse(one)
+        house.unseen = True
+        house.begin(clk)
+        house.values = game.check_values(one, one["players"]["good"])
+        house.plan()
+        while len(house.rows) < game.DAY:
+            house.record()
+            house.quarter(clk)
+            assert len(house.rows) == game.DAY or house.controls[profile][0] == "Comfort"
+    assert house.controls[profile][0] == "Goedkoop"                                                                 # at midnight the next guests are told
+    now, was = house.guests(), kept["guests"][0]
+    assert now[0]["over"] and now[0]["happy"] and not any(g["over"] for g in now[1:])
+    assert now[0]["coldest"] == pytest.approx(was["coldest"], abs=.03) and now[0]["saved_eur"] == pytest.approx(was["saved_eur"], abs=.05)
+    assert max(abs(r[4] - r[5]) for r in house.rows) > 500 and max(abs(r[3]) for r in house.rows) < .5             # it shifts, the neighbours do not
+
+
+def test_heatmind_fills_the_car_as_far_as_it_is_told():
+    one = {**game.mission("5.1", BOOK), "days": 1}
+    _, _, house = game.play(one, {**one["players"]["good"], "car_pct": 75})
+    col = {k: [r[i] for r in house.rows] for i, k in enumerate(house.ROWS)}
+    before, charged = col["ev"][7 * 4 + 2], [h for h, w in zip(col["hour"], col["car"]) if w > 100]
+    assert 74.5 <= before <= 79 and charged and not set(charged) & {18, 19, 20}                              # one quarter at 11 kW is 3.7 %; not in the dear evening, as next door
+    assert max(col["bat"]) > 300 and min(col["bat"]) < -300
+
+
+def test_nobody_feels_the_cold_while_everybody_is_away():
+    house = game.GameHouse(game.mission("5.3", BOOK))
+    house.first, seen = game.HISTORY, []
+    for quarter in (7 * 4 + 3, 8 * 4, 40 * 4, 63 * 4 + 3, 64 * 4):
+        house.k = house.first + quarter + 1
+        seen.append(house.somebody(time.struct_time((2026, 1, 1, 10, 0, 0, 0, 1, 0))))
+    assert seen == [True, False, False, False, True]
+
+
+def test_choices_are_checked():
+    one = game.mission("5.2", BOOK)
+    assert game.check_values(one, {"profile_2": "Goedkoop"}) == {"profile_1": "Balans", "profile_2": "Goedkoop", "profile_3": "Balans"}
+    for bad in ("Warm", 1, None, ["Balans"]):
+        with pytest.raises(game.GameError):
+            game.check_values(one, {"profile_1": bad})
+
+
+def test_the_board_shows_the_whole_mission():
+    """What was lived grows from left to right over a window that stays where it is; weather, price and sun are there to the end."""
+    one = game.mission("4.2", BOOK)
+    with game.R.sim_clock() as clk:
+        house = game.GameHouse(one)
+        house.begin(clk)
+        house.values = game.check_values(one, one["players"]["good"])
+        house.plan()
+        for lived in (0, 90):
+            while len(house.rows) < lived:
+                house.record()
+                house.quarter(clk)
+            doc, rest = house.files()["mpc.json"], 3 * game.DAY - lived
+            begin = house.start + house.first * game.STEP_S
+            assert doc["window"] == {"t0": begin, "hours": 72, "measured": False} and doc["t_past0"] == begin and doc["t_now"] == begin + lived * game.STEP_S
+            assert {len(v) for v in doc["past"].values()} == {lived + 1} == {len(z["T"]) for z in doc["zones"] + doc["uncontrolled"]} == {doc["n_past"]}
+            assert {len(v) for v in doc["future"].values() if isinstance(v, list)} == {rest} and None not in doc["future"]["price"] + doc["future"]["pv"] + doc["future"]["P"]
+            assert set(doc["zones"][0]["T_plan"][1:]) == {None} and None not in doc["zones"][0]["sp_plan"]
+            assert doc["battery"]["plan_t0"] + 3600 * len(doc["battery"]["plan"]["grid_w"]) == begin + 72 * 3600
+            assert doc["past"]["P"][:lived] == [r[house.ROWS.index("hp")] for r in house.rows]

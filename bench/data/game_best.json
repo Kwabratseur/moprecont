@@ -1,0 +1,375 @@
+{
+ "what": "written by: python -m bench.game --record",
+ "missions": {
+  "5.1": {
+   "good": {
+    "values": {
+     "profile": "Comfort",
+     "battery_on": "on",
+     "car_on": "on",
+     "car_pct": 90.0
+    },
+    "score": {
+     "cost": 81.25,
+     "cost_ref": 98.193,
+     "owed": 11.282,
+     "saved_eur": 16.94,
+     "sold_kwh": 0.64,
+     "peak_kw": 17.28,
+     "peak_kw_ref": 13.23,
+     "short_kwh": 0.0,
+     "blown": 0,
+     "saved_pct": 17.25,
+     "dear_pct": -0.2,
+     "cold_h": 0.0,
+     "cold_h_ref": 0.0,
+     "coldest": -0.36,
+     "coldest_ref": -0.15
+    },
+    "guests": []
+   },
+   "mistake": {
+    "values": {
+     "profile": "Comfort",
+     "battery_on": "on",
+     "car_on": "on",
+     "car_pct": 70.0
+    },
+    "score": {
+     "cost": 77.944,
+     "cost_ref": 93.488,
+     "owed": 10.141,
+     "saved_eur": 15.54,
+     "sold_kwh": 2.59,
+     "peak_kw": 17.26,
+     "peak_kw_ref": 13.23,
+     "short_kwh": 11.7,
+     "blown": 0,
+     "saved_pct": 16.63,
+     "dear_pct": -0.2,
+     "cold_h": 0.0,
+     "cold_h_ref": 0.0,
+     "coldest": -0.36,
+     "coldest_ref": -0.15
+    },
+    "guests": []
+   },
+   "careful": {
+    "values": {
+     "profile": "Comfort",
+     "battery_on": "off",
+     "car_on": "on",
+     "car_pct": 90.0
+    },
+    "score": {
+     "cost": 86.395,
+     "cost_ref": 98.193,
+     "owed": 13.07,
+     "saved_eur": 11.8,
+     "sold_kwh": 0.0,
+     "peak_kw": 12.65,
+     "peak_kw_ref": 13.23,
+     "short_kwh": 0.0,
+     "blown": 0,
+     "saved_pct": 12.01,
+     "dear_pct": -3.6,
+     "cold_h": 0.0,
+     "cold_h_ref": 0.0,
+     "coldest": -0.34,
+     "coldest_ref": -0.15
+    },
+    "guests": []
+   },
+   "nothing": {
+    "values": {
+     "profile": "Comfort",
+     "battery_on": "off",
+     "car_on": "off",
+     "car_pct": 60
+    },
+    "score": {
+     "cost": 89.318,
+     "cost_ref": 91.125,
+     "owed": 1.185,
+     "saved_eur": 1.81,
+     "sold_kwh": 0.0,
+     "peak_kw": 13.31,
+     "peak_kw_ref": 13.23,
+     "short_kwh": 19.2,
+     "blown": 0,
+     "saved_pct": 1.98,
+     "dear_pct": -3.6,
+     "cold_h": 0.0,
+     "cold_h_ref": 0.0,
+     "coldest": -0.34,
+     "coldest_ref": -0.15
+    },
+    "guests": []
+   }
+  },
+  "5.2": {
+   "good": {
+    "values": {
+     "profile_1": "Comfort",
+     "profile_2": "Goedkoop",
+     "profile_3": "Balans"
+    },
+    "score": {
+     "cost": 40.846,
+     "cost_ref": 44.103,
+     "owed": -0.111,
+     "saved_eur": 3.26,
+     "sold_kwh": 0.0,
+     "happy": 3,
+     "guest_1": 1,
+     "guest_2": 1,
+     "guest_3": 1,
+     "saved_pct": 7.39,
+     "dear_pct": 4.8,
+     "cold_h": 22.5,
+     "cold_h_ref": 0.0,
+     "coldest": -0.8,
+     "coldest_ref": -0.15
+    },
+    "guests": [
+     {
+      "coldest": -0.34,
+      "saved_eur": 0.59,
+      "over": true,
+      "happy": true
+     },
+     {
+      "coldest": -0.8,
+      "saved_eur": 1.48,
+      "over": true,
+      "happy": true
+     },
+     {
+      "coldest": -0.68,
+      "saved_eur": 1.08,
+      "over": true,
+      "happy": true
+     }
+    ]
+   },
+   "mistake": {
+    "values": {
+     "profile_1": "Goedkoop",
+     "profile_2": "Comfort",
+     "profile_3": "Balans"
+    },
+    "score": {
+     "cost": 41.042,
+     "cost_ref": 44.103,
+     "owed": -0.227,
+     "saved_eur": 3.06,
+     "sold_kwh": 0.0,
+     "happy": 1,
+     "guest_1": 0,
+     "guest_2": 0,
+     "guest_3": 1,
+     "saved_pct": 6.94,
+     "dear_pct": 1.5,
+     "cold_h": 22.5,
+     "cold_h_ref": 0.0,
+     "coldest": -0.83,
+     "coldest_ref": -0.15
+    },
+    "guests": [
+     {
+      "coldest": -0.83,
+      "saved_eur": 1.14,
+      "over": true,
+      "happy": false
+     },
+     {
+      "coldest": -0.37,
+      "saved_eur": 0.43,
+      "over": true,
+      "happy": false
+     },
+     {
+      "coldest": -0.66,
+      "saved_eur": 1.26,
+      "over": true,
+      "happy": true
+     }
+    ]
+   },
+   "careful": {
+    "values": {
+     "profile_1": "Comfort",
+     "profile_2": "Balans",
+     "profile_3": "Balans"
+    },
+    "score": {
+     "cost": 41.18,
+     "cost_ref": 44.103,
+     "owed": -0.165,
+     "saved_eur": 2.92,
+     "sold_kwh": 0.0,
+     "happy": 2,
+     "guest_1": 1,
+     "guest_2": 0,
+     "guest_3": 1,
+     "saved_pct": 6.63,
+     "dear_pct": 3.1,
+     "cold_h": 14.25,
+     "cold_h_ref": 0.0,
+     "coldest": -0.67,
+     "coldest_ref": -0.15
+    },
+    "guests": [
+     {
+      "coldest": -0.34,
+      "saved_eur": 0.59,
+      "over": true,
+      "happy": true
+     },
+     {
+      "coldest": -0.67,
+      "saved_eur": 0.95,
+      "over": true,
+      "happy": false
+     },
+     {
+      "coldest": -0.67,
+      "saved_eur": 1.23,
+      "over": true,
+      "happy": true
+     }
+    ]
+   },
+   "nothing": {
+    "values": {
+     "profile_1": "Balans",
+     "profile_2": "Balans",
+     "profile_3": "Balans"
+    },
+    "score": {
+     "cost": 40.992,
+     "cost_ref": 44.103,
+     "owed": -0.167,
+     "saved_eur": 3.11,
+     "sold_kwh": 0.0,
+     "happy": 1,
+     "guest_1": 0,
+     "guest_2": 0,
+     "guest_3": 1,
+     "saved_pct": 7.06,
+     "dear_pct": 3.4,
+     "cold_h": 19.5,
+     "cold_h_ref": 0.0,
+     "coldest": -0.71,
+     "coldest_ref": -0.15
+    },
+    "guests": [
+     {
+      "coldest": -0.71,
+      "saved_eur": 0.93,
+      "over": true,
+      "happy": false
+     },
+     {
+      "coldest": -0.65,
+      "saved_eur": 0.85,
+      "over": true,
+      "happy": false
+     },
+     {
+      "coldest": -0.68,
+      "saved_eur": 1.17,
+      "over": true,
+      "happy": true
+     }
+    ]
+   }
+  },
+  "5.3": {
+   "good": {
+    "values": {
+     "profile": "Balans",
+     "away_h": 46.0,
+     "away_k": 5.0
+    },
+    "score": {
+     "cost": 44.101,
+     "cost_ref": 47.382,
+     "owed": 2.556,
+     "saved_eur": 3.28,
+     "sold_kwh": 0.26,
+     "saved_pct": 6.92,
+     "dear_pct": 7.8,
+     "cold_h": 2.25,
+     "cold_h_ref": 1.25,
+     "coldest": -0.68,
+     "coldest_ref": -0.75
+    },
+    "guests": []
+   },
+   "mistake": {
+    "values": {
+     "profile": "Balans",
+     "away_h": 56.0,
+     "away_k": 5.0
+    },
+    "score": {
+     "cost": 42.65,
+     "cost_ref": 47.382,
+     "owed": 4.667,
+     "saved_eur": 4.73,
+     "sold_kwh": 0.26,
+     "saved_pct": 9.99,
+     "dear_pct": 16.2,
+     "cold_h": 8.0,
+     "cold_h_ref": 1.25,
+     "coldest": -2.75,
+     "coldest_ref": -0.75
+    },
+    "guests": []
+   },
+   "careful": {
+    "values": {
+     "profile": "Balans",
+     "away_h": 40.0,
+     "away_k": 5.0
+    },
+    "score": {
+     "cost": 44.354,
+     "cost_ref": 47.382,
+     "owed": 1.916,
+     "saved_eur": 3.03,
+     "sold_kwh": 0.26,
+     "saved_pct": 6.39,
+     "dear_pct": 13.9,
+     "cold_h": 2.25,
+     "cold_h_ref": 1.25,
+     "coldest": -0.68,
+     "coldest_ref": -0.75
+    },
+    "guests": []
+   },
+   "nothing": {
+    "values": {
+     "profile": "Balans",
+     "away_h": 0,
+     "away_k": 5
+    },
+    "score": {
+     "cost": 45.191,
+     "cost_ref": 47.382,
+     "owed": -0.464,
+     "saved_eur": 2.19,
+     "sold_kwh": 0.0,
+     "saved_pct": 4.62,
+     "dear_pct": 0.1,
+     "cold_h": 1.75,
+     "cold_h_ref": 1.25,
+     "coldest": -0.7,
+     "coldest_ref": -0.75
+    },
+    "guests": []
+   }
+  }
+ }
+}
