@@ -40,6 +40,7 @@ from . import fitdata as fitdata_mod
 from . import fitpipe as fitpipe_mod
 from . import network as net_mod
 from . import ring as ring_mod
+from . import sources as src_mod
 from . import week as week_mod
 
 _LOGGER = logging.getLogger(__name__)
@@ -178,6 +179,8 @@ class EngineCore:
         self.cfg = cfg
         # configure the vendored core now: _forecast_inputs sizes Iz with mc.NZ, so the
         # topology must be set before the first run_cycle (not only inside run_shadow_plan)
+        self._counter = []              # the last hours of the energy meter of the heat source, [(time, reading)]
+        self._source_now = None         # what the heat source does now (_read_source)
         self._p, self._plant = plan_mod.build_model(self.house, self.floor_envelope, self.calibration)
         self._est = None
         self._last_plan = None          # plan pieces of the last cycle, for the hourly pareto
@@ -216,7 +219,25 @@ class EngineCore:
                      "master_writes": {}, "master_override": 0.0, "master_last_write": 0.0,
                      "outlook": None, "outlook_t": 0.0}
 
+    @property
+    def _plant(self):
+        return self.__dict__.get("_plant_dict")
+
+    @_plant.setter
+    def _plant(self, plant):
+        """Every plant that comes in (fitted, stored, restored) gets what the kind of heat source fixes."""
+        self._plant_dict = src_mod.plant_for(plant, getattr(self, "cfg", None))
+
     # ------------------------------------------------------------------ host hooks
+    def _with_units(self, cfg):
+        """cfg with the units of the sensors that come in more than one (kW or W, m³ or kWh, EUR per m³)."""
+        units = dict((cfg or {}).get("units") or {})
+        for e in [cfg.get(k) for k in ("source_meter", "hp_power", "hp_capacity_kw", "price_gas")] + entity_list(cfg.get("internal_gains")):
+            u = self._get(e, "unit_of_measurement") if e else None
+            if u:
+                units[e] = u
+        return {**cfg, "units": units} if units else cfg
+
     def _effective_cfg(self):
         """The live configuration (the host merges its stored data and options). Default: self.cfg."""
         return self.cfg
@@ -311,9 +332,19 @@ class EngineCore:
             vals[key] = v
         if vals.get("sup") is None and vals.get("outlet") is not None:
             vals["sup"] = vals["outlet"]
-        q, pw = vals.pop("Qhp", None), vals.get("P")
-        if q is not None and pw is not None and pw > 150:
-            c = q * 1000.0 / pw
+        now_ = self._read_source(self._get, self.cfg or self._effective_cfg(), now)
+        vals.pop("Qhp", None)
+        q, pw = now_["Qhp"], now_["P"]
+        if "P" in vals or pw is not None:
+            vals["P"] = pw
+        if now_["F"] is not None:
+            vals["F"] = round(now_["F"])
+        elif src_mod.burns(self.cfg) and (self._source_now or {}).get("in_w") is not None:
+            vals["F"] = self._source_now["in_w"]      # no meter: what the heat it gives must have cost
+        if (self._source_now or {}).get("heat_w") is not None:
+            vals["Qh"] = round(self._source_now["heat_w"])
+        if q is not None and pw is not None and pw > 150 and src_mod.space(self.cfg)["type"] == "heat_pump":
+            c = q / pw
             vals["cop"] = round(c, 2) if 0.8 < c < 9 else None
         for key, v in {**vals, **(extra or {})}.items():
             ring_mod.append(ring, key, t, v, now=now)
@@ -339,31 +370,91 @@ class EngineCore:
             out[r["id"]] = hf_mod.zone_temp(r, get, t_out, srcs.get(r["id"]) or srcs.get(r["name"]),
                                             fits.get(r["id"]))
         return out
-    @staticmethod
-    def _hp_runs(f, cfg, unknown=True):
-        """Is the heat pump running: the compressor frequency when there is one, else the electric power."""
-        comp, power = f(cfg.get("hp_compressor")), f(cfg.get("hp_power"))
-        if comp is not None:
-            return comp > 5
-        return unknown if power is None else power > float(cfg.get("hp_running_w") or 300.0)
+    def _read_source(self, get, cfg, now=None):
+        """What the sensors of the heat source say now, in W (None = no such sensor or no value): Qhp heat, F gas or
+        heat that goes in, P electricity, level (%), burn (0/1), comp (Hz)."""
+        num = lambda e: _numv(get(e)) if e else None
+        unit = lambda e: get(e, "unit_of_measurement") or src_mod.unit_of(cfg, e)
+        meter, metered = cfg.get("source_meter"), None
+        raw = num(meter)
+        if raw is not None:
+            what, per = src_mod.meter_kind(cfg, unit(meter))
+            if what == "power":
+                metered = max(raw * per, 0.0)
+            elif what == "total":
+                now, seen = time.time() if now is None else now, self._counter
+                if not seen or seen[-1][1] != raw:
+                    seen.append((now, raw))
+                    self._counter = seen = [p for p in seen if p[0] > now - 6 * 3600]
+                kwh = src_mod.counter_now(seen, now)
+                metered = None if kwh is None else kwh * per * 1000.0
+        on = get(cfg.get("source_on")) if cfg.get("source_on") else None
+        if on is not None:
+            on = week_mod._burn_map((0, on, {"hvac_action": get(cfg["source_on"], "hvac_action")}))
+        fuel, power, heat = src_mod.burns(cfg), cfg.get("hp_power"), cfg.get("hp_capacity_kw")
+        return {"Qhp": src_mod.watts(num(heat), unit(heat), 1000.0) if heat else None, "F": metered if fuel else None,
+                "P": src_mod.watts(num(power), unit(power)) if power else None if fuel else metered,
+                "level": num(cfg.get("source_level")), "burn": on, "comp": num(cfg.get("hp_compressor"))}
+
+    def _source_runs(self, get, cfg, unknown=True):
+        """Is the heat source running; ``unknown`` when nothing tells."""
+        runs = src_mod.running(cfg, self._read_source(get, cfg))
+        return unknown if runs is None else runs
+
+    def _asks(self, get):
+        """How much the rooms ask for heat now (0..1, by the size of their radiators), None without a thermostat that tells."""
+        ua = np.asarray((self._plant or {}).get("UA") or [], float)
+        got = []
+        for z, size in zip(self.house.get("zones", []), ua):
+            e = z.get("climate")
+            v = src_mod.calls_for_heat({"hvac_action": get(e, "hvac_action")}, get(e)) if e else None
+            if v is None and e:
+                t, sp = _numv(get(e, "current_temperature")), _numv(get(e, "temperature"))
+                v = None if t is None or sp is None else float(src_mod.demand(t, sp))
+            if v is not None:
+                got.append((v, size))
+        return sum(v * s for v, s in got) / max(ua.sum(), 1e-9) if got else None
+
+    def _taps(self, get, cfg, runs):
+        """A boiler without a tank that runs while no room asks for heat makes hot water."""
+        return bool(runs and not cfg.get("dhw") and src_mod.shares_tap(cfg) and (self._asks(get) or 0.0) < 0.05)
 
     def _makes_hot_water(self, cfg):
         """Is the tank being warmed now: from the temperatures, and where they do not tell from the hot-water signal."""
         says = self._sstate(cfg.get("dhw")) if cfg.get("dhw") else None
         says = None if says in (None, "", "unknown", "unavailable") else says == "on"
         tank = cfg.get("dhw_tank") or ((cfg.get("extras") or {}).get("boiler") or {}).get("tank")
-        return tap_mod.making_hot_water(self._track.get("tap_signal"), says, self._hp_runs(self._snum, cfg), time.time(),
-                                        self._snum(cfg.get("hp_outlet")), self._snum(tank))
+        runs = self._source_runs(self._get, cfg)
+        return tap_mod.making_hot_water(self._track.get("tap_signal"), says, runs, time.time(),
+                                        self._snum(cfg.get("hp_outlet")), self._snum(tank)) or self._taps(self._get, cfg, runs)
 
-    def _heat_now(self, f, t_out, out_t, running):
-        """Heat the heat pump makes now (W): its own figure, else from its power; None without either."""
+    def _heat_now(self, get, t_out, out_t):
+        """Heat the source makes now (W), by the best method that has a value (sources.methods), the same as the nightly
+        fit used. None when nothing tells; then the thermostats count, unless the water temperature says more."""
         cfg = self.cfg
-        if cfg.get("hp_capacity_kw") and f(cfg.get("hp_capacity_kw")) is not None:
-            return f(cfg.get("hp_capacity_kw")) * 1000.0 if running else 0.0
-        if f(cfg.get("hp_power")) is not None and t_out is not None:
-            return max(f(cfg.get("hp_power")) - float(self._plant.get("standby", 50.0)), 0.0) * \
-                float(plan_mod.mc.cop(self._plant, np.array([out_t if out_t is not None else 35.0]), np.array([t_out]))[0])
-        return None
+        vals = self._read_source(get, cfg)
+        runs, heat, how = src_mod.running(cfg, vals), None, None
+        for m in src_mod.methods(cfg):
+            if m == "nominal":
+                asks = self._asks(get) if out_t is None else None
+                heat, how = (None, None) if asks is None else (src_mod.heat_w(m, cfg, {"share": asks}), m)
+                break
+            if vals[src_mod.READS[m]] is None or m == "electric" and t_out is None:
+                continue
+            cop = 1.0
+            if m == "electric":
+                cop = float(plan_mod.mc.cop(self._plant, np.array([out_t if out_t is not None else 35.0]), np.array([t_out]))[0])
+            heat, how = float(src_mod.heat_w(m, cfg, vals, cop, float(self._plant.get("standby", 50.0)))), m
+            if m == "thermal" and runs is False:
+                heat = 0.0
+            break
+        fuel = src_mod.burns(cfg)
+        goes_in = vals["F"] if fuel else vals["P"]
+        if goes_in is None and fuel and heat is not None:
+            goes_in = heat / float(src_mod.space(cfg)["eta"] or 1.0)      # not metered: what this heat takes
+        self._source_now = {"heat_w": None if heat is None else int(round(float(heat))), "in_w": None if goes_in is None else int(round(float(goes_in))),
+                            "running": runs if runs is not None else None if heat is None else bool(heat > src_mod.BURNING_W), "known_by": how}
+        return heat
 
     def _lasting_rest(self, now):
         """Mean of what the heat balance left over in the last 24 hours (W), without the heat the house took up or gave off
@@ -387,8 +478,8 @@ class EngineCore:
     def _heat_told(self, cfg, t_out, out_t, t_room, hot_water):
         """Heat for the rooms, mean of the last hour (W): the pipes and radiators spread the bursts of the heat pump, and the
         nightly fit learned the house from the same hourly means. None when nobody measures the heat pump."""
-        now, f = time.time(), self._snum
-        q = self._heat_now(f, t_out, out_t, self._hp_runs(f, cfg))
+        now = time.time()
+        q = self._heat_now(self._get, t_out, out_t)
         if q is None:
             return None
         if hot_water or (None not in (out_t, t_room) and out_t < t_room - 1.0):
@@ -417,19 +508,20 @@ class EngineCore:
         att = entity_list(cfg.get("t_attic") or (cfg.get("house") or {}).get("attic"))
         t_att = f(att[0]) if att else None
         # heat pump: thermal output while running and not loading the boiler
-        running = self._hp_runs(f, cfg)
+        running = self._source_runs(get, cfg)
         out_t, sup = f(cfg.get("hp_outlet")), f(cfg.get("supply_setpoint"))
         says = get(cfg.get("dhw")) if cfg.get("dhw") else None
         says = None if says is None else says == "on"
         tank_e = cfg.get("dhw_tank") or ((cfg.get("extras") or {}).get("boiler") or {}).get("tank")
         t_tank, tap = f(tank_e), self._track.setdefault("tap_signal", {})
-        if self._hp_runs(f, cfg, None) is not None and tap_mod.follow(tap, time.time(), running, says, out_t, t_tank):
+        if self._source_runs(get, cfg, None) is not None and tap_mod.follow(tap, time.time(), running, says, out_t, t_tank):
             self._track.pop("heating_water", None)       # what was learned with the signal the wrong way round is no good
             self._cv_memory.clear()
         dhw = tap_mod.making_hot_water(tap, says, running, time.time(), out_t, t_tank)
         if t_tank is None and None not in (out_t, sup) and running and out_t - sup > 8.0:
             dhw = True                                   # no tank to look at: much hotter than asked for is for the tap
-        q = self._heat_now(f, t_out, out_t, running)
+        dhw = dhw or self._taps(get, cfg, running)
+        q = self._heat_now(get, t_out, out_t)
         measured, q = q is not None, q or 0.0
         # Heat into the rooms comes from the emitters, not straight from the heat pump: with a buffer
         # (inline vessel) the pump can charge the CV water for an hour and the rooms draw on it for
@@ -452,7 +544,7 @@ class EngineCore:
         if delivered is None:
             delivered = self._emitter_heat(get, temps, out_t)
         heating = hp_q if delivered is None else delivered
-        el = sum((f(e) or 0.0) for e in entity_list(cfg.get("internal_gains")))
+        el = sum((src_mod.appliance_w(f(e), get(e, "unit_of_measurement")) or 0.0) for e in entity_list(cfg.get("internal_gains")))
         el = fitdata_mod.cap_internal(el, fitdata_mod.internal_max(cfg))
         s_meas = f(cfg.get("solar_gain"))
         if s_meas is None:
@@ -472,8 +564,9 @@ class EngineCore:
                              qv=f(cfg.get("ventilation")) or 0.0,
                              gains={"heating": heating, "water": max(heating - hp_q, 0.0), "dhw": q if dhw else 0.0, "electric": el,
                                     "solar": solar, "people": people},
-                             sources=self._temp_sources)
+                             sources=self._temp_sources, source=src_mod.NAMES[src_mod.space(cfg)["type"]])
         if res is not None:
+            res["source"] = dict(self._source_now or {}, type=src_mod.space(cfg)["type"], tap=bool(dhw))
             self._rest = [r for r in self._rest if now - 900.0 <= r[0] <= now] + [(now, float(res["storage"]))]
             lost = el * max(1.0 - float(np.atleast_1d(self._p["kI"])[0]), 0.0)
             res.update({k: round(float(v), 1) for k, v in hf_mod.split_rest(res["storage"], self._lasting_rest(now), lost).items()})
@@ -764,23 +857,21 @@ class EngineCore:
             if fe:
                 fv = get(fe)
                 flowing = not (fv == "off" or (_numv(fv) is not None and _numv(fv) <= 0))
-            comp = _num(self._st(cfg.get("hp_compressor"))) if cfg.get("hp_compressor") else None
-            if comp is None and cfg.get("hp_power"):
-                pw = _num(self._st(cfg.get("hp_power")))
-                comp = None if pw is None else (30.0 if pw > float(cfg.get("hp_running_w") or 300.0) else 0.0)
+            runs = self._source_runs(get, cfg, None)
             ua = np.asarray(self._plant.get("UA") or [], float)
             q = np.zeros(mc.NZ)
             valve = np.zeros(mc.NC)
             for i, z in enumerate(self.house.get("zones", [])[:mc.NC]):
-                act = get(z.get("climate"), "hvac_action") if z.get("climate") else None
-                valve[i] = (act == "heating") if act is not None else (tw > tz[i])
+                e = z.get("climate")
+                says = src_mod.calls_for_heat({"hvac_action": get(e, "hvac_action")}, get(e)) if e else None
+                valve[i] = says if says is not None else (tw > tz[i])
             made = self._heat_told(cfg, float(t_out), out_t, float(np.mean(tz)), hot_water) if len(ua) == mc.NC else None
             if made is not None:
                 q = mc.split_heat(self._plant, [max(made - float(self._plant.get("q_loss", 0.0)), 0.0)], [tw], [tz], [valve])[0]
             elif flowing and not hot_water:
                 n = min(len(ua), mc.NC)
                 q[:n] = valve[:n] * ua[:n] * np.maximum(tw - tz[:n], 0.0)
-                water = valve.any() or (comp is not None and comp > 5)
+                water = valve.any() or bool(runs)
                 q[mc.NC:] = mc.passive_heat(self._plant, np.array(tw), tz[mc.NC:], 1.0 if water else 0.0)
             first = lambda k, d=0.0: float(np.asarray(inp[k])[0]) if inp is not None and inp.get(k) is not None \
                 and len(inp[k]) else d
@@ -829,8 +920,9 @@ class EngineCore:
             tz = temps.get(z.get("id"))
             if tz is None:
                 continue
-            act = get(z.get("climate"), "hvac_action") if z.get("climate") else None
-            if act is not None and act != "heating":
+            e = z.get("climate")
+            says = src_mod.calls_for_heat({"hvac_action": get(e, "hvac_action")}, get(e)) if e else None
+            if says is not None and says < 0.5:
                 continue
             total += float(ua[i]) * max(tw - float(tz), 0.0)
         return total
@@ -1070,7 +1162,7 @@ class EngineCore:
         # the building model was fitted on (solar_gain); 1.0 until the first fit measured it
         solar_series = plan_mod.mc.solar_gain_forecast(self._sun_plant(cfg), grid, solar_series)
         # internal gains: the sum of the configured sensors (one entity or a list)
-        internal = sum((_num(self._st(e)) or 0.0) for e in entity_list(cfg.get("internal_gains")))
+        internal = sum((src_mod.appliance_w(_num(self._st(e)), self._get(e, "unit_of_measurement")) or 0.0) for e in entity_list(cfg.get("internal_gains")))
         internal = fitdata_mod.cap_internal(internal, fitdata_mod.internal_max(cfg))
         # sensors with a forecast attribute (HAEO load outputs, HAFO forecasts): a series per step
         try:
@@ -1092,9 +1184,15 @@ class EngineCore:
         # of the electricity price (the bench uses 0.5)
         gas_e = cfg.get("price_gas")
         gst = self._st(gas_e) if gas_e else None
-        gas_series = fc.price_to_series(gst.attributes if gst else {}, grid, default=float("nan"))
+        # its forecast, else the price it shows now; in EUR per kWh, whatever unit it comes in
+        gas_series = fc.price_to_series(gst.attributes if gst else {}, grid, default=_num(gst) if _num(gst) is not None else float("nan"))
+        gas_series = gas_series * src_mod.price_per_kwh((gst.attributes.get("unit_of_measurement") if gst else None)
+                                                        or src_mod.unit_of(cfg, gas_e), cfg)
+        self._fuel_price = "sensor"
         if not np.isfinite(gas_series).any():
-            gas_series = price_series * float(cfg.get("price_gas_ratio", 0.5))
+            fixed = src_mod.fixed_price(cfg)
+            self._fuel_price = "fixed" if cfg.get("fuel_price") else "ratio" if fixed is None else "assumed"
+            gas_series = price_series * float(cfg.get("price_gas_ratio", 0.5)) if fixed is None else np.full(len(price_series), fixed)
         inp["price_gas"] = gas_series
         inp["Qv"] = self.ventilation_forecast(grid, ventilation)
         sh = self.shower_forecast(grid)
@@ -1227,6 +1325,7 @@ class EngineCore:
             self._act["cycle_s"] = round(time.time() - t_cycle, 1)
     def _run_cycle(self) -> dict:
         cfg = self._effective_cfg()
+        self._plant = self._plant               # the kind of heat source can have been changed in the settings
         # explicit None checks: 0.0 °C outside or a price of exactly 0 are real values
         t_out = _num(self._st(cfg.get("t_out")))
         if t_out is None and cfg.get("t_out_fallback"):
@@ -1593,6 +1692,19 @@ class EngineCore:
                 a = float(np.polyfit(b, sv, 1)[0])
                 return float(min(1.5, max(0.3, a))), len(tr)
         return 1.0, len(tr)
+
+    def _export_series(self, cfg, grid, buy):
+        """What a kWh of own solar earns when it is not used, per step of the plan: the same feed-in price the battery
+        and the outlook count with."""
+        info = getattr(self, "_sell_info", None)
+        try:
+            out = np.asarray(self._sell_series(cfg, grid, buy=buy), float)
+        except Exception:   # noqa: BLE001 - a price entity that says something odd: the fixed price
+            out = None
+        self._sell_info = info
+        fixed = _numv(cfg.get("feed_in_price"))
+        fixed = float(cfg.get("export_price", 0.05)) if fixed is None else fixed
+        return np.full(len(grid), fixed) if out is None or len(out) != len(grid) else np.where(np.isfinite(out), out, fixed)
 
     def _sell_series(self, cfg, grid, buy=None):
         """Sell price per step. A feed-in entity with a forecast of its own is used as it is. With only a
@@ -1989,7 +2101,7 @@ class EngineCore:
 
     def _house_parts(self, cfg):
         """Heat pump and car power now (W, 0 when not configured)."""
-        hp = self._kw_aware(cfg.get("hp_power")) or 0.0
+        hp = self._read_source(self._get, cfg)["P"] or 0.0
         evc = (cfg.get("extras") or {}).get("ev") or {}
         # measured car power: the device form's "power" first, then the legacy "entity" / "plan"
         ev = self._kw_aware(evc.get("power") or evc.get("entity") or evc.get("plan")) or 0.0
@@ -2236,14 +2348,13 @@ class EngineCore:
             ctx = crit_mod.build_ctx(mc, grid, sp_base, inp, price_s, cr, trm, nmin, band_zone=band_zone,
                                      pv=None if pv is None else np.asarray(pv, float)[:n],
                                      base_load=float(self._base_series(cfg, [time.time()])[0]),
-                                     export=float(cfg.get("export_price", 0.05)),
+                                     export=self._export_series(cfg, grid, price_s),
                                      cooled=bool(cool_mod.merge_cooling((cfg.get("extras") or {}).get("cooling"))
                                                  or split_mod.merge_split((cfg.get("extras") or {}).get("split"))))
             if inp.get("price_gas") is not None:
                 ctx["price_gas"] = np.asarray(inp["price_gas"], float)[:n]
             # heat source per end-use (#27): gas, district heat or a resistive element price the
             # delivered heat over their efficiency; a heat pump keeps the COP path
-            from . import sources as src_mod
             ctx.update(src_mod.space_ctx(cfg, price_gas=ctx.get("price_gas"),
                                          price_el=np.asarray(inp["price"], float)[:n] if inp.get("price") is not None else None,
                                          q_loss_w=float((self._plant or {}).get("q_loss", 250.0))))
@@ -2470,7 +2581,8 @@ class EngineCore:
         try:
             if ser.get("Tw") and inp is not None and inp.get("T_o") is not None:
                 c = mc.cop(self._plant, np.asarray(ser["Tw"], float), np.asarray(inp["T_o"][:n], float))
-                ser["cop"] = [round(float(v), 2) for v in c]
+                if src_mod.space(self.cfg)["type"] == "heat_pump":
+                    ser["cop"] = [round(float(v), 2) for v in c]
         except Exception:
             pass
         if inp is not None and inp.get("Qv") is not None:
@@ -2521,7 +2633,7 @@ class EngineCore:
         fit = self.last_fit or {}
         sc = fit.get("score") or (self._track.get("fit_val") or {})
         info = dict(fit.get("plant_info") or (self._track.get("fit_last") or {}).get("plant_info")
-                    or {"skipped": "nog geen fit met warmtepompdata",
+                    or {"skipped": "nog geen fit met gemeten warmte",
                         "heat_source": fitdata_mod.heat_source(self.cfg, self._week)})
         try:
             if self._p is not None:
@@ -2566,6 +2678,8 @@ class EngineCore:
         res = (out.get("plan") or {}).get("res") or {}
         if res.get("P") is not None and len(res["P"]):
             vals["P_plan"] = round(float(res["P"][0]), 0)
+        if res.get("F") is not None and len(res["F"]):
+            vals["F_plan"] = round(float(res["F"][0]), 0)
         if res.get("Tw") is not None and len(res["Tw"]) and inp is not None and inp.get("T_o") is not None:
             try:
                 vals["cop_pred"] = round(float(mc.cop(self._plant, np.asarray(res["Tw"][:1], float),
@@ -3044,7 +3158,7 @@ class EngineCore:
                "sp_base": np.asarray(lp["sp_base"], float)[0], "sup_base": float(np.asarray(lp["sup_base"])[-1]),
                "T_o": np.asarray(inp7["T_o"], float), "no_fc": no_fc,
                "att_off": np.asarray(inp7["T_att"], float) - np.asarray(inp7["T_o"], float),
-               "I": I, "Qv": Qv, "price": np.asarray(inp7["price"], float),
+               "I": I, "Qv": Qv, "price": np.asarray(inp7["price"], float), "price_fuel": inp7.get("price_gas"),
                "price_lo": None if band is None else band[1], "price_hi": None if band is None else band[2],
                "price_known": None if band is None else band[3],
                "pv50": None if pv is None else pv[0], "pv10": None if pv is None else pv[1],
@@ -3122,6 +3236,9 @@ class EngineCore:
             return st.attributes.get(attribute) if attribute else st.state
         out = live_mod.build_live(cfg, self.house.get("zones", []), get_state, marker_on,
                                   next_cycle_in_s=next_cycle_in_s, track=self._track)
+        if isinstance(out, dict):
+            out["hp_power_w"] = self._read_source(get_state, cfg)["P"]        # electricity of the source, from whichever sensor
+            out["source"] = {**(self._source_now or {}), "type": src_mod.space(cfg)["type"]}
         try:
             if isinstance(out, dict):
                 out["energy"] = self.energy_live(cfg)
@@ -3154,7 +3271,8 @@ class EngineCore:
         act["water_prev"] = [now, cur]
         boiler = ex.get("boiler") or cfg.get("boiler") or {}
         tank = self._snum(wcfg.get("tank") or boiler.get("tank") or cfg.get("dhw_tank"))
-        hp_w = self._snum(cfg.get("hp_power"))
+        now_ = self._read_source(self._get, cfg)
+        hp_w = now_["F"] if src_mod.burns(cfg) else now_["P"]
         dflag = self._makes_hot_water(cfg)
         hist = act.setdefault("water_hist", [])
         water_mod.add_sample(hist, now, l, tank, hp_w, dflag)
@@ -3514,7 +3632,6 @@ class EngineCore:
             if price_series is None:
                 _p = self._snum(cfg.get("price"))
                 price_series = np.full(len(grid), 0.30 if _p is None else _p)
-            from . import sources as src_mod
             price_series, bcfg2 = src_mod.dhw_settings(cfg, bcfg2, price_series, (inp or {}).get("price_gas"))
             plan = dhw_mod.boiler_plan(grid, price_series, bcfg2, until)
             prof = dhw_mod.tank_profile(self._week)
@@ -3847,6 +3964,6 @@ class EngineCore:
                           "val_new": r3(res["new"]), "val_old": r3(res["old"]),
                           "cl_new": r3(res["cl_new"]), "cl_old": r3(res["cl_old"]), "plant_info": pinfo}
         if pinfo.get("usable", 31) <= 30 and "skipped" not in pinfo:
-            self.event("Warmtepompfit overgeslagen, te weinig bruikbare kwartieren: " +
+            self.event("Fit van de warmtebron overgeslagen, te weinig bruikbare kwartieren: " +
                        ", ".join(f"{k} {v}" for k, v in pinfo.items()
                                  if k in ("steps", "heat_on", "no_tapwater", "outlet_known", "supply_sp_known", "usable")))

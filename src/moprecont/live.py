@@ -9,6 +9,8 @@ Pure python: the engine/coordinator feeds a state accessor in.
 import math
 import time
 
+from . import sources as src_mod
+
 
 def _num(v):
     try:
@@ -44,7 +46,8 @@ def build_live(cfg, zones, get_state, marker_on, next_cycle_in_s=None, track=Non
         "marker": bool(marker_on),
         "t_out": None if t_out is None else round(t_out, 1),
         "price": _num(get_state(cfg.get("price"))) if cfg.get("price") else None,
-        "hp_power_w": _num(get_state(cfg.get("hp_power"))) if cfg.get("hp_power") else None,
+        "hp_power_w": src_mod.watts(_num(get_state(cfg.get("hp_power"))), get_state(cfg.get("hp_power"), attribute="unit_of_measurement"))
+        if cfg.get("hp_power") else None,
         "next_cycle_in_s": None if next_cycle_in_s is None else int(next_cycle_in_s),
         "zones": {},
         "fallback": None,
@@ -99,10 +102,10 @@ def build_live(cfg, zones, get_state, marker_on, next_cycle_in_s=None, track=Non
         live["ev_w"] = _num(get_state(ev_pow))
     if evc.get("soc"):
         live["ev_soc"] = _num(get_state(evc["soc"]))
-    if cfg.get("hp_capacity_kw") and live.get("hp_power_w"):
-        q = _num(get_state(cfg["hp_capacity_kw"]))
+    if cfg.get("hp_capacity_kw") and live.get("hp_power_w") and src_mod.space(cfg)["type"] == "heat_pump":
+        q = src_mod.watts(_num(get_state(cfg["hp_capacity_kw"])), get_state(cfg["hp_capacity_kw"], attribute="unit_of_measurement"), 1000.0)
         if q is not None and live["hp_power_w"] > 150:
-            c = q * 1000.0 / live["hp_power_w"]
+            c = q / live["hp_power_w"]
             live["cop"] = round(c, 2) if 0.8 < c < 9 else None
     bat = cfg.get("battery_soc")
     if bat:

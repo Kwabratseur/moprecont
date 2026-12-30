@@ -57,7 +57,7 @@ def test_engine_measures_house_and_base():
     eng = types.SimpleNamespace(_track={}, _st=lambda e: st.get(e))
     eng._snum = lambda e: (st.get(e).state if st.get(e) else None)
     for name in ("_grid_w", "_battery_actual_w", "_house_now_w", "_house_load", "_base_series",
-                 "_kw_aware", "_house_parts", "_energy_block", "_energy_flows_now", "energy_live"):
+                 "_kw_aware", "_house_parts", "_read_source", "_get", "_energy_block", "_energy_flows_now", "energy_live"):
         setattr(eng, name, types.MethodType(getattr(EngineCore, name), eng))
     cfg = {"grid_power": "sensor.p1_in", "grid_export": "sensor.p1_out", "battery_actual": "sensor.bat",
            "hp_power": "sensor.hp", "extras": {"battery": {"charge_positive": False}, "ev": {"power": "sensor.ev"}}}

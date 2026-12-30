@@ -81,10 +81,11 @@ def fit_wall(T_room, T_box, T_out, min_n=200):
 
 
 def compute(mc, p, rooms, temps, t_out, t_att=None, Tm=None, qv=0.0, gains=None, sources=None,
-            plant=None, hour=12):
+            plant=None, hour=12, source="Warmtepomp"):
     """The heat balance (W) on the model's conductances. Keys match the house page contract.
 
     rooms: model order (id, name); temps: {room id: °C}; Tm: mass-node temperatures (estimator) or None.
+    source: what the heat source is called (sources.system).
     gains: {"heating", "water", "dhw", "electric", "solar", "people"} in W; "water" is the part of "heating" that
     comes out of the heating water and not straight from the heat pump.
     """
@@ -135,7 +136,7 @@ def compute(mc, p, rooms, temps, t_out, t_att=None, Tm=None, qv=0.0, gains=None,
             "model_h": r(float(mc.model_h(p)), 1), "basis": "gefit RC-model",
             "t_sources": {k: v[0] for k, v in srcs.items()},
             "sources": [{"name": n, "w": r(max(v, 0.0), 1)} for n, v in
-                        (("Warmtepomp", g_heat - g_water), ("Verwarmingswater", g_water), ("Elektriciteit binnen", g_el), ("Zon door ramen", g_sun),
+                        ((source, g_heat - g_water), ("Verwarmingswater", g_water), ("Elektriciteit binnen", g_el), ("Zon door ramen", g_sun),
                          ("Mensen", g_ppl))],
             "sinks": [{"name": n, "w": r(max(v, 0.0), 1)} for n, v in
                       (("Gevel en ramen", walls), ("Dak", roof), ("Vloer / kruipruimte", floor), ("Ventilatie", vent))]}

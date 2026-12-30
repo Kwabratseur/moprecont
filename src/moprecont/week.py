@@ -12,6 +12,7 @@ Pure python + numpy: the engine fetches rows (history.async_fetch_rows) and pass
 import numpy as np
 
 from . import series as hist
+from . import sources as src_mod
 
 DT = 900
 WEEK_S = 7 * 86400
@@ -34,10 +35,12 @@ def _as_list(v):
 
 
 def _valve_map(r):
-    """Climate row -> 1 while the zone calls for heat (hvac_action heating), 0 otherwise."""
+    """Climate row -> 1 while the zone calls for heat, 0 while it does not, NaN when the thermostat does not
+    say (no hvac_action): fitdata.build then works it out from the room and its setpoint."""
     if r[1] in (None, "unavailable", "unknown"):
         return np.nan
-    return 1.0 if (r[2] or {}).get("hvac_action") == "heating" else 0.0
+    v = src_mod.calls_for_heat(r[2], r[1])
+    return np.nan if v is None else v
 
 
 def _on_map(r):
@@ -49,6 +52,12 @@ def _on_map(r):
     if act is not None:
         return 1.0 if act == "heating" else 0.0
     return 1.0 if r[1] == "on" else 0.0
+
+
+def _burn_map(r):
+    """Burner or flame signal -> 1 while it burns: on/off, a thermostat's hvac_action, or a number above 0."""
+    n = _f(r[1])
+    return _on_map(r) if np.isnan(n) else 1.0 if n > 0 else 0.0
 
 
 def week_spec(cfg, house):
@@ -63,10 +72,17 @@ def week_spec(cfg, house):
     bl = ex.get("blinds") or {}
     boiler = ex.get("boiler") or cfg.get("boiler") or {}
     ev = ex.get("ev") or {}
-    spec = [("T_o", cfg.get("t_out"), st), ("P", cfg.get("hp_power"), st),
+    meter, unit = cfg.get("source_meter"), lambda e: src_mod.unit_of(cfg, e)
+    electric = not src_mod.burns(cfg)
+    spec = [("T_o", cfg.get("t_out"), st),
+            ("P", cfg.get("hp_power") or (meter if electric else None),
+             lambda r: src_mod.watts(_f(r[1]), unit(cfg.get("hp_power")))),
+            # gas or heat going into the house: a counter or a rate, turned into W by build_week
+            ("F", None if electric else meter, st),
+            ("level", cfg.get("source_level"), st), ("burn", cfg.get("source_on"), _burn_map),
             ("price", cfg.get("price"), st), ("outlet", cfg.get("hp_outlet"), st),
             ("sup_sp", cfg.get("supply_setpoint"), st),
-            ("Qhp", cfg.get("hp_capacity_kw"), lambda r: _f(r[1]) * 1000.0),
+            ("Qhp", cfg.get("hp_capacity_kw"), lambda r: src_mod.watts(_f(r[1]), unit(cfg.get("hp_capacity_kw")), 1000.0)),
             ("dhw", cfg.get("dhw"), lambda r: 1.0 if r[1] == "on" else (0.0 if r[1] == "off" else _f(r[1]))),
             ("Qv", cfg.get("ventilation"), st), ("S", cfg.get("solar_gain"), st),
             ("bat_soc", cfg.get("battery_soc"), st),
@@ -83,7 +99,7 @@ def week_spec(cfg, house):
             ("master_T", cfg.get("master"), attr("current_temperature")),
             ("master_on", cfg.get("master"), _on_map)]
     for i, e in enumerate(_as_list(cfg.get("internal_gains"))):
-        spec.append((f"I#{i}", e, st))
+        spec.append((f"I#{i}", e, lambda r, e=e: _f(src_mod.appliance_w(_f(r[1]), unit(e)))))
     for i, ln in enumerate(house.get("appliance_links") or []):
         spec.append((f"A#{i}", ln["entity"], st))
     for z in house.get("zones", []):
@@ -134,11 +150,30 @@ def build_week(rows_by_entity, cfg, house, end, days=8):
             continue
         # climate entities and power meters only report on change: an idle heat pump can sit at the
         # same standby watts for hours, and a 2 h hold turned whole nights into gaps
-        slow = "|" in key or key.startswith("master") or key in ("P", "Qhp")
+        slow = "|" in key or key.startswith("master") or key in ("P", "Qhp", "F", "level", "burn")
+        if ent == cfg.get("source_meter") and key in ("F", "P"):
+            what, per = src_mod.meter_kind(cfg, src_mod.unit_of(cfg, ent))
+            if what is None:
+                continue
+            if what == "total":
+                arr = src_mod.counter_power([(r[0], _f(r[1])) for r in rows], grid) * per * 1000.0
+                if np.isfinite(arr).any():
+                    out[key] = np.where((arr >= 0) & (arr < POWER_MAX), arr, np.nan)
+                continue
+            mapper = lambda r, per=per: _f(r[1]) * per
         rows = _plausible_rows(key, rows, mapper)
         arr = hist.series_from_rows(rows, grid, mapper=mapper, max_age=SLOW_MAX_AGE if slow else MAX_AGE)
         if np.isfinite(arr).any():
             out[key] = arr
+    # thermostats that never say whether they ask for heat: how far they are open follows from the room and its
+    # setpoint. One that does say it keeps its own word, also where it was silent for a while
+    for z in house.get("zones", []):
+        key = f"{z['name']}|valve"
+        T, sp = out.get(f"{z['name']}|T"), out.get(f"{z['name']}|sp")
+        told = out.get(key)
+        if T is not None and sp is not None and (told is None or np.isfinite(told).mean() < 0.5):
+            guess = src_mod.demand(T, sp)
+            out[key] = guess if told is None else np.where(np.isfinite(told), told, guess)
     # internal gains: the sum of the configured sensors
     parts = [out.pop(k) for k in [k for k in out if k.startswith("I#")]]
     if parts:
@@ -160,6 +195,13 @@ def build_week(rows_by_entity, cfg, house, end, days=8):
         with np.errstate(all="ignore"):
             cop = out["Qhp"] / out["P"]
         out["cop"] = np.where((out["P"] > 150) & (cop > 0.8) & (cop < 9), cop, np.nan)
+    # heat the source gave, where that does not need a fitted COP
+    for m in src_mod.methods(cfg):
+        if m in ("electric", "nominal"):
+            break
+        if src_mod.READS[m] in out:
+            out["Qh"] = src_mod.heat_w(m, cfg, out)
+            break
     # tap-water electricity: heat-pump power while it is loading the boiler
     # (boiler-temperature rise / outlet above the supply setpoint first, the binary signal as fallback:
     # the heat pump's own "producing hot water" flag is often unavailable or late)
@@ -168,6 +210,9 @@ def build_week(rows_by_entity, cfg, house, end, days=8):
         frac = _fd.dhw_series(out, cfg, len(grid))
         out["dhw_frac"] = frac
         out["dhw_P"] = np.nan_to_num(out["P"]) * frac
+    elif "F" in out:
+        from . import fitdata as _fd
+        out["dhw_frac"] = _fd.dhw_series(out, cfg, len(grid))
     return out
 
 
@@ -200,7 +245,7 @@ def week_profile(week, key, grid, default):
 
 
 RING_KEYS = ("T_o:To", "P", "price", "sup", "fan", "blind", "tank", "tank_sp", "bat_soc",
-             "master", "co2", "Qv", "ev", "ev_soc", "dhw", "cop")
+             "master", "co2", "Qv", "ev", "ev_soc", "dhw", "cop", "F", "Qh")
 
 
 def backfill_series(week, now, hours=48):
