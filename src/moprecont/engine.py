@@ -200,6 +200,7 @@ class EngineCore:
         self._week = None              # 8-day measured dataset (week.py), in memory, refreshed every WEEK_REFRESH_S
         self._week_t = 0.0
         self._week_busy = False
+        self._sun_tried = None         # the week the trial with the sun per room last looked at (_sun_rooms)
         self._fit_busy = False
         self._prev_model = None        # model before the last accepted fit (restore)
         self._refit_pending = None     # reason of a refit the cycle asked for (end of a learning session)
@@ -1429,6 +1430,7 @@ class EngineCore:
                     "sol_ratio_h": (self._plant or {}).get("sol_ratio_h")}
             except Exception:
                 pass
+            summary["learning"]["sun_rooms"] = self._sun_rooms(cfg)
             try:
                 summary["learning"]["shower"] = self.shower_payload()
                 summary["learning"]["learned"] = learn_mod.learned_overview(
@@ -3898,6 +3900,32 @@ class EngineCore:
         self.last_fit, self._prev_model, self._est = prev.get("fit"), cur, None
         self.event("Vorig model hersteld")
         return True
+    def _sun_rooms(self, cfg):
+        """A trial that only watches (sunrooms.py): which way does the glass of every room look? Once a day, on whole days."""
+        from . import sunrooms
+        names = [r["name"] for r in self.house.get("rooms", [])]
+        now, last = time.time(), self._track.get("sun_rooms")
+        today = time.strftime("%Y-%m-%d", time.localtime(now))
+        try:
+            power = (self._week or {}).get("solcast")
+            if self.location and power is not None and (last or {}).get("day", "") < \
+                    time.strftime("%Y-%m-%d", time.localtime(now - 86400)) and self._sun_tried != (today, self._week_t):
+                self._sun_tried = (today, self._week_t)
+                mc = plan_mod.mc
+                data = fitdata_mod.build(self._week, cfg, self.house, mc, self._plant or {})
+                if data is not None and len(names) == mc.NZ and np.isfinite(np.asarray(power, float)).any():
+                    data["Qrad"] = mc.measured_emitter_heat(self._plant, data)
+                    states = self._states if self._states is not None else self._live_states()
+                    fields, _ = sunrooms.panels(states.async_all("sensor") if states is not None else (), self.location[0])
+                    blind, skip = (cfg.get("extras") or {}).get("blinds") or {}, None
+                    zone = next((i for i, r in enumerate(self.house["rooms"]) if blind.get("zone") in (r.get("id"), r["name"])), None)
+                    if zone is not None and data.get("blind") is not None:
+                        skip = {zone: np.asarray(data["blind"], float) < 95.0}            # 100 = open
+                    last = self._track["sun_rooms"] = sunrooms.learn(last, mc, self._p, data, power, fields, self.location[:2], names, skip)
+            return sunrooms.summary(last, names)
+        except Exception as err:   # noqa: BLE001 - a trial never disturbs the heating
+            self.debug(f"sun per room (trial): {err!r}", "warning")
+            return None
     def _learn_session(self, cmd, days=None):
         """The dashboard's learn_on / learn_off. False when there was no session to stop."""
         now = time.time()

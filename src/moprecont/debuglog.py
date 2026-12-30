@@ -270,7 +270,7 @@ def facts(eng, data, entry, state_of, versions=None, anonymise=True, people=()):
         "model": _pick(plan.get("model") or {}, ("fit_time", "reason", "last_attempt", "val", "plant_info")),
         "week": series(getattr(eng, "_week", None)),
         "trust": plan.get("trust"),
-        "learning": _pick(plan.get("learning") or {}, ("solar_g", "master_margin", "info")),
+        "learning": _pick(plan.get("learning") or {}, ("solar_g", "sun_rooms", "master_margin", "info")),
         "outlook": _pick(act.get("outlook") or {}, ("cold_snap", "heatwave", "price_stress", "mild", "seconds", "error")),
         "log": [f"{time.strftime('%m-%d %H:%M', time.localtime(t))} {'' if level == 'info' else level.upper() + ' '}{text}"
                 for t, level, text in list(act.get("debug") or [])],
@@ -352,10 +352,23 @@ def _log_part(log, room):
     return (held if size <= room else []) + [line for _, line in new[start:]], left
 
 
+def _sun_lines(sun):
+    """The trial that learns which way the glass of every room looks (sunrooms.py)."""
+    if not (sun or {}).get("rooms"):
+        return []
+    out = ["", f"## Sun per room (trial, steers nothing; until {sun.get('day')}, panels {json.dumps(sun.get('panels'))} x {sun.get('scale')})"]
+    for r in sun["rooms"]:
+        e = r.get("error")
+        out.append(f"{r['room']}: looks {r['facing']} ({r['azimuth']}°), tilt {r['tilt']}°, sure {r['sure']:.0%}, {r['area_m2']} m²; learned {r['days']} days, "
+                   f"judged {r['judged']} ({r['sunny']} sunny)" + (f": error {e['now']} °C now, {e['no_sun']} without sun, {e['panels']} like the panels, "
+                                                                  f"{e['plane']} like this" if e else "") + f"; {r['verdict']}")
+    return out
+
+
 def report(found, limit=CLIP):
     """``facts`` as one text to paste, without what says nothing to a reader. When it gets too long the oldest lines of the log go first."""
     one = lambda v: json.dumps(_short(v), ensure_ascii=False, separators=(", ", ": "), default=str)
-    learning = {k: {n: x for n, x in v.items() if n != "planned"} if isinstance(v, dict) else v for k, v in (found.get("learning") or {}).items()}
+    learning = {k: {n: x for n, x in v.items() if n != "planned"} if isinstance(v, dict) else v for k, v in (found.get("learning") or {}).items() if k != "sun_rooms"}
     lines = ["HeatMind debug report", "versions: " + one(found.get("versions")), ""]
     for key, value in {**{k: found.get(k) for k in ("installation", "heat", "cycle", "model", "trust")}, "learning": learning,
                        "outlook": found.get("outlook"), "house": found.get("house")}.items():
@@ -363,6 +376,7 @@ def report(found, limit=CLIP):
     health = found.get("health") or {}
     lines += ["", f"## Health (level {health.get('level')})"]
     lines += [f"[{c.get('status')}] {c.get('title')}{': ' + str(c['detail']) if c.get('detail') else ''}" for c in health.get("checks") or []]
+    lines += _sun_lines((found.get("learning") or {}).get("sun_rooms"))
     lines += ["", "## Entities"] + _entity_lines(found.get("entities") or {}, health.get("entities") or [])
     lines += ["", "## The week it learns from (how much arrived; low / middle / high)"]
     lines += [f"{k}: {v.get('arrived')}" + (f"; {v['low']} / {v['middle']} / {v['high']}" if "low" in v else "") for k, v in (found.get("week") or {}).items()]
