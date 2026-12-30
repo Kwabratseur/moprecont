@@ -268,3 +268,11 @@ def test_heat_from_appliances_in_any_unit():
     fc = {"sensor.pc": [100.0, 100.0]}
     states = lambda e: SimpleNamespace(state="2", attributes={"unit_of_measurement": unit[e], **({"forecast": [{"time": NOW + 900 * i, "value": v} for i, v in enumerate(fc[e])]} if e in fc else {})})
     assert np.allclose(companions.internal_series(states, gains, NOW + 900 * np.arange(2), 0), 2100.0)
+
+
+def test_a_house_that_never_said_what_heats_it_is_asked():
+    from moprecont import health
+    base = {"t_out": "sensor.out", "rooms": []}
+    asked = lambda **c: "source_guess" in {x["id"] for x in health.report({**base, **c}, [], get_state=lambda e, attribute=None: None)["checks"]}
+    assert asked() and asked(house={"heat_source": "monoblock"})
+    assert not asked(hp_power="sensor.hp") and not asked(house={"heat_source": "gas_boiler"})

@@ -385,6 +385,11 @@ def checks(cfg, lv, week=None, track=None):
     if caps.get("dhw") and e.get("status") in ("ontbreekt", "unavailable"):
         _chk(out, "dhw", "warn", "Tapwater-signaal unavailable; de engine gebruikt de boilertemperatuur",
              f"{e.get('entity')} ({e.get('status')})", "Controleer de binary_sensor in de instellingen van HeatMind.")
+    # a house that never said what heats it counts as one with a heat pump
+    if _src.space(cfg)["type"] == "heat_pump" and _src.methods(cfg) == ["nominal"] and not cfg.get("hp_outlet"):
+        _chk(out, "source_guess", "info", "HeatMind gaat uit van een warmtepomp, maar er is geen sensor van ingesteld",
+             "De warmte is nu een schatting uit de thermostaten.",
+             "Heb je een cv-ketel, stadsverwarming of elektrische ketel? Kies die bij Configureren → Verwarming en tapwater.")
     # which source heats what (#93): one plant today; the tank's top end is the electric element
     if caps.get("dhw") or _src.space(cfg)["type"] != "heat_pump":
         bcfg = (cfg.get("extras") or {}).get("boiler") or {}
