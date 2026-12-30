@@ -232,10 +232,10 @@ class EngineCore:
     def _with_units(self, cfg):
         """cfg with the units of the sensors that come in more than one (kW or W, m³ or kWh, EUR per m³)."""
         units = dict((cfg or {}).get("units") or {})
-        for key in ("source_meter", "hp_power", "hp_capacity_kw", "price_gas"):
-            u = self._get(cfg.get(key), "unit_of_measurement") if cfg.get(key) else None
+        for e in [cfg.get(k) for k in ("source_meter", "hp_power", "hp_capacity_kw", "price_gas")] + entity_list(cfg.get("internal_gains")):
+            u = self._get(e, "unit_of_measurement") if e else None
             if u:
-                units[cfg[key]] = u
+                units[e] = u
         return {**cfg, "units": units} if units else cfg
 
     def _effective_cfg(self):
@@ -339,6 +339,8 @@ class EngineCore:
             vals["P"] = pw
         if now_["F"] is not None:
             vals["F"] = round(now_["F"])
+        elif src_mod.burns(self.cfg) and (self._source_now or {}).get("in_w") is not None:
+            vals["F"] = self._source_now["in_w"]      # no meter: what the heat it gives must have cost
         if (self._source_now or {}).get("heat_w") is not None:
             vals["Qh"] = round(self._source_now["heat_w"])
         if q is not None and pw is not None and pw > 150 and src_mod.space(self.cfg)["type"] == "heat_pump":
@@ -450,8 +452,8 @@ class EngineCore:
         goes_in = vals["F"] if fuel else vals["P"]
         if goes_in is None and fuel and heat is not None:
             goes_in = heat / float(src_mod.space(cfg)["eta"] or 1.0)      # not metered: what this heat takes
-        self._source_now = {"heat_w": None if heat is None else round(heat), "in_w": None if goes_in is None else round(goes_in),
-                            "running": runs if runs is not None else None if heat is None else heat > src_mod.BURNING_W, "known_by": how}
+        self._source_now = {"heat_w": None if heat is None else int(round(float(heat))), "in_w": None if goes_in is None else int(round(float(goes_in))),
+                            "running": runs if runs is not None else None if heat is None else bool(heat > src_mod.BURNING_W), "known_by": how}
         return heat
 
     def _lasting_rest(self, now):
@@ -542,7 +544,7 @@ class EngineCore:
         if delivered is None:
             delivered = self._emitter_heat(get, temps, out_t)
         heating = hp_q if delivered is None else delivered
-        el = sum((f(e) or 0.0) for e in entity_list(cfg.get("internal_gains")))
+        el = sum((src_mod.appliance_w(f(e), get(e, "unit_of_measurement")) or 0.0) for e in entity_list(cfg.get("internal_gains")))
         el = fitdata_mod.cap_internal(el, fitdata_mod.internal_max(cfg))
         s_meas = f(cfg.get("solar_gain"))
         if s_meas is None:
@@ -1160,7 +1162,7 @@ class EngineCore:
         # the building model was fitted on (solar_gain); 1.0 until the first fit measured it
         solar_series = plan_mod.mc.solar_gain_forecast(self._sun_plant(cfg), grid, solar_series)
         # internal gains: the sum of the configured sensors (one entity or a list)
-        internal = sum((_num(self._st(e)) or 0.0) for e in entity_list(cfg.get("internal_gains")))
+        internal = sum((src_mod.appliance_w(_num(self._st(e)), self._get(e, "unit_of_measurement")) or 0.0) for e in entity_list(cfg.get("internal_gains")))
         internal = fitdata_mod.cap_internal(internal, fitdata_mod.internal_max(cfg))
         # sensors with a forecast attribute (HAEO load outputs, HAFO forecasts): a series per step
         try:
@@ -1690,6 +1692,19 @@ class EngineCore:
                 a = float(np.polyfit(b, sv, 1)[0])
                 return float(min(1.5, max(0.3, a))), len(tr)
         return 1.0, len(tr)
+
+    def _export_series(self, cfg, grid, buy):
+        """What a kWh of own solar earns when it is not used, per step of the plan: the same feed-in price the battery
+        and the outlook count with."""
+        info = getattr(self, "_sell_info", None)
+        try:
+            out = np.asarray(self._sell_series(cfg, grid, buy=buy), float)
+        except Exception:   # noqa: BLE001 - a price entity that says something odd: the fixed price
+            out = None
+        self._sell_info = info
+        fixed = _numv(cfg.get("feed_in_price"))
+        fixed = float(cfg.get("export_price", 0.05)) if fixed is None else fixed
+        return np.full(len(grid), fixed) if out is None or len(out) != len(grid) else np.where(np.isfinite(out), out, fixed)
 
     def _sell_series(self, cfg, grid, buy=None):
         """Sell price per step. A feed-in entity with a forecast of its own is used as it is. With only a
@@ -2333,7 +2348,7 @@ class EngineCore:
             ctx = crit_mod.build_ctx(mc, grid, sp_base, inp, price_s, cr, trm, nmin, band_zone=band_zone,
                                      pv=None if pv is None else np.asarray(pv, float)[:n],
                                      base_load=float(self._base_series(cfg, [time.time()])[0]),
-                                     export=float(cfg.get("export_price", 0.05)),
+                                     export=self._export_series(cfg, grid, price_s),
                                      cooled=bool(cool_mod.merge_cooling((cfg.get("extras") or {}).get("cooling"))
                                                  or split_mod.merge_split((cfg.get("extras") or {}).get("split"))))
             if inp.get("price_gas") is not None:
@@ -2663,6 +2678,8 @@ class EngineCore:
         res = (out.get("plan") or {}).get("res") or {}
         if res.get("P") is not None and len(res["P"]):
             vals["P_plan"] = round(float(res["P"][0]), 0)
+        if res.get("F") is not None and len(res["F"]):
+            vals["F_plan"] = round(float(res["F"][0]), 0)
         if res.get("Tw") is not None and len(res["Tw"]) and inp is not None and inp.get("T_o") is not None:
             try:
                 vals["cop_pred"] = round(float(mc.cop(self._plant, np.asarray(res["Tw"][:1], float),

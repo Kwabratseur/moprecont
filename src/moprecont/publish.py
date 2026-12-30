@@ -70,6 +70,14 @@ def battery_sched_hist(act, bat, now=None):
     return bat
 
 
+def _system(cfg, fuel_price):
+    """sources.system, with what a kWh of gas or heat costs now (a heat source on electricity pays the power price)."""
+    out = src_mod.system(cfg)
+    if out["heat"]["carrier"] != "electricity" and fuel_price:
+        out["heat"]["price_kwh"] = fuel_price[0]
+    return out
+
+
 def mpc_json_payload(data, cfg, marker_on, now=None, params=None, track=None, ring=None, events=None, source=SOURCE):
     """Coordinator ``data`` -> mpc.json-shaped dict (the AppDaemon dashboard contract).
 
@@ -176,11 +184,14 @@ def mpc_json_payload(data, cfg, marker_on, now=None, params=None, track=None, ri
     past_keys = ("sup", "sup_plan", "sup_base", "P", "P_plan", "price", "To", "applied", "mode", "pv",
                  "master", "master_plan", "Qv", "cop", "cop_pred", "fan", "fan_plan", "blind", "tank",
                  "tank_sp", "dhw", "blind_plan", "co2", "co2_pred1", "fan_mpc", "blind_mpc", "ev",
-                 "ev_soc", "bat_soc", "F", "Qh")
+                 "ev_soc", "bat_soc", "F", "F_plan", "Qh")
     past = {k: (ring_series(k) or _nulls(n_past)) for k in past_keys}
     past["price"] = past1("price", live.get("price"))
     past["To"] = past1("To", live.get("t_out"))
     past["P"] = past1("P", live.get("hp_power_w"))
+    now_src = live.get("source") or {}
+    past["F"] = past1("F", now_src.get("in_w") if src_mod.burns(cfg) else None)
+    past["Qh"] = past1("Qh", now_src.get("heat_w"))
     past["fan"] = past1("fan", (extras.get("fan") or {}).get("level"))
     past["blind"] = past1("blind", (extras.get("blinds") or {}).get("position"))
     past["tank"] = past1("tank", (extras.get("boiler") or {}).get("tank"))
@@ -246,7 +257,8 @@ def mpc_json_payload(data, cfg, marker_on, now=None, params=None, track=None, ri
         "house_load": (data.get("plan") or {}).get("house_load"),
         "export_cap": {k: v for k, v in ((data.get("plan") or {}).get("export_cap") or {}).items() if k != "cmd"} or None,
         "battery_rails": {k: (data.get("wrote") or {}).get(k) for k in
-                          ("battery", "battery_follow", "battery_dwell", "battery_disabled", "shed", "shed_restored")},
+                          ("battery", "battery_follow", "battery_dwell", "battery_disabled", "battery_resent",
+                            "shed", "shed_restored")},
         "outlook": outlook,
         "pareto": outlook.get("pareto"),
         "learning": plan.get("learning") or learning_payload(track),
@@ -254,7 +266,7 @@ def mpc_json_payload(data, cfg, marker_on, now=None, params=None, track=None, ri
         "split": extras.get("split"),
         "sources": plan.get("sources"),
         # what stands in the house (sources.system): every page draws its devices from this
-        "system": src_mod.system(cfg),
+        "system": _system(cfg, inp_series.get("price_gas")),
         "trust": {"alpha": trust.get("alpha"), "g": trust.get("g"), "rmse_1h_mean": trust.get("rmse_1h_mean"),
                   "quality": trust.get("quality"), "held": trust.get("held")},
         "cycles": data.get("cycles"),
@@ -380,7 +392,7 @@ def network_payload(layout, measured, params=None, live=None, ring_series=None):
               else r.get("temp"), "controlled": bool(r.get("controlled")), "floor": r.get("floor")}
              for r in layout]
     flows = ((live or {}).get("hf") or {}).get("flows") or {}
-    if params is not None and isinstance(params.get("g"), (list, tuple)):
+    if params is not None and params.get("g") is not None:
         # learned per-room solar gains: g[i] = share of the global solar input (basis = solcast PV,
         # global factor = plant sol_ratio); config-flow "solar" share is only the prior.
         g = list(params["g"])
@@ -401,11 +413,12 @@ def network_payload(layout, measured, params=None, live=None, ring_series=None):
     if params is not None:
         try:
             from .core import mpc_core as mc
-            edges = []
+            fitted = []
             for a, b, G, kind in mc.network_edges(params):
                 na = params["rooms"][a]["name"] if isinstance(a, int) and a < len(params.get("rooms", [])) else a
                 nb = params["rooms"][b]["name"] if isinstance(b, int) and b < len(params.get("rooms", [])) else b
-                edges.append({"a": na, "b": nb, "G": round(float(G), 1), "kind": kind, "flow": None})
+                fitted.append({"a": na, "b": nb, "G": round(float(G), 1), "kind": kind, "flow": None})
+            edges = fitted
         except Exception:
             pass
     # live warmtestroom per edge (uit compute_hf; sleutels zijn gesorteerde naam-paren)

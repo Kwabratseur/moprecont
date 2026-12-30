@@ -161,6 +161,13 @@ def watts(value, unit, default=1.0):
     return value * f
 
 
+def appliance_w(value, unit):
+    """The heat an appliance gives (W) from its power sensor. A counter, a gas meter or anything else that is no power
+    gives None: it says nothing about now."""
+    raw = str(unit or "").strip()
+    return watts(value, unit) if not raw or _clean(raw) in _POWER else None
+
+
 def price_per_kwh(unit, cfg=None):
     """Factor from a fuel price to EUR per kWh: a gas price is usually per m³, district heat per GJ."""
     per = _clean(unit).split("/")[-1] if "/" in _clean(unit) else ""
@@ -262,14 +269,14 @@ def running(cfg, vals):
     ``comp`` (compressor frequency); every reading may be None."""
     v = lambda k: vals.get(k)
     if v("comp") is not None:
-        return v("comp") > 5
+        return bool(v("comp") > 5)
     if v("burn") is not None:
-        return v("burn") > 0.5
+        return bool(v("burn") > 0.5)
     if v("level") is not None:
-        return v("level") > 1.0
+        return bool(v("level") > 1.0)
     if burns(cfg):
-        return None if v("F") is None else v("F") > BURNING_W
-    return None if v("P") is None else v("P") > float((cfg or {}).get("hp_running_w") or RUNNING_W)
+        return None if v("F") is None else bool(v("F") > BURNING_W)
+    return None if v("P") is None else bool(v("P") > float((cfg or {}).get("hp_running_w") or RUNNING_W))
 
 
 def calls_for_heat(attrs, state=None):

@@ -19,6 +19,8 @@ import re
 
 import numpy as np
 
+from .sources import appliance_w
+
 HP_FORECAST_ENTITY = "sensor.mpc_heating_heat_pump_power_forecast"
 
 _SKIP_LOAD = re.compile(r"(^|_)(ev|car|solar|pv|grid|battery|heat_?pump|warmtepomp|base_load|load)(_|$)")
@@ -140,7 +142,7 @@ def internal_series(states_get, entities, grid, now_total, cap=None, pairs=None)
             any_fc = True
         else:
             try:
-                total += to_watts(float(st.state), st.attributes.get("unit_of_measurement")) if st is not None else 0.0
+                total += (appliance_w(float(st.state), st.attributes.get("unit_of_measurement")) or 0.0) if st is not None else 0.0
             except (TypeError, ValueError):
                 pass
     if not any_fc:

@@ -99,7 +99,7 @@ def week_spec(cfg, house):
             ("master_T", cfg.get("master"), attr("current_temperature")),
             ("master_on", cfg.get("master"), _on_map)]
     for i, e in enumerate(_as_list(cfg.get("internal_gains"))):
-        spec.append((f"I#{i}", e, st))
+        spec.append((f"I#{i}", e, lambda r, e=e: _f(src_mod.appliance_w(_f(r[1]), unit(e)))))
     for i, ln in enumerate(house.get("appliance_links") or []):
         spec.append((f"A#{i}", ln["entity"], st))
     for z in house.get("zones", []):

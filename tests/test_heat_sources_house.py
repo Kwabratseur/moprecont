@@ -233,3 +233,38 @@ def test_a_boiler_with_only_thermostats_shows_heat():
     eng, _, _ = cycle("gas_boiler")
     now_ = eng.live_heatflows(types.SimpleNamespace(states=eng._live_states()))["source"]
     assert now_["heat_w"] == 6000 and now_["known_by"] == "nominal" and now_["in_w"] == pytest.approx(6000 / .92, abs=1)
+
+
+def test_one_feed_in_price_for_everything():
+    """The plan, the tap water and car, and the battery all count with the same price for solar power that is not used."""
+    from moprecont import ensemble
+    eng = engine("heat_pump")
+    grid = NOW + 900 * np.arange(8)
+    buy = np.linspace(.2, .4, 8)
+    cfg = {k: v for k, v in eng.cfg.items() if k not in ("feed_in_entity", "feed_in_price", "export_price", "price_model")}
+    assert np.allclose(eng._export_series({**cfg, "feed_in_price": .11}, grid, buy), .11)
+    assert np.allclose(eng._export_series({**cfg, "export_price": .07}, grid, buy), .07), "the setting of older versions"
+    assert np.allclose(eng._export_series({**cfg, "feed_in_entity": cfg["price"], "feed_in_price": .11}, grid, buy), buy)
+    before = eng._sell_info = {"derived": False}
+    eng._export_series({**cfg, "feed_in_entity": cfg["price"]}, grid, buy)
+    assert eng._sell_info is before, "asking the price does not change what the pages say about it"
+    paid = ensemble.solar_price(buy, [0, 0, 100, 100, 100, 100, 0, 0], {"feed_in_price": .11}, sell=np.full(8, .25))
+    assert np.allclose(paid, [buy[0], buy[1], .25, .25, .25, .25, buy[6], buy[7]])
+
+
+def test_heat_from_appliances_in_any_unit():
+    """HeatMind issue 181: a gas meter among the appliances is no heat in the rooms, and 1.5 kW is not 1.5 W."""
+    from types import SimpleNamespace
+    from moprecont import companions
+    assert [S.appliance_w(1.5, u) for u in ("kW", "W", None, "m³", "kWh", "GJ", "€")] == [1500.0, 1.5, 1.5, None, None, None, None]
+    gains, unit = ["sensor.pc", "sensor.oven", "sensor.gas"], {"sensor.pc": "W", "sensor.oven": "kW", "sensor.gas": "m³"}
+    eng = engine("gas_boiler", internal_gains=gains)
+    eng.set_states(types.SimpleNamespace(get=lambda e: SimpleNamespace(state="2", attributes={"unit_of_measurement": unit[e]}) if e in unit else None,
+                                         async_all=lambda *a: []))
+    cfg = eng._with_units(eng.cfg)
+    assert {e: cfg["units"][e] for e in gains} == unit
+    said = {key: read((0, "2", {})) for key, _e, read in week.week_spec(cfg, eng.house) if key.startswith("I#")}
+    assert (said["I#0"], said["I#1"]) == (2.0, 2000.0) and np.isnan(said["I#2"])
+    fc = {"sensor.pc": [100.0, 100.0]}
+    states = lambda e: SimpleNamespace(state="2", attributes={"unit_of_measurement": unit[e], **({"forecast": [{"time": NOW + 900 * i, "value": v} for i, v in enumerate(fc[e])]} if e in fc else {})})
+    assert np.allclose(companions.internal_series(states, gains, NOW + 900 * np.arange(2), 0), 2100.0)

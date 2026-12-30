@@ -64,15 +64,16 @@ def dhw_shift(dhw_P, price, grid, cap_w=3000.0):
 PV_POLICIES = ("auto", "self_consume", "export_first")
 
 
-def solar_price(price, surplus, cfg):
+def solar_price(price, surplus, cfg, sell=None):
     """Price a flexible load pays per step: in surplus steps the export value of the own PV it uses
-    instead of the grid price, per the pv_policy (auto / self_consume / export_first)."""
+    instead of the grid price, per the pv_policy (auto / self_consume / export_first). ``sell`` is the
+    feed-in price per step; without it the fixed feed-in price of the settings."""
     price = np.asarray(price, float)
     pol = (cfg or {}).get("pv_policy") or "auto"
     if pol == "export_first":
         return price
     feed = (cfg or {}).get("feed_in_price")
-    fi = float(feed) if feed is not None else 0.0
+    fi = np.resize(np.asarray(sell, float), len(price)) if sell is not None else float(feed) if feed is not None else 0.0
     sun = np.asarray(surplus, float) > 50.0
     if pol == "self_consume":
         return np.where(sun, np.minimum(price, fi), price)
@@ -420,7 +421,7 @@ def run(mc, ctx, members=40, seed=None, attr_members=6):
     # metering); self_consume = always; export_first = plan on the grid price only.
     pv_on = ctx.get("pv50") is not None
     surplus = np.clip(S50 - base_w, 0.0, None) if pv_on else np.zeros(N)
-    eff_price = solar_price(price, surplus, cfg) if pv_on else price
+    eff_price = solar_price(price, surplus, cfg, ctx.get("sell")) if pv_on else price
     dhw_shift_out = None
     if cfg.get("dhw_shift", True) and dhw_P.sum() > 0:
         dhw_P, sav, days = dhw_shift(dhw_P, eff_price, grid, float(cfg.get("dhw_max_w", 3000.0)))

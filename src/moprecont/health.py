@@ -27,7 +27,7 @@ LEVEL_GAINS = {
     0: "RC-model, voorverwarmtijd, afkoeltijd bij stroomuitval",
     1: "kostenbewust voorverwarmen op de prijs",
     2: "gekoppeld netwerk per kamer, voorspelfout per kamer",
-    3: "stooklijn- en COP-fit, tapwaterdetectie, aanvoertemperatuur sturen",
+    3: "stooklijn- en rendementsfit, tapwaterdetectie, aanvoertemperatuur sturen",
     4: "volledig model incl. eilandbedrijf",
     5: "warmte en stroom samen gepland: batterij sturen, EV en flexibele lasten op prijs en zon",
 }
@@ -287,7 +287,7 @@ def checks(cfg, lv, week=None, track=None):
     if lv["level"] < 0:
         _chk(out, "level", "fail", "Te weinig sensoren voor een model",
              "Nodig: minstens één thermostaat (climate-entiteit) en een buitentemperatuur.",
-             "Vul kamers en t_out in via de integratie-opties.")
+             "Vul kamers en t_out in via de instellingen van HeatMind.")
     else:
         nxt = ", ".join(lv["next"]) if lv["next"] else ""
         _chk(out, "level", "info", f"Niveau {lv['level']}: {LEVEL_TEXT[lv['level']]}",
@@ -297,7 +297,7 @@ def checks(cfg, lv, week=None, track=None):
     if crit:
         _chk(out, "entities", "fail", "Belangrijke entiteiten ontbreken of zijn unavailable",
              "; ".join(f"{e['role']}: {e['entity']} ({e['status']})" for e in crit),
-             "Controleer de entiteitnamen in de integratie-opties of de integratie die ze levert.")
+             "Controleer de entiteitnamen in de instellingen van HeatMind of de integratie die ze levert.")
     elif bad:
         _chk(out, "entities", "warn", "Sommige entiteiten ontbreken of zijn unavailable",
              "; ".join(f"{e['role']}: {e['entity']} ({e['status']})" for e in bad),
@@ -353,7 +353,7 @@ def checks(cfg, lv, week=None, track=None):
         if e.get("status") in ("ontbreekt", "unavailable"):
             _chk(out, "supply_read", "warn", "Aanvoertemperatuur (meting) unavailable",
                  f"{e.get('entity')} ({e.get('status')}); het model rekent zonder aanvoertemperatuur.",
-                 "Controleer de entiteit in de integratie-opties.")
+                 "Controleer de entiteit in de instellingen van HeatMind.")
     # forecasts
     if not caps.get("weather_forecast"):
         _chk(out, "weather", "warn", "Geen uurlijkse weersverwachting",
@@ -380,11 +380,11 @@ def checks(cfg, lv, week=None, track=None):
     e = ents.get("Ventilatiedebiet") or {}
     if caps.get("ventilation") and e.get("status") in ("ontbreekt", "unavailable"):
         _chk(out, "fan", "fail", "Ventilator niet beschikbaar", f"{e.get('entity')} ({e.get('status')})",
-             "Controleer de fan-entiteit in de integratie-opties.")
+             "Controleer de fan-entiteit in de instellingen van HeatMind.")
     e = ents.get("Tapwater-signaal") or {}
     if caps.get("dhw") and e.get("status") in ("ontbreekt", "unavailable"):
         _chk(out, "dhw", "warn", "Tapwater-signaal unavailable; de engine gebruikt de boilertemperatuur",
-             f"{e.get('entity')} ({e.get('status')})", "Controleer de binary_sensor in de integratie-opties.")
+             f"{e.get('entity')} ({e.get('status')})", "Controleer de binary_sensor in de instellingen van HeatMind.")
     # which source heats what (#93): one plant today; the tank's top end is the electric element
     if caps.get("dhw") or _src.space(cfg)["type"] != "heat_pump":
         bcfg = (cfg.get("extras") or {}).get("boiler") or {}
@@ -394,7 +394,7 @@ def checks(cfg, lv, week=None, track=None):
         _chk(out, "sources", "info", f"Warmtebronnen: ruimte {d['space']}, tapwater {d['dhw']}",
              (f"tapwater tot {float(hp_max):.0f} °C met de warmtepomp, daarboven het elektrisch element (COP 1)"
               if hp_dhw else "tapwater gepland op de prijs en het rendement van zijn eigen bron"),
-             "In te stellen per gebruik (ruimte / tapwater) in de opties onder Verwarming.")
+             "In te stellen per gebruik (ruimte / tapwater) bij Configureren → Verwarming en tapwater.")
     return out
 
 
@@ -678,7 +678,7 @@ def extra_checks(cfg, get_state, track=None, week=None, ring=None, summary=None,
                  "Geen Solcast-dagsensoren gevonden" if nsun >= 168
                  else f"Zonverwachting dekt {max(0, 168 - nsun)} van de 168 uur",
                  "Zonder dagsensoren rekent de vooruitblik zonder zon.",
-                 "Voeg de Solcast-dagsensoren toe onder Opties -> Geavanceerd (solcast_days)."
+                 "Voeg de Solcast-dagsensoren toe bij Configureren → Energie → Zonnepanelen (solcast_days)."
                  if nsun >= 168 else "")
         if nfc <= 24 and nsun <= 24:
             _chk(out, "outlook", "ok", "7-daagse vooruitblik: weer en zon voor alle dagen beschikbaar",
@@ -800,7 +800,7 @@ def electric_checks(out, cfg, get_state, bat, outlook):
         if not soc_e:
             _chk(out, "battery_soc", "warn", "Batterij zonder laadtoestand",
                  f"Capaciteit {cap:g} kWh is ingesteld maar geen laadtoestand-entiteit.",
-                 "Kies onder Opties → Energie de sensor met de laadtoestand (%), anders plant HeatMind vanaf een aanname.")
+                 "Kies bij Configureren → Energie de sensor met de laadtoestand (%), anders plant HeatMind vanaf een aanname.")
         elif soc is None:
             _chk(out, "battery_soc", "warn", "Laadtoestand van de batterij leest niet", f"{soc_e} heeft geen getal.",
                  "Controleer de omvormer-koppeling (Modbus/ESPHome).")
@@ -817,7 +817,7 @@ def electric_checks(out, cfg, get_state, bat, outlook):
     bcfg = ex.get("battery") or {}
     if (bat or {}).get("control") and not bcfg.get("power"):
         _chk(out, "battery_control", "warn", "Batterijsturing staat aan zonder vermogen-entiteit",
-             "Er wordt niets geschreven.", "Kies onder Opties → Apparaten → Thuisbatterij het vermogen-setpoint, of zet Batterijsturing uit.")
+             "Er wordt niets geschreven.", "Kies bij Configureren → Apparaten → Thuisbatterij het vermogen-setpoint, of zet Batterijsturing uit.")
     if (bat or {}).get("control") and bcfg.get("power") and not bcfg.get("actual"):
         _chk(out, "battery_follow", "info", "Batterij wordt gestuurd zonder controle van het gemeten vermogen",
              "", "Kies het gemeten batterijvermogen in de batterij-instellingen: dan zet HeatMind de sturing uit als de batterij niet volgt.")
@@ -842,7 +842,7 @@ def electric_checks(out, cfg, get_state, bat, outlook):
                  (f"{pe} heeft geen forecast-attribuut; " if pe else "geen plan-sensor ingesteld; ")
                  + ("de vooruitblik gebruikt het gemeten EV-patroon van afgelopen week."
                     if measured else "de vooruitblik ziet het EV-verbruik niet (ev_h = 0)."),
-                 "Zet onder Opties → Apparaten → EV een HAEO-sensor met forecast-attribuut bij 'plan', "
+                 "Zet bij Configureren → Apparaten → Elektrische auto een HAEO-sensor met forecast-attribuut bij 'plan', "
                  "of vul de laadstroom-entiteit in ('current') zodat HeatMind zelf plant.")
     # sell above buy: arbitrage without limit
     pn, sn = (bat or {}).get("price_now"), (bat or {}).get("sell_now")

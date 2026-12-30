@@ -564,6 +564,39 @@ last band calibration and is redone as soon as the week is there.
 The integration can publish the rest of the house as a power sensor; pointing `internal_gains` at it
 replaces a hand-made "rest of the house" template, which picks up battery and car flows by mistake.
 
+## Heat sources (1.34)
+
+A house on gas, district heat or an electric boiler gets the same as one with a heat pump: a fitted model, a plan, a live heat
+balance and every page. `moprecont.sources` is the only module that knows the difference; the week, the fit, the plan, the
+filter, the health check and the pages ask there.
+
+```python
+cfg = {"house": {"heat_source": "gas_boiler", "dhw_source": "same", "boiler_eta": 0.92, "rooms": [...]},
+       "source_meter": "sensor.gas_meter",      # counter or rate; m³, L, kWh, MJ, GJ, W, m³/h ...: its unit decides
+       "source_level": None,                    # burner level in %, with source_max_kw
+       "source_on": None,                       # burner on/off, with source_max_kw
+       "source_max_kw": 24, "gas_kwh_m3": 9.77,
+       "price_gas": "sensor.gas_price"}         # or fuel_price: EUR per m³ / GJ, or price_gas_ratio
+
+from moprecont import sources
+sources.methods(cfg)     # ['meter', 'nominal']: how the heat is known, best first
+sources.system(cfg)      # what stands in the house; every page draws this and guesses nothing
+```
+
+| `heat_source` | Heat | Best first |
+|---|---|---|
+| `monoblock`, `split`, `ventilation_hp` | electricity × fitted COP | `hp_capacity_kw`, `hp_power`, compressor, thermostats |
+| `gas_boiler` | gas × `boiler_eta` (0.92) | `hp_capacity_kw`, `source_meter`, `source_level`, `source_on`, thermostats |
+| `district` | the heat meter | the same |
+| `electric_boiler` | electricity, COP 1 | `hp_capacity_kw`, `hp_power` or `source_meter`, `source_level`, thermostats |
+
+- Pages get `system` (what is there), `past`/`future` with `F` (W of fuel) next to `P` (W of electricity), `Qh` (heat into the
+  water), and `now_values.source` (`type`, `in_w`, `heat_w`, how it is known).
+- A counter that reports now and then becomes power in the time it normally takes between two reports.
+- Own solar that is not used has one value everywhere: `feed_in_entity`, else `feed_in_price` (else the older `export_price`).
+- `internal_gains` in kW are converted; sensors that are no power (a gas meter, a kWh counter) do not count.
+- Not modelled: a hybrid of two sources for the rooms, and the better efficiency of a boiler on cooler water.
+
 ## Water storage (1.2)
 
 Hot water that heats up with the supply — a buffer tank, the water in pipes and radiators, or a

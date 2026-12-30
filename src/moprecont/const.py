@@ -52,14 +52,23 @@ CONF_WATER_TANK_L = "water_tank_l"                # hot-water tank volume (L) fo
 CONF_WATER_COLD_C = "water_cold_c"                # inlet water temperature (°C)
 
 # entity keys of the "advanced" step, with the HA domains offered in the selector
+# the heat source, whatever it runs on (sources.py): its own meter, burner level (%) and burner on/off, its rated heat
+# output, the energy in a m³ of gas, and the price of its fuel (a sensor, or a fixed one per m³ of gas or GJ of heat)
+CONF_SOURCE_METER = "source_meter"
+CONF_SOURCE_LEVEL = "source_level"
+CONF_SOURCE_ON = "source_on"
+CONF_SOURCE_MAX_KW = "source_max_kw"
+CONF_GAS_KWH_M3 = "gas_kwh_m3"
+CONF_PRICE_GAS = "price_gas"
+CONF_FUEL_PRICE = "fuel_price"
 ADVANCED_ENTITIES = [CONF_T_OUT_FALLBACK, CONF_WEATHER, CONF_HP_CAPACITY_KW, CONF_HP_OUTLET,
                      CONF_HP_COMPRESSOR, CONF_SUPPLY_SETPOINT, CONF_SUPPLY_BASELINE, CONF_DHW,
                      CONF_SOLCAST_NOW, CONF_SOLAR_GAIN, CONF_VENTILATION, CONF_MASTER, CONF_BATTERY_SOC,
                      CONF_PRICE_FALLBACK, CONF_PRESENCE, CONF_PRESENCE_OVERRIDE, CONF_WAKE_ENTITY, CONF_CV_FLOW,
-                     CONF_DHW_TANK, CONF_WATER_METER]
+                     CONF_DHW_TANK, CONF_WATER_METER, CONF_SOURCE_METER, CONF_SOURCE_LEVEL, CONF_SOURCE_ON, CONF_PRICE_GAS]
 # entity keys that take several entities (stored as a list; an old single string is still accepted)
 ADVANCED_MULTI = [CONF_INTERNAL_GAINS, CONF_SOLCAST_DAYS, CONF_PRESENCE, CONF_T_OUT_FALLBACK, CONF_PRICE_FALLBACK]
-ADVANCED_NUMBERS = [CONF_WATER_TANK_L, CONF_WATER_COLD_C, CONF_INTERNAL_GAINS_MAX, CONF_BATTERY_CAPACITY_KWH, CONF_PRESENCE_AWAY_K, CONF_PRESENCE_AWAY_HOURS]
+ADVANCED_NUMBERS = [CONF_SOURCE_MAX_KW, CONF_GAS_KWH_M3, CONF_FUEL_PRICE, CONF_WATER_TANK_L, CONF_WATER_COLD_C, CONF_INTERNAL_GAINS_MAX, CONF_BATTERY_CAPACITY_KWH, CONF_PRESENCE_AWAY_K, CONF_PRESENCE_AWAY_HOURS]
 ADVANCED_BOOLS = [CONF_PRESENCE_PREDICT, CONF_WAKE_IN_SHADOW]
 ADVANCED_DOMAINS = {
     CONF_T_OUT_FALLBACK: ("sensor",),
@@ -67,6 +76,10 @@ ADVANCED_DOMAINS = {
     CONF_HP_CAPACITY_KW: ("number", "sensor"),
     CONF_HP_OUTLET: ("sensor",),
     CONF_HP_COMPRESSOR: ("sensor",),
+    CONF_SOURCE_METER: ("sensor",),
+    CONF_SOURCE_LEVEL: ("sensor", "number"),
+    CONF_SOURCE_ON: ("binary_sensor", "sensor", "switch", "climate", "input_boolean"),
+    CONF_PRICE_GAS: ("sensor", "number", "input_number"),
     CONF_SUPPLY_SETPOINT: ("number", "climate"),
     CONF_SUPPLY_BASELINE: ("sensor",),
     CONF_DHW: ("binary_sensor", "sensor"),
