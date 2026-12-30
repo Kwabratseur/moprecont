@@ -1475,6 +1475,8 @@ class EngineCore:
                 summary["battery"] = {"error": repr(err)}
             try:
                 summary["energy"] = self._energy_block(cfg, summary.get("battery"))
+                if summary["energy"]:
+                    summary["energy"]["bought"] = self._bought(cfg, summary["energy"], summary.get("battery"))
             except Exception as err:          # noqa: BLE001 - diagnostics only
                 summary["energy"] = {"error": repr(err)}
             summary["health"] = self._health(cfg, summary)       # after the battery: electric checks
@@ -2165,6 +2167,14 @@ class EngineCore:
         tr["extra"] = {k: v for k, v in extra.items() if k in ("plan_w", "soc_plan", "floor")}
         ef.record(tr, f, extra)
         return ef.block(tr)
+
+    def _bought(self, cfg, energy, battery=None):
+        """{"24": ..., "48": ...}: what heat pump, car and the rest of the house paid against the average price."""
+        from . import energyflow as ef
+        prices, now = (self._act.get("past_ring") or {}).get("price"), time.time()
+        cap = float((battery or {}).get("cap_kwh") or 0.0)
+        out = {str(h): ef.bought(energy.get("hist"), prices, now, h, cap, cfg.get("battery_eta")) for h in (24, 48)}
+        return {h: b for h, b in out.items() if b} or None
 
     def energy_live(self, cfg=None):
         """The flows on the live tick (1.12.2): recorded too, so today's kWh and the history follow

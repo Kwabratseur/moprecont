@@ -16,6 +16,8 @@ use in proportion: a fair split, not a wiring diagram. ``record`` adds the momen
 """
 import time
 
+from .ring import value_at
+
 SRC = ("grid", "solar", "battery")
 USE = ("rest", "heat_pump", "car", "battery", "export")
 HIST_KEYS = ("grid", "solar", "battery", "car", "heat_pump", "rest", "house",
@@ -157,3 +159,76 @@ def expected_soc(kept, now):
             return prev + (end - prev) * x, fl
         prev = end
     return None
+
+
+# ------------------------------------------------------------------ what the electricity cost
+BUYERS = ("heat_pump", "car", "rest")
+
+
+def bought(hist, prices, now, hours=24, cap_kwh=0.0, eta=0.95):
+    """What each use paid for its electricity over the last ``hours``, against the average price (1.36).
+
+    ``hist``: the quarters of ``block``; ``prices``: [[t, price], ...]. Electricity straight from the grid costs the price of
+    its own quarter. Electricity from the battery costs what was paid when it was charged, losses included: the battery is
+    followed from the start of the history, and what was in it then counts at the average price. Own solar power is not
+    bought: it is left out of the price and told apart.
+
+    Returns {hours, price, uses: {use: {kwh, bought_kwh, solar_kwh, battery_kwh, paid, ratio, moment}}} with ``total`` for the
+    three together, or None without enough data. ``ratio``: paid per bought kWh / average price. ``moment``: the same as if
+    there were no battery and no solar power, so only when it ran.
+    """
+    h, t = hist or {}, (hist or {}).get("t") or []
+    known = [float(p) for ts, p in prices or [] if p is not None and now - hours * 3600 <= ts <= now]
+    if not t or len(known) < 8:
+        return None
+    avg = sum(known) / len(known)
+    if avg <= 0.001:                               # (almost) free or negative on average: a ratio says nothing
+        return None
+    eta = min(1.0, max(0.5, float(eta or 0.95)))
+    at = lambda key, i: float((h.get(key) or [])[i] or 0.0) if i < len(h.get(key) or []) else 0.0
+    soc = next((v for v in h.get("soc") or [] if v is not None), None)
+    grid = float(cap_kwh or 0.0) * float(soc or 0.0) / 100.0      # kWh in the battery that were bought, what they cost, and from the sun
+    sun, eur = 0.0, grid * avg
+    uses = {u: dict.fromkeys(("kwh", "bought_kwh", "solar_kwh", "battery_kwh", "eur", "moment_eur"), 0.0) for u in BUYERS}
+    n = 0
+    for i, ts in enumerate(t):
+        price = value_at(prices, ts + BUCKET_S / 2, tol=3600)
+        if (h.get("grid") or [None] * len(t))[i] is None or price is None:
+            continue
+        f = {k: at(k, i) for k in ("grid", "solar", "battery", "house", "heat_pump", "car", "rest")}
+        kwh = {k: w * BUCKET_S / 3.6e6 for k, w in links(f).items()}
+        out = sum(v for k, v in kwh.items() if k.startswith("battery>"))
+        held = grid + sun
+        share = grid / held if held > 1e-6 else 1.0                # of what leaves the battery: bought
+        each = eur / grid / eta if grid > 1e-6 else avg            # one bought kWh out of the battery
+        if ts >= now - hours * 3600:
+            n += 1
+            for u, x in uses.items():
+                g, s, b = (kwh.get(f"{src}>{u}", 0.0) for src in SRC)
+                x["kwh"] += g + s + b
+                x["solar_kwh"] += s + b * (1.0 - share)
+                x["battery_kwh"] += b
+                x["bought_kwh"] += g + b * share
+                x["eur"] += g * price + b * share * each
+                x["moment_eur"] += (g + s + b) * price
+        take = min(held, out / eta)
+        if held > 1e-6:
+            left = 1.0 - take / held
+            grid, sun, eur = grid * left, sun * left, eur * left
+        g_in = kwh.get("grid>battery", 0.0)
+        grid, sun, eur = grid + g_in * eta, sun + kwh.get("solar>battery", 0.0) * eta, eur + g_in * price
+        if cap_kwh and grid + sun > cap_kwh:                       # it never holds more than fits: the meters drift
+            k = cap_kwh / (grid + sun)
+            grid, sun, eur = grid * k, sun * k, eur * k
+    if n < 8:
+        return None
+    uses["total"] = {k: sum(uses[u][k] for u in BUYERS) for k in uses["rest"]}
+    told = {}
+    for u, x in uses.items():
+        if x["kwh"] < 0.05:
+            continue
+        paid = x["eur"] / x["bought_kwh"] if x["bought_kwh"] >= 0.05 else None
+        told[u] = {**{k: round(x[k], 2) for k in ("kwh", "bought_kwh", "solar_kwh", "battery_kwh")},
+                   "paid": None if paid is None else round(paid, 4), "ratio": None if paid is None else round(paid / avg, 3),
+                   "moment": round(x["moment_eur"] / x["kwh"] / avg, 3)}
+    return {"hours": round(n * BUCKET_S / 3600, 1), "price": round(avg, 4), "uses": told} if "total" in told else None
