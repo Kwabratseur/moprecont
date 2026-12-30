@@ -132,6 +132,31 @@ def lab(browser, tmp_path, request):
     it.close()
 
 
+@pytest.mark.parametrize("lab", ["en"], indirect=True)
+def test_the_debug_report_of_the_simulated_house(lab):
+    """The button on Health asks the house that runs behind the app, with and without names."""
+    lab.until(lambda: lab.ask("/api/house")["state"] == "running")
+    lab.open("mpc")
+    page = None
+
+    def there():
+        nonlocal page
+        page = next((f for f in lab.page.frames if f.query_selector("#copyDebug")), None)
+        return page
+    lab.until(there)
+    page.evaluate("""() => { window.got = []; Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async t => { window.got.push(t); } } }); }""")
+    page.locator("#views button.tab", has_text="Health").click()
+    for n in (1, 2):
+        page.locator("#copyDebug").click()
+        page.wait_for_function("n => window.got.length === n || (!document.querySelector('#copyDebug').dataset.busy && document.querySelector('#copied').textContent)", arg=n)
+        assert page.evaluate("() => window.got.length") == n, page.locator("#copied").text_content()
+        page.locator("label.tick").click()
+    plain, named = page.evaluate("() => window.got")
+    assert "Living room" in named and "Living room" not in plain and "Room 1" in plain
+    assert all("read: outside" in t.split("## Log")[1] for t in (plain, named))
+    assert lab.errors == []
+
+
 @pytest.mark.parametrize("lab", ["nl", "en"], indirect=True)
 def test_the_whole_app_explains_itself(lab):
     page = lab.page

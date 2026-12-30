@@ -37,7 +37,8 @@ from bench import houses, replay as R, run_pages, weather
 from bench.house_memory import Fitter, Memory
 from bench.run_pages import clean
 from bench.thermal_replay import ThermalReplay
-from moprecont import controls, simcase
+import moprecont
+from moprecont import controls, debuglog, simcase
 
 STEP_S = 900
 HISTORY = 192                 # two days before the start, so the pages open with a past
@@ -423,11 +424,21 @@ class LocalHouse:
                 act["presence_predict"] = bool(data["predict"])
             if data.get("away_k") is not None:
                 apply_call(self.controls, "number", "set_value", {"entity_id": "number.mpc_heating_away_k", "value": data["away_k"]})
+        elif what == "debug_report":
+            raise CallError("ask for the debug report on the Health page")
         elif what == "discover_house":
             raise CallError("nothing to look for: this house is simulated, change its rooms on the House page")
         else:
             raise CallError(f"{domain}.{what} is not possible here")
         return []
+
+    def debug_report(self, anonymise=True):
+        """The same report HeatMind makes in Home Assistant, of this simulated house."""
+        def state_of(entity):
+            state = self.eng.table.get(entity)
+            return None if state is None else (state.state, state.attributes)
+        entry = {"version": SOURCE, "data": dict(self.eng.cfg), "options": {}}
+        return debuglog.report(debuglog.facts(self.eng, {"plan": self.out}, entry, state_of, {"moprecont": moprecont.__version__, "house": "simulated"}, anonymise))
 
     def _log(self, price, t_out):
         """One row per quarter for the comparison, the last seven days."""
@@ -611,6 +622,8 @@ def serve(out_dir, speed=900.0, lang="en", seed=20261213, scenario=None, stdin=s
                         replan = True
                     except CallError as err:
                         error = str(err)
+                elif msg.get("cmd") == "debug":
+                    write_json(os.path.join(out_dir, "debug.json"), {"id": msg.get("id"), "text": house.debug_report(msg.get("anonymise") is not False)})
                 elif msg.get("cmd") == "speed":
                     speed = float(np.clip(float(msg.get("x") or 0.0), 0.0, MAX_SPEED))
                     due = time.monotonic() + (STEP_S / speed if speed else 0.0)

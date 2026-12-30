@@ -597,6 +597,25 @@ sources.system(cfg)      # what stands in the house; every page draws this and g
 - `internal_gains` in kW are converted; sensors that are no power (a gas meter, a kWh counter) do not count.
 - Not modelled: a hybrid of two sources for the rooms, and the better efficiency of a boiler on cooler water.
 
+## Debug log (1.35)
+
+`moprecont.debuglog` keeps what the engine did, in lines a person can read. `run_cycle` writes them itself: what it read,
+how it knows the heat, the plan, the devices, health and how long it took, and where a plan failed.
+
+```python
+from moprecont import debuglog
+
+eng.debug("something worth telling")                 # a line of your own
+print(eng._act["debug"][-1])                         # [epoch seconds, level, text], the last 24 hours
+found = debuglog.facts(eng, {"plan": plan}, {"data": config, "options": {}}, lambda entity: None, anonymise=True)
+print(debuglog.report(found))                        # one text of at most 60,000 characters, to paste in an issue
+```
+
+With `anonymise` rooms and entities get a number (`Room 2`, `sensor.e3`), without it they keep their names. People, places,
+addresses and keys are left out of both. `debuglog.Catch` is a logging handler that adds the warnings of a logger. In
+HeatMind this is **Copy debug report** on the Health tab; HeatMind Lab has the same button, for the simulated house and,
+with an access token, for your own (it only reads).
+
 ## Water storage (1.2)
 
 Hot water that heats up with the supply — a buffer tank, the water in pipes and radiators, or a

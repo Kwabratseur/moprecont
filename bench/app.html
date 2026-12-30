@@ -149,7 +149,7 @@
   });
   // a change in the real house: only when you switched that on, and what the page then shows is what Home Assistant says
   async function change(path, body) {
-    if (!HA.control) { const m = HA.token ? T("The controls of your real house are off. Switch them on at the top right.", "De bediening van je echte huis staat uit. Zet hem rechtsboven aan.") : T("HeatMind Lab only watches your real house. With an access token you can also control it: see Settings.", "HeatMind Lab kijkt alleen mee met je echte huis. Met een toegangssleutel kun je het ook bedienen: zie Instellingen."); fault(m); throw new Error(m); }
+    if (!HA.control && !(HA.token && body.service === "debug_report")) { const m = HA.token ? T("The controls of your real house are off. Switch them on at the top right.", "De bediening van je echte huis staat uit. Zet hem rechtsboven aan.") : T("HeatMind Lab only watches your real house. With an access token you can also control it: see Settings.", "HeatMind Lab kijkt alleen mee met je echte huis. Met een toegangssleutel kun je het ook bedienen: zie Instellingen."); fault(m); throw new Error(m); }
     try { const r = await post(path, body); Object.assign(el.hass.states, r.states || {}); return r; } catch (e) { fault(e.message); throw e; }
   }
   el.hass = hass({});

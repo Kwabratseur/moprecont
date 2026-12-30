@@ -17,6 +17,7 @@ from . import control
 from . import cooling as cool_mod
 from . import split as split_mod
 from . import criteria as crit_mod
+from . import debuglog
 from . import dhw as dhw_mod
 from . import water as water_mod
 from . import ev as ev_mod
@@ -1059,6 +1060,7 @@ class EngineCore:
         else:
             ev.append({"t": int(now), "text": str(text)})
         del ev[:-50]
+        self.debug(f"event: {text}")
         self._dirty = True
     def set_states(self, snap):
         """Snapshot van hass.states, gezet vanaf de event loop vóór run_cycle (executor-thread)."""
@@ -1318,11 +1320,19 @@ class EngineCore:
 
     def run_cycle(self) -> dict:
         """One shadow cycle. Never raises — a failed plan degrades to diagnostics only."""
-        t_cycle = time.time()
+        t_cycle, out = time.time(), None
         try:
-            return self._run_cycle()
+            out = self._run_cycle()
+            return out
         finally:
             self._act["cycle_s"] = round(time.time() - t_cycle, 1)
+            for line in debuglog.cycle_lines(self, out, self._act["cycle_s"]):
+                self.debug(line)
+
+    def debug(self, text, level="info"):
+        """A line for the debug log: the last 24 hours in the diagnostics, and Home Assistant's own log when that is on."""
+        _LOGGER.debug("%s", text)
+        debuglog.add(self._act, text, level)
     def _run_cycle(self) -> dict:
         cfg = self._effective_cfg()
         self._plant = self._plant               # the kind of heat source can have been changed in the settings
@@ -1483,6 +1493,7 @@ class EngineCore:
             self._dirty = True
             return summary
         except Exception as err:
+            self.debug("the plan failed at " + debuglog.trace(err), "error")
             return {"optimised": False, "error": repr(err), "t_out": t_out, "price": price}
     # ------------------------------------------------------------------ incident timeline
     def _incidents(self, cfg, summary, now=None):
@@ -3277,7 +3288,7 @@ class EngineCore:
         hist = act.setdefault("water_hist", [])
         water_mod.add_sample(hist, now, l, tank, hp_w, dflag)
         tzh = lambda t: time.localtime(t).tm_hour
-        summ = water_mod.summary(hist, wcfg, now, tz_hour=tzh, cycle_s=act.get("cycle_s") or 300)
+        summ = water_mod.summary(hist, wcfg, now, tz_hour=tzh, cycle_s=DT_S)
         summ.update({"configured": True, "available": True, "kind": water_mod.kind(unit), "unit": unit})
         lk = summ["leak"]["kind"]
         if lk and act.get("water_leak_kind") != lk:
