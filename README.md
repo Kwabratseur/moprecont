@@ -545,6 +545,14 @@ holds `flows` and `now` (W per link), `today.kwh` (kWh per link since midnight, 
 `hist`: 15-minute averages over 48 h of every flow, with `plan_w` (the battery command) and
 `soc_plan` (the charge the hourly plan expected) next to the measured `battery` and `soc`.
 
+### What the electricity cost (1.37)
+
+`energy.bought` tells for `"24"` and `"48"` hours what heat pump, car, rest of the house and `total` paid per bought
+kWh, and that divided by the average price (`ratio`). Electricity from the battery costs what was paid when it was charged,
+losses included; own solar power is not bought and is told apart (`solar_kwh`). `moment` is the ratio without battery and
+solar power: only when it ran. The health check *price_timing* judges the total; without a grid meter it still looks at the
+heat pump alone. `energyflow.bought` can be used on its own.
+
 Since 1.12.2 the live snapshot (`build_live`, every minute in the integration) carries `energy`
 too: the flows of that moment, and the same samples feed today's kWh and the history, so a car that
 starts between two cycles shows at once. The planned charge in the history is where the quarter-hour
@@ -563,6 +571,20 @@ last band calibration and is redone as soon as the week is there.
 
 The integration can publish the rest of the house as a power sensor; pointing `internal_gains` at it
 replaces a hand-made "rest of the house" template, which picks up battery and car flows by mistake.
+
+### Which way a room looks (1.37, a trial)
+
+Every room now gets the sun in the shape of the solar panels, times one learned factor. `moprecont.sunrooms` tries whether it can be
+better: from the panels it works back how much sun there was, with
+[surface-solar-load-statistics](https://github.com/Kwabratseur/Surface_Solar_Load_Statistics) it calculates that sun on 49 planes, and for every
+room it learns which plane explains the temperatures best. **It steers nothing.** Once a day it judges the whole days of the week that it did
+not see yet, first predicting and only then learning, against the model in use, against no sun, and against the shape of the panels learned in the
+same way. `learning.sun_rooms` in the summary and the debug report tell per room the facing and tilt, how sure it is, the errors, and a
+verdict: `learning` (fewer than 30 judged days or 12 sunny ones), `better`, `same` or `worse`. The found facing is the one that fits best,
+with curtains, shade and open doors in it; it need not be the one on the drawing.
+
+It needs the power of the solar panels (`solcast_now`). Facing and size of the panels come from the sensors of Solcast; without them it takes one
+roof towards the equator.
 
 ## Heat sources (1.34)
 

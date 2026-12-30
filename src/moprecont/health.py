@@ -700,7 +700,7 @@ def extra_checks(cfg, get_state, track=None, week=None, ring=None, summary=None,
              "" if r2h is None else f"alleen uur-van-de-dag: R² {r2h:.2f}")
     out.extend(stale_rooms(ring, [z.get("name") for z in zones]
                            + [u.get("name") for u in uncontrolled if u.get("measured", True)], now))
-    pt = price_timing(ring, now)
+    pt = bought_check(((summary or {}).get("energy") or {}).get("bought")) or price_timing(ring, now)
     if pt:
         out.append(pt)
     # cycle duration
@@ -740,8 +740,35 @@ def stale_rooms(ring, names, now, stale_s=STALE_S):
     return out
 
 
+BUYER = {"heat_pump": "warmtepomp", "car": "auto", "rest": "huishouden"}
+DEAR = {"heat_pump": "De warmtepomp betaalt het meest boven het gemiddelde. Een hoger prijsgewicht (profiel 'Eigen') of meer voorverwarmen in "
+                     "goedkope uren helpt; een kort verschil tussen dure en goedkope uren laat weinig te winnen.",
+        "car": "De auto betaalt het meest boven het gemiddelde. Later laten vertrekken of een lagere prijsgrens geeft HeatMind meer goedkope uren om te laden.",
+        "rest": "Het huishouden betaalt het meest boven het gemiddelde. Wasmachine, droger en vaatwasser in goedkope uren laten draaien helpt."}
+
+
+def bought_check(bought):
+    """What the electricity really cost against the average price, with the battery and own solar power counted (energyflow.bought).
+    None when the grid is not measured."""
+    day = (bought or {}).get("24")
+    if not day or day["uses"]["total"]["kwh"] < 1.0 or day["uses"]["total"]["ratio"] is None:
+        return None
+    r = day["uses"]["total"]["ratio"]
+    each = {u: day["uses"][u] for u in BUYER if (day["uses"].get(u) or {}).get("ratio") is not None}
+    det = f"afgelopen 24 u, gemiddelde prijs € {day['price']:.3f}/kWh: " + ", ".join(f"{BUYER[u]} {x['ratio']:.2f}×" for u, x in each.items())
+    two = ((bought.get("48") or {}).get("uses") or {}).get("total") or {}
+    if two.get("ratio") is not None and bought["48"]["hours"] >= 36:
+        det += f"; 48 u: {two['ratio']:.2f}×"
+    # who is to blame: the use that paid the most euros above the average
+    worst = max(each, key=lambda u: (each[u]["ratio"] - 1.0) * each[u]["bought_kwh"]) if each else None
+    status, out = "ok" if r <= 0.97 else ("info" if r <= 1.03 else "warn"), []
+    _chk(out, "price_timing", status, f"Stroom ingekocht tegen {r:.2f}× de gemiddelde prijs", det, DEAR.get(worst, "") if status == "warn" else "")
+    return out[0]
+
+
 def price_timing(ring, now, hours=(24, 48)):
-    """Price paid per kWh by the heat pump vs the plain average price, over the last 24 h and 48 h.
+    """Price paid per kWh by the heat pump vs the plain average price, over the last 24 h and 48 h. Only for a house without a
+    grid meter: it knows nothing of a battery or solar power (see bought_check).
 
     Uses the past ring: electric power 'P' (W) weighted by the price at that time. A ratio below 1
     means the heat pump ran in cheaper hours than average.
