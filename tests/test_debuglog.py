@@ -54,7 +54,7 @@ def test_the_log_keeps_a_day_and_never_grows_without_end():
     D.add(act, "round 143100", now=143200)
     assert len(act["debug"]) == 97 and act["debug"][-1][0] == 143200, "the same line again is one line"
     for i in range(D.KEEP_LINES + 50):
-        D.add(act, f"{i} " + "x" * 900, now=143300)
+        D.add(act, f"{i} " + "x" * 9000, now=143300)
     assert len(act["debug"]) == D.KEEP_LINES and len(act["debug"][-1][2]) == D.LINE
 
 
@@ -111,10 +111,49 @@ def test_a_long_log_still_fits_in_an_issue():
     assert "older ones are only in the diagnostics file" in text and text.startswith("```text") and text.rstrip().endswith("```")
 
 
+def round_of(i, water="55 C"):
+    at = f"12-30 {i // 4 % 24:02d}:{i % 4 * 15:02d}"
+    return [f"{at} read: round {i} " + "r" * 300, f"{at} devices: water: {water}", f"{at} health: level 5; nothing to report"]
+
+
+def test_what_stays_the_same_is_told_once():
+    log = [line for i in range(4) for line in round_of(i)] + round_of(4, "45 C") + round_of(5)
+    shown, left = D._log_part(log, 10 ** 6)
+    assert left == 0 and [x.split(" ", 2)[2] for x in shown if " devices" in x] == ["devices: water: 55 C", "devices: water: 45 C", "devices: water: 55 C"]
+    assert len([x for x in shown if " health" in x]) == 1 and len([x for x in shown if " read" in x]) == 6
+
+
+def test_what_still_held_is_told_when_the_start_is_cut_off():
+    log = [line for i in range(90) for line in round_of(i)]
+    shown, left = D._log_part(log, 5000)
+    assert shown[:2] == round_of(0)[1:] and shown[-1].startswith("12-30 22:15 read: round 89"), "its own time says since when"
+    assert log[left] == shown[2] and sum(len(x) + 1 for x in shown) <= 5000
+    assert D._log_part(["12-30 04:00 read: " + "x" * 900], 100) == ([], 1)
+
+
+def test_the_plan_of_the_battery_has_its_own_line():
+    lines = D.wrote_lines({"wrote": True, "battery_preview": {"slots": ["03:15 charge 72%", "05:15 hold"], "now": 1}, "battery_resent": {"n": 2, "t": 1798655039}})
+    assert lines == ['wrote: yes: {"battery_resent": {"n": 2}}', "battery plan: 03:15 charge 72%, 05:15 hold; now slot 2"]
+
+
+def test_an_entity_is_one_line_with_what_it_is_for():
+    states = {"sensor.e1": {"state": 4.5, "unit_of_measurement": "W", "device_class": "power"}, "climate.e2": {"state": "heat", "hvac_action": "idle"}}
+    roles = [{"role": "Power", "entity": "sensor.e1", "status": "ok"}, {"role": "Room 1", "entity": "climate.e2", "status": "unavailable"},
+             {"role": "Attic", "entity": None, "status": "not set"}]
+    assert D._entity_lines(states, roles) == ["-: Attic [not set]", "sensor.e1: 4.5 W, power - Power", "climate.e2: heat, idle - Room 1 [unavailable]"]
+
+
+def test_a_room_and_its_id_get_the_same_kind_of_number():
+    names = D.Names([{"name": "Attic"}, {"name": "Guest room"}])
+    assert names({"id": "attic", "name": "Attic"}) == {"id": "room_1", "name": "Room 1"}
+    assert names({"id": "guest_room", "name": "Guest room"}) == {"id": "room_2", "name": "Room 2"}
+
+
 def test_the_simulated_house_gives_the_same_report(house):
     named, plain = house.debug_report(False), house.debug_report()
     assert "Living room" in named and "climate.living_room" in named
-    assert "Living room" not in plain and "Room 1" in plain and "## Log (" in plain and '"state": "missing"' not in plain.split("weather.")[0]
+    assert "Living room" not in plain and "Room 1" in plain and "## Log (" in plain and ": missing" not in plain.split("weather.")[0]
+    assert '"planned"' not in plain and "Buitentemperatuur" in plain.split("## Entities")[1]
 
 
 def test_the_lab_asks_its_house_and_waits_for_the_answer(tmp_path, monkeypatch):
