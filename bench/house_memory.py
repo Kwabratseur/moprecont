@@ -57,7 +57,7 @@ class Memory:
 
     def refresh(self, now):
         """Give the engine its week, as HeatMind does from the recorder."""
-        self.eng._week = week.build_week(self.rows, self.eng.cfg, self.eng.house, now, DAYS)
+        self.eng._week = week.build_week(self.rows, self.eng._with_units(self.eng.cfg), self.eng.house, now, DAYS)
         self.eng._week_t = now
 
     def dataset(self, now):

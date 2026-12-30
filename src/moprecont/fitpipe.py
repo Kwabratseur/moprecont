@@ -88,7 +88,9 @@ def run(mc, data, p_old, plant_old, caps, cfg, state, reason="nacht", now=None):
             pass
     # without any heat input the building fit would explain the house without heating: refuse
     if float(np.nansum(np.nan_to_num(data["Qhp"]))) < 1000.0 * 4:      # < 1 kWh in the whole window
-        out["error"] = "geen warmte-invoer in de historie (warmtepompvermogen / ventielstanden leeg)"
+        silent = data.get("heat_source") == "nominal" and data.get("heat_ways", ["nominal"])[0] != "nominal"
+        out["error"] = ("de ingestelde warmtemeting geeft geen waarden, en geen thermostaat vroeg om warmte" if silent else
+                        "er is in deze dagen niet gestookt; het model leert zodra de verwarming draait")
         return out
     caps = dict(caps, **(data.get("caps") or {}))
     train, val = _split(data)
@@ -97,7 +99,7 @@ def run(mc, data, p_old, plant_old, caps, cfg, state, reason="nacht", now=None):
             plant, pinfo = mc.fit_plant(train, plant_old)
         else:
             plant = dict(plant_old)
-            pinfo = {"skipped": "geen thermisch warmtepompvermogen en/of aanvoer-/compressordata"}
+            pinfo = {"skipped": "geen gemeten warmte en/of aanvoertemperatuur"}
         pinfo["heat_source"] = data.get("heat_source")
         th, th_n = mc.thermostat_offsets(train)
         plant["th_offset"] = [round(v, 2) if v is not None else mc.THERMOSTAT_OFFSET for v in th]

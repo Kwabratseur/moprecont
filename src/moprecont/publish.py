@@ -7,6 +7,7 @@ the same mapping, so a simulated house (``bench/local_house.py``) shows what a r
 """
 import time
 
+from . import sources as src_mod
 from .const import API_VERSION
 
 SOURCE = "mpc_heating (HACS)"      # who fed the page; the simulator passes its own name
@@ -175,7 +176,7 @@ def mpc_json_payload(data, cfg, marker_on, now=None, params=None, track=None, ri
     past_keys = ("sup", "sup_plan", "sup_base", "P", "P_plan", "price", "To", "applied", "mode", "pv",
                  "master", "master_plan", "Qv", "cop", "cop_pred", "fan", "fan_plan", "blind", "tank",
                  "tank_sp", "dhw", "blind_plan", "co2", "co2_pred1", "fan_mpc", "blind_mpc", "ev",
-                 "ev_soc", "bat_soc")
+                 "ev_soc", "bat_soc", "F", "Qh")
     past = {k: (ring_series(k) or _nulls(n_past)) for k in past_keys}
     past["price"] = past1("price", live.get("price"))
     past["To"] = past1("To", live.get("t_out"))
@@ -191,11 +192,11 @@ def mpc_json_payload(data, cfg, marker_on, now=None, params=None, track=None, ri
 
     future_keys = ("master_plan", "dhw_sp", "Qv", "ev_plan", "sup", "sup_base", "Tw", "P", "cop",
                    "heating", "P_base", "price", "To", "pv", "fan", "fan_base", "blind", "blind_base",
-                   "co2", "co2_base", "night", "price_eff")
+                   "co2", "co2_base", "night", "price_eff", "F", "Qh", "F_base", "Qh_base")
     future = {k: _nulls(n_future) for k in future_keys}
     future["sup"] = series.get("sup") or _arr([plan.get("sup_now")], n_future)
     future["P"] = series.get("P") or _nulls(n_future)
-    for key in ("P_base", "Tw", "cop", "heating", "price_eff", "sup_base", "Qv", "ev_plan", "night"):
+    for key in ("P_base", "Tw", "cop", "heating", "price_eff", "sup_base", "Qv", "ev_plan", "night", "F", "Qh", "F_base", "Qh_base"):
         if series.get(key) is not None:
             future[key] = series[key]
     future["price"] = inp_series.get("price") or _arr([live.get("price")], n_future)
@@ -252,6 +253,8 @@ def mpc_json_payload(data, cfg, marker_on, now=None, params=None, track=None, ri
         "water": extras.get("water"),
         "split": extras.get("split"),
         "sources": plan.get("sources"),
+        # what stands in the house (sources.system): every page draws its devices from this
+        "system": src_mod.system(cfg),
         "trust": {"alpha": trust.get("alpha"), "g": trust.get("g"), "rmse_1h_mean": trust.get("rmse_1h_mean"),
                   "quality": trust.get("quality"), "held": trust.get("held")},
         "cycles": data.get("cycles"),
@@ -345,7 +348,9 @@ def live_now_values(live):
           "hp_power": live.get("hp_power_w"), "price_live": live.get("price"), "Qv": live.get("Qv"),
           "master": live.get("master_sp"), "ev": live.get("ev_w"), "ev_soc": live.get("ev_soc"),
           "fan": live.get("fan_pct"), "tank": live.get("tank_c"), "tank_sp": live.get("tank_sp"),
-          "bat_soc": live.get("battery_soc"), "cop": live.get("cop")}
+          "bat_soc": live.get("battery_soc"), "cop": live.get("cop"),
+          # the heat source now: what goes in (W of electricity, gas or heat), the heat it gives, how that is known
+          "source": live.get("source")}
     # per-zone entries (HACS shape) under their own key, plus flat only where no flat key exists
     # (a room called "master" or "sup" must not replace nv.master / nv.sup)
     nv["zones"] = {zid: {"t": z.get("t"), "sp": z.get("sp")} for zid, z in (live.get("zones") or {}).items()}

@@ -17,10 +17,12 @@ Pure python + numpy.
 """
 import numpy as np
 
+from . import sources as src_mod
+
 INTERNAL_MAX_DEFAULT = 2000.0   # W: people, cooking and appliances of a normal household rarely sit above this
 DHW_THRESHOLD = 5.0             # °C/h boiler rise that counts as loading the boiler
 DHW_OUTLET_K = 8.0              # outlet this far above the space-heating setpoint = loading the boiler
-HEAT_NOMINAL_W = 6000.0         # level 0: heat output while the thermostats call for heat
+HEAT_NOMINAL_W = src_mod.HEAT_NOMINAL_W     # level 0: heat output while the thermostats call for heat
 SUPPLY_DEFAULT = 35.0
 
 
@@ -33,8 +35,10 @@ def _as_list(v):
 def caps(cfg):
     """What the installation measures (AppDaemon level caps)."""
     cfg = cfg or {}
-    return {"hp_thermal": bool(cfg.get("hp_capacity_kw")), "hp_electric": bool(cfg.get("hp_power")),
-            "hp_internal": bool(cfg.get("hp_outlet") and (cfg.get("hp_compressor") or cfg.get("hp_power"))),
+    ways = src_mod.methods(cfg)
+    return {"hp_thermal": bool(cfg.get("hp_capacity_kw")) or "meter" in ways,
+            "hp_electric": bool(cfg.get("hp_power")) or "electric" in ways,
+            "hp_internal": bool(cfg.get("hp_outlet") and (cfg.get("hp_compressor") or ways != ["nominal"])),
             "supply_control": bool(cfg.get("supply_setpoint"))}
 
 
@@ -52,44 +56,39 @@ def _covered(week, key):
 
 
 def heat_source(cfg, week=None):
-    """Best source for the delivered heat: thermal (measured), electric (power x COP) or nominal.
+    """How the delivered heat is known, best first (sources.methods): thermal, meter, level, burner, electric or nominal.
 
     With ``week`` the choice follows the data that is really there: a configured sensor that does
     not exist (renamed entity) or never reported must not count as a measurement, otherwise the
     fit sees zero heat delivered all week.
     """
-    c = caps(cfg)
-    if week is None:
-        return "thermal" if c["hp_thermal"] else "electric" if c["hp_electric"] else "nominal"
-    if c["hp_thermal"] and _covered(week, "Qhp"):
-        return "thermal"
-    if c["hp_electric"] and _covered(week, "P"):
-        return "electric"
-    return "nominal"
+    ways = src_mod.methods(cfg)
+    return next((m for m in ways if m == "nominal" or week is None or _covered(week, src_mod.READS[m])), "nominal")
 
 
 HP_RUNNING_W = 300.0       # without a compressor-frequency sensor: running above this electric power
 
 
 def run_col(week, cfg=None):
-    """The 'is it running' signal: the compressor frequency when there is one, else the heat pump's
-    electric power above hp_running_w (300 W) mapped to 30 / 0 (a frequency is not required)."""
+    """The 'is it running' signal: the compressor frequency when there is one, else the burner, its level, or the
+    power that goes into the source (30 = runs, 0 = off)."""
     week = week or {}
     comp = week.get("comp")
     if comp is not None:
         return np.asarray(comp, float)
-    P = week.get("P")
-    if P is None:
-        return None
     thr = float((cfg or {}).get("hp_running_w") or HP_RUNNING_W)
-    P = np.asarray(P, float)
-    return np.where(np.isfinite(P), np.where(P > thr, 30.0, 0.0), np.nan)
+    fuel = src_mod.burns(cfg)
+    for key, limit in (("burn", 0.5), ("level", 1.0), ("F", src_mod.BURNING_W), *((() if fuel else (("P", thr),)))):
+        if week.get(key) is not None:
+            a = np.asarray(week[key], float)
+            return np.where(np.isfinite(a), np.where(a > limit, 30.0, 0.0), np.nan)
+    return None
 
 
 def data_caps(cfg, week):
     """caps() narrowed to what the week dataset really measured."""
     c = caps(cfg)
-    c["hp_thermal"] = c["hp_thermal"] and _covered(week, "Qhp")
+    c["hp_thermal"] = heat_source(cfg, week) in ("thermal", "meter")
     c["hp_electric"] = c["hp_electric"] and _covered(week, "P")
     c["hp_internal"] = c["hp_internal"] and _covered(week, "outlet") and run_col(week, cfg) is not None
     return c
@@ -243,18 +242,23 @@ def dhw_series(week, cfg, n):
     b = week.get("dhw")
     if b is not None and np.isfinite(b).any():
         return np.nan_to_num(np.clip(np.asarray(b, float), 0.0, 1.0), nan=0.0)
+    asks = [np.nan_to_num(np.asarray(week[key], float)) for key in week if key.endswith("|valve")]
+    runs = run_col(week, cfg)
+    if src_mod.shares_tap(cfg) and runs is not None and sum(a.sum() for a in asks) > 0:
+        # a boiler without a tank also makes the hot water: what it burns while no room asks for heat went to a tap
+        return ((np.nan_to_num(runs) > 5) & (sum(asks) < 0.05)).astype(float)
     return np.zeros(n)
 
 
-def heat_estimate(src, plant, Qhp, Pel, valve, sup, t_out, mc, nominal_w=HEAT_NOMINAL_W):
-    """Heat delivered by the heating system (W) from the best source the installation has."""
-    if src == "thermal":
-        return np.nan_to_num(Qhp)
-    if src == "electric":
-        tw = mc.water_temp(plant, np.where(np.isnan(sup), 40.0, sup), t_out)
-        return np.maximum(np.nan_to_num(Pel) - plant["standby"], 0) * mc.cop(plant, tw, t_out)
+def heat_estimate(how, plant, week, d, cfg, mc):
+    """Heat delivered by the heating system (W) over the week, by the method ``how`` (sources.methods)."""
     ua = np.asarray(plant["UA"], float)
-    return (np.nan_to_num(valve) @ ua) / ua.sum() * nominal_w
+    vals = {k: np.nan_to_num(np.asarray(week[k], float)) for k in ("Qhp", "F", "level", "burn", "P") if week.get(k) is not None}
+    vals["share"] = (np.nan_to_num(d["valve"]) @ ua) / ua.sum()
+    cop = 1.0
+    if how == "electric":
+        cop = mc.cop(plant, mc.water_temp(plant, np.where(np.isnan(d["sup_sp"]), 40.0, d["sup_sp"]), d["T_o"]), d["T_o"])
+    return src_mod.heat_w(how, cfg, vals, cop, plant["standby"])
 
 
 def build(week, cfg, house, mc, plant):
@@ -291,7 +295,7 @@ def build(week, cfg, house, mc, plant):
     if unc:
         av["ongestuurde kamers"] = float(np.isfinite(Tz[:, len(zones):]).mean())
     if c["hp_thermal"]:
-        av["warmtepompvermogen"] = float(np.isfinite(col("Qhp")).mean())
+        av["warmtevermogen"] = float(np.isfinite(col("Qhp" if "Qhp" in week or not src_mod.burns(cfg) else "F")).mean())
     if c["hp_electric"]:
         av["elektrisch vermogen"] = float(np.isfinite(col("P")).mean())
     if c["supply_control"]:
@@ -357,8 +361,7 @@ def build(week, cfg, house, mc, plant):
             d["T_att"] = np.where(np.isnan(d["T_att"]), np.nanmean(d["Tz"], axis=1) - 2, d["T_att"])
     src = heat_source(cfg, week)
     if src != "thermal":
-        d["Qhp"] = heat_estimate(src, plant, d["Qhp"], d["Pel"], d["valve"], d["sup_sp"], d["T_o"], mc,
-                                 float(cfg.get("heat_nominal_w") or HEAT_NOMINAL_W))
+        d["Qhp"] = heat_estimate(src, plant, week, d, cfg, mc)
     if "co2" in d:
         fan = (cfg.get("extras") or {}).get("fan") or {}
         try:
@@ -374,6 +377,6 @@ def build(week, cfg, house, mc, plant):
     d["internal"] = internal_check(I_raw, cap)
     if d["internal"] is not None and d.get("w") is not None:
         d["internal"]["down_weighted"] = round(float(np.mean(d["w"] < 1)), 3)
-    d["heat_source"] = src
+    d["heat_source"], d["heat_ways"] = src, src_mod.methods(cfg)
     d["caps"] = data_caps(cfg, week)
     return d

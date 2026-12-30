@@ -142,7 +142,7 @@ def cooling_decision(cfg, *, now, Tz, upper, dp, sub_dew=False, valves=None, run
         return {"active": True, "hvac": "off", "running": False, "supply": None, "blocked": False,
                 "valves": {z: False for z in valves}, "setpoints": {}, "swaps": swaps,
                 "reason": "CV-modus handmatig Uit",
-                "notes": [("uit", "CV-modus staat handmatig op Uit: de warmtepomp doet alleen nog tapwater")]}
+                "notes": [("uit", "CV-modus staat handmatig op Uit: de warmtebron doet alleen nog tapwater")]}
     if ov == "heat":
         # hand heating: the heat pump stays on heating, also in the middle of summer
         return {"active": False, "hvac": "heat", "hand_heat": True, "running": False, "supply": None,

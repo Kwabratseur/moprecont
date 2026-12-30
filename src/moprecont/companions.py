@@ -95,7 +95,7 @@ def forecast_map(states):
     return out
 
 
-_HP = re.compile(r"heat_?pump|warmtepomp|machine_power|compressor")
+_HP = re.compile(r"heat_?pump|warmtepomp|machine_power|compressor|(^|_)gas(_|$)|boiler|ketel|burner|brander|stadsverwarming|district_heat")
 _EV = re.compile(r"(^|_)(ev|car|auto|laadpaal|charger|wallbox)(_|$)|\d+_\d+_\d+_\d+")
 _TOTAL = re.compile(r"meter|total|consumption|verbruik|grid|net_|_rest|rest_|house|huis|switchboard")
 

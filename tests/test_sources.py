@@ -33,7 +33,9 @@ def test_gas_space_heating_with_an_electric_tank():
 
 def test_electric_and_district_space_heating_use_their_own_price():
     el, gas = np.full(4, 0.3), np.full(4, 0.12)
-    assert S.space_ctx({"sources": [{"use": "space", "type": "electric"}]}, gas, el)["price_gas"] is el
+    # an element goes through its electric power (COP 1), so that own solar counts for it too
+    electric = {"sources": [{"use": "space", "type": "electric"}]}
+    assert S.space_ctx(electric, gas, el) == {"heat_carrier": "electric"} and S.plant_for({"eta": 0.4}, electric)["cop_fixed"] == 1.0
     ctx = S.space_ctx({"sources": [{"use": "space", "type": "district"}]}, gas, el)
     assert ctx["price_gas"] is gas and ctx["gas_eta"] == 1.0
 

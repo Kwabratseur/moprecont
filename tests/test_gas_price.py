@@ -102,6 +102,7 @@ def test_engine_gas_price_fallback_ratio_and_carrier():
     from test_house_cende import CendeEngine, DATA, S
     data = dict(DATA)
     data["extras"] = {"boiler": {"entity": "climate.gas_boiler"}}
+    data["price_gas_ratio"] = 0.5
     eng = CendeEngine(time.time(), data=data)
     eng.table["climate.gas_boiler"] = S("climate.gas_boiler", "heat", current_temperature=55.0, temperature=55.0)
     out = eng.run_cycle()

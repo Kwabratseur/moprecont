@@ -312,6 +312,8 @@ def _apply(mc, opt, ctx, grid, inp, fixed, price, *, sysd, p, plant, x0, d0, tra
     pf_new = float(np.atleast_1d(res.get("Pfan", 0.0))[0])
     pf_old = float(np.atleast_1d(opt["res"].get("Pfan", 0.0))[0])
     dP = float(res["P"][0] + pf_new - opt["res"]["P"][0] - pf_old)
+    if res.get("F") is not None and ctx.get("price_gas") is not None:      # a boiler: what varies is its gas or heat
+        dP, pr = float(res["F"][0] - opt["res"]["F"][0]), np.asarray(ctx["price_gas"], float)[:N]
     # what it costs to make this heat now and not later in the day: heat left out now is only put off, it is not a saving
     cost = dP * float(pr[0] - np.mean(pr[:DAY_STEPS])) * DT / 3.6e6
     acc["cost_eur"] = round(float(acc.get("cost_eur", 0.0)) + cost, 3)
@@ -520,7 +522,7 @@ def learned_overview(track, plant=None, p=None, act=None, rooms=None, zones=None
     fin = [v for v in val if v is not None and v == v]
     row("Huismodel", "warmtecapaciteit, schil, koppelingen tussen kamers",
         f"validatie 6 u {sum(fin) / len(fin):.2f} K" if fin else None,
-        "8 dagen kamertemperaturen, buiten, warmtepompwarmte, zon, ventilatie (nachtelijke fit)",
+        "8 dagen kamertemperaturen, buiten, warmte van de bron, zon, ventilatie (nachtelijke fit)",
         fit_t, pi.get("usable") or pi.get("steps"),
         ratio=max([v for k, v in unc.items() if k in ("Cz", "Cm", "Hm", "K", "Kv", "k_env")] or [None]) if unc else None)
     if plant.get("UA"):
@@ -535,9 +537,9 @@ def learned_overview(track, plant=None, p=None, act=None, rooms=None, zones=None
             "gemeten warmte terwijl het CV-water stroomt, beoordeeld op de kamer en haar buren", fit_t, None,
             state="leert")
     if pi.get("cop_median") is not None or pi.get("stooklijn_n"):
-        row("Warmtepomp", "COP en stooklijn",
+        row("Warmtebron", "COP en stooklijn" if pi.get("cop_median") is not None else "stooklijn",
             f"COP mediaan {pi['cop_median']:.1f}" if pi.get("cop_median") is not None else None,
-            f"warmtepompvermogen + aanvoer ({pi.get('heat_source') or '?'}), buitentemperatuur", fit_t,
+            f"warmte van de bron + aanvoer ({pi.get('heat_source') or '?'}), buitentemperatuur", fit_t,
             pi.get("stooklijn_n"))
     th, thn = plant.get("th_offset") or [], pi.get("th_offset_n") or track.get("th_offset_n") or []
     for i, n in enumerate(zn):
@@ -564,7 +566,7 @@ def learned_overview(track, plant=None, p=None, act=None, rooms=None, zones=None
             state="geleerd" if (fc.get("r2") or 0) > 0.6 else "leert")
     mg = track.get("master_gate") or {}
     if mg:
-        row("Master-thermostaat", "wanneer hij de warmtepomp vrijgeeft",
+        row("Master-thermostaat", "wanneer hij de warmtebron vrijgeeft",
             f"50 % bij {mg['x50']:+.1f} K, 90 % bij {mg['x90']:+.1f} K" if mg.get("x90") is not None else None,
             "offset-sweep (nacht) en schakelmomenten", None, mg.get("n"),
             state="geleerd" if mg.get("x90") is not None else "leert")

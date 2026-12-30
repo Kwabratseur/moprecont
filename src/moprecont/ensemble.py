@@ -274,14 +274,16 @@ def disturbance_spread(d_hist, nz, now):
 
 # ------------------------------------------------------------------ calibration (learning the band)
 def measured_heating_kwh(week, date_iso):
-    """Space-heating electricity of a past local day from the week dataset (tap-water steps removed)."""
-    if not week or "P" not in week:
+    """What space heating used on a past local day (electricity, or the gas or heat of a boiler) from the week
+    dataset, tap-water steps removed."""
+    used = "F" if "F" in (week or {}) else "P"
+    if not week or used not in week:
         return None
     d = datetime.fromisoformat(date_iso)
     a, b = d.timestamp(), (d + timedelta(days=1)).timestamp()
     g = week["grid"]
     sel = (g >= a) & (g < b)
-    P = week["P"][sel]
+    P = week[used][sel]
     # tap-water share per step: the detected fraction (tank rise / outlet above the supply setpoint),
     # the heat pump's own flag only as fallback: it is often off while the boiler is being loaded,
     # which counted the boiler's electricity as space heating
@@ -324,7 +326,7 @@ def update_cal(state, week, today):
     the same day instead of a day later.
     """
     log = state.get("outlook_log", {})
-    if not week or "P" not in week:
+    if not week or not ("P" in week or "F" in week):
         # the measured week is not loaded yet (right after a restart): keep the last calibration
         # instead of marking every day as waiting and dropping the band factors
         return state.get("outlook_cal")
@@ -445,7 +447,11 @@ def run(mc, ctx, members=40, seed=None, attr_members=6):
         return np.maximum(S, 0) * ratio
 
     central = run1(T_o, ratio * S50, I, d0, np.zeros(NZ))
-    P_m = np.empty((members, N))
+    # the energy that heating costs: electricity, or the gas or heat of a boiler, at its own price. P stays electric:
+    # it is what the battery and the grid see
+    used = "F" if "F" in central else "P"
+    price_used = np.asarray(ctx["price_fuel"], float) if used == "F" and ctx.get("price_fuel") is not None else price
+    P_m, U_m = np.empty((members, N)), np.empty((members, N))
     T_m = np.empty((members, N, NZ))
     To_m = np.empty((members, N))
     S_m = np.empty((members, N))
@@ -457,7 +463,7 @@ def run(mc, ctx, members=40, seed=None, attr_members=6):
         dz = d0 + sd_d * rng.standard_normal(NZ)
         bias = sd_b * rng.standard_normal(NZ)
         r = run1(To, S, Ii, dz, bias)
-        P_m[m] = r["P"]
+        P_m[m], U_m[m] = r["P"], r[used]
         T_m[m] = r["T"][1:, :NZ]
         To_m[m] = To
         S_m[m] = S
@@ -478,7 +484,7 @@ def run(mc, ctx, members=40, seed=None, attr_members=6):
             else:
                 dz = d0 + sd_d * rng.standard_normal(NZ)
                 bias = sd_b * rng.standard_normal(NZ)
-            wk.append(float(run1(To, S, Ii, dz, bias)["P"].sum() * DT / 3.6e6))
+            wk.append(float(run1(To, S, Ii, dz, bias)[used].sum() * DT / 3.6e6))
         src_sd[tag] = round(float(np.std(wk)), 2)
     cal = ctx.get("cal") or {}
     daily = []
@@ -486,14 +492,14 @@ def run(mc, ctx, members=40, seed=None, attr_members=6):
         msk = dmask[d]
         if msk.sum() < 8:
             continue
-        e_m = P_m[:, msk].sum(axis=1) * DT / 3.6e6
-        e_c = float(central["P"][msk].sum() * DT / 3.6e6)
+        e_m = U_m[:, msk].sum(axis=1) * DT / 3.6e6
+        e_c = float(central[used][msk].sum() * DT / 3.6e6)
         dhw = float(dhw_P[msk].sum() * DT / 3.6e6)
         lead = (d - uniq[0]).days
         f = float(cal.get(str(lead), 1.0))
         p10, p50, p90 = np.percentile(e_m, [10, 50, 90])
         p10, p90 = p50 - f * (p50 - p10), p50 + f * (p90 - p50)
-        cost = float(np.sum((central["P"][msk] + dhw_P[msk]) * price[msk]) * DT / 3.6e6)
+        cost = float(np.sum(central[used][msk] * price_used[msk] + dhw_P[msk] * price[msk]) * DT / 3.6e6)
         p10, p50, p90 = float(p10), float(p50), float(p90)
         daily.append({"date": d.isoformat(), "lead": lead, "partial": bool(msk.sum() < 96),
                       "p10": round(max(0.0, p10) + dhw, 1), "p50": round(p50 + dhw, 1), "p90": round(p90 + dhw, 1),
@@ -571,7 +577,7 @@ def run(mc, ctx, members=40, seed=None, attr_members=6):
     try:
         tw_h = hr(np.asarray(central["Tw"], float))
         cop_out = {"p10": _r1(mc.cop(plant, tw_h, toq[0]), 2), "p50": _r1(mc.cop(plant, tw_h, toq[1]), 2),
-                   "p90": _r1(mc.cop(plant, tw_h, toq[2]), 2), "heating": [bool(v > 50) for v in hr(central["P"])]}
+                   "p90": _r1(mc.cop(plant, tw_h, toq[2]), 2), "heating": [bool(v > 50) for v in hr(central["Qh"])]}
     except Exception:
         cop_out = None
     hdates = [datetime.fromtimestamp(grid[0] + 3600 * h).date() for h in range(H)]
@@ -596,6 +602,9 @@ def run(mc, ctx, members=40, seed=None, attr_members=6):
     return {"t0": int(grid[0]), "step_s": 3600, "n": H, "members": members, "plan_h": n_plan // SPH,
             "P": {"p10": _r1(np.maximum(q10, 0), 0), "p50": _r1(q50, 0), "p90": _r1(q90, 0),
                   "central": _r1(hr(central["P"]) + hr(dhw_P), 0)},
+            # gas or district heat (W); None when the house heats with electricity
+            "F": None if used == "P" else dict(zip(("p10", "p50", "p90"), (
+                _r1(np.maximum(v, 0), 0) for v in np.percentile(hr(U_m), [10, 50, 90], axis=0)))),
             "load": load_out,
             "cop": cop_out,
             "T_o": {"p10": _r1(toq[0]), "p50": _r1(toq[1]), "p90": _r1(toq[2]), "no_forecast_h": int(no_fc.sum() // SPH)},

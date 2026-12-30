@@ -155,6 +155,11 @@ def plan_summary(out, zone_names, grid=None):
         P = res.get("P")
         if P is not None and len(P) >= n:
             series["P"] = [round(float(v), 0) for v in P[:n]]
+        for key in ("F", "Qh"):                      # gas or heat that goes in, heat that comes out (W)
+            if res.get(key) is not None and len(res[key]) >= n:
+                series[key] = [round(float(v), 0) for v in res[key][:n]]
+                if base_res is not None and base_res.get(key) is not None and len(base_res[key]) >= n:
+                    series[key + "_base"] = [round(float(v), 0) for v in base_res[key][:n]]
         Tw = res.get("Tw")
         if Tw is not None and len(Tw) >= n:
             series["Tw"] = [round(float(v), 1) for v in Tw[:n]]

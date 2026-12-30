@@ -456,6 +456,8 @@ def cop(plant, tw, t_out):
     Returns:
         COP, limited to 1.3–8.
     """
+    if plant.get("cop_fixed"):               # a boiler or an element: no outdoor air involved
+        return np.full(np.broadcast_shapes(np.shape(tw), np.shape(t_out)), float(plant["cop_fixed"]))
     lift = np.maximum(np.asarray(tw) - np.asarray(t_out) + plant["lift"], 5.0)
     return np.clip(plant["eta"] * (np.asarray(tw) + 273.15) / lift, 1.3, 8.0)
 
@@ -680,6 +682,10 @@ def simulate(sys, p, plant, x0, d0, inp, sp, sup, tau_d=6 * 3600.0):
     else:
         q_hp = tot + np.where(tot > 1, plant["q_loss"], 0.0)
         out |= {"P": q_hp / cop(plant, Tw, T_o[:, None]) + plant["standby"], "Tw": Tw}
+    out["Qh"] = q_hp                                       # heat the source gives, losses on the way included
+    if plant.get("carrier"):                               # gas or district heat: only its pump uses electricity
+        out["F"] = q_hp / float(plant.get("fuel_eta") or 1.0)
+        out["P"] = np.full_like(q_hp, plant["standby"])
     # electricity beside the heat source, only for what the house has: its own cooling and the pump
     if cool is not None:
         out["Pcool"] = Qcool.sum(axis=2) / float(plant.get("eer", 3.0))
@@ -1147,7 +1153,7 @@ def fit_plant(data, plant=None):
         steady = run & np.concatenate([[False], run[:-1]])
         pel = data["Pel"][run] - plant["standby"]
         ok = (pel > 200) & steady[run]
-        if ok.sum() > 20:
+        if ok.sum() > 20 and not plant.get("cop_fixed"):
             cop_m = data["Qhp"][run][ok] / pel[ok]
             tw, to = data["Tw_meas"][run][ok], data["T_o"][run][ok]
             carnot = (tw + 273.15) / np.maximum(tw - to + plant["lift"], 5)
@@ -1623,9 +1629,11 @@ def plan_terms(res, ctx, w):
         # electric (fans, cooling, pump) stays on the electricity price. kWh reported as thermal kWh.
         eta = float(ctx.get("gas_eta", 0.95))
         qloss = float(ctx.get("q_loss_w", 0.0))
-        q_th = q + (res["Qp"].sum(axis=-1) if res.get("Qp") is not None else 0.0) + qloss
-        kwh = np.sum(q_th / eta, axis=-1) * DT / 3.6e6
-        energy = np.sum(np.asarray(ctx["price_gas"][:N], float) * q_th / eta, axis=-1) * DT / 3.6e6
+        fuel = res.get("F")                              # what the boiler burns, with a storage tank in between too
+        if fuel is None:
+            fuel = (q + (res["Qp"].sum(axis=-1) if res.get("Qp") is not None else 0.0) + qloss) / eta
+        kwh = np.sum(fuel, axis=-1) * DT / 3.6e6
+        energy = np.sum(np.asarray(ctx["price_gas"][:N], float) * fuel, axis=-1) * DT / 3.6e6
         energy = energy + np.sum(ctx["price_eff"][:N] * np.broadcast_to(aux, P.shape), axis=-1) * DT / 3.6e6
     else:
         kwh = np.sum(P, axis=-1) * DT / 3.6e6
