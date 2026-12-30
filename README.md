@@ -612,7 +612,8 @@ print(debuglog.report(found))                        # one text of at most 60,00
 ```
 
 With `anonymise` rooms and entities get a number (`Room 2`, `sensor.e3`), without it they keep their names. People, places,
-addresses and keys are left out of both. `debuglog.Catch` is a logging handler that adds the warnings of a logger. In
+addresses and keys are left out of both. What a round says again without a change is told once, and lines are kept whole (1.35.1).
+`debuglog.Catch` is a logging handler that adds the warnings of a logger. In
 HeatMind this is **Copy debug report** on the Health tab; HeatMind Lab has the same button, for the simulated house and,
 with an access token, for your own (it only reads).
 

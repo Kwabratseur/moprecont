@@ -17,7 +17,7 @@ from .house import slug
 
 KEEP_S = 24 * 3600
 KEEP_LINES = 2500
-LINE = 400                     # characters of one line
+LINE = 2000                    # characters of one line: a whole one fits, a runaway message does not
 CLIP = 60000                   # characters of a report to paste: an issue or a post on GitHub takes 65536
 SECRET = {"presence", "persons", "person", "latitude", "longitude", "location", "address", "token", "api_key", "access_token",
           "password", "username", "email", "url", "host", "presence_entity", "presence_override", "holiday_calendar",
@@ -31,6 +31,7 @@ DOMAINS = {"alarm_control_panel", "automation", "binary_sensor", "button", "cale
 PEOPLE = {"person", "device_tracker", "calendar", "zone", "notify"}      # these are about somebody, whatever is ticked
 PLAIN = {"on", "off", "unavailable", "unknown", "heat", "cool", "auto", "idle", "heating", "cooling"}      # states that say nothing about people
 ENTITY = re.compile(r"(?<![\w.])([a-z][a-z_]*)\.([a-z0-9_]+)(?![\w.])")
+SAME = re.compile(r"\S+ \S+ (heat|devices|battery plan|health): (.*)")      # what a round always tells: once is enough while it stays the same
 SCRUB = ((re.compile(r"\b[a-z][a-z0-9+.-]*://[^\s'\"<>)\]]+", re.I), "<url>"),
          (re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+"), "<email>"),
          (re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])"), "<address>"),
@@ -158,9 +159,15 @@ def cycle_lines(eng, out, seconds=None):
 def wrote_lines(wrote):
     """What went to the devices, what was left alone and what failed."""
     wrote = wrote or {}
-    sent = {k: v for k, v in wrote.items() if k not in ("wrote", "reason", "errors", "skipped") and v not in (None, {}, [])}
+    sent = {k: v for k, v in wrote.items() if k not in ("wrote", "reason", "errors", "skipped", "battery_preview") and v not in (None, {}, [])}
+    if isinstance(sent.get("battery_resent"), dict):
+        sent["battery_resent"] = {k: v for k, v in sent["battery_resent"].items() if k != "t"}
     lines = [f"wrote: {'yes' if wrote.get('wrote') else 'no'}{', ' + str(wrote['reason']) if wrote.get('reason') else ''}"
              + (": " + json.dumps(sent, default=str, ensure_ascii=False) if sent else "")]
+    preview = wrote.get("battery_preview")
+    if isinstance(preview, dict) and preview.get("slots"):
+        now = preview.get("now")
+        lines.append("battery plan: " + ", ".join(map(str, preview["slots"])) + (f"; now slot {now + 1}" if isinstance(now, int) else ""))
     if wrote.get("skipped"):
         lines.append("left alone: " + ", ".join(map(str, wrote["skipped"])))
     return lines + [f"write failed: {k}: {v}" for k, v in (wrote.get("errors") or {}).items()]
@@ -189,7 +196,7 @@ class Names:
                     names.setdefault(text, f"Room {i}" if text == str(room.get("name")) else f"room_{i}")
         words = sorted(names, key=len, reverse=True)
         self.words = re.compile(r"(?<!\w)(?:" + "|".join(map(re.escape, words)) + r")(?!\w)", re.I) if words else None
-        self.lower = {}
+        self.exact, self.lower = names, {}
         for text, number in names.items():
             self.lower.setdefault(text.lower(), number)
 
@@ -209,7 +216,7 @@ class Names:
         for rx, instead in SCRUB:
             value = rx.sub(instead, value)
         value = ENTITY.sub(self._entity, value)
-        return self.words.sub(lambda m: self.lower[m.group(0).lower()], value) if self.words else value
+        return self.words.sub(lambda m: self.exact.get(m.group(0)) or self.lower[m.group(0).lower()], value) if self.words else value
 
     def __call__(self, x):
         if isinstance(x, str):
@@ -288,30 +295,85 @@ def facts(eng, data, entry, state_of, versions=None, anonymise=True, people=()):
     return {**out, "entities": entities}
 
 
+def _short(x):
+    """Numbers as a person writes them: 3.4453078462788596 is 3.445."""
+    if isinstance(x, float):
+        return round(x, 3)
+    if isinstance(x, dict):
+        return {k: _short(v) for k, v in x.items()}
+    return [_short(v) for v in x] if isinstance(x, (list, tuple)) else x
+
+
+def _entity_lines(states, roles):
+    """One line for each entity: its state, what kind of sensor it is and what HeatMind uses it for."""
+    used, lines = {}, []
+    for e in roles:
+        status = e.get("status")
+        what = f"{e.get('role')}{'' if status == 'ok' else f' [{status}]'}"
+        if e.get("entity") in states:
+            used.setdefault(e["entity"], {})[what] = True          # a dict: the same role twice is one
+        else:
+            lines.append(f"{e.get('entity') or '-'}: {what}")
+    for name, now in states.items():
+        text = " ".join(str(now[k]) for k in ("state", "unit_of_measurement") if now.get(k) is not None)
+        kinds = [str(now[k]) for k in ("device_class", "state_class", "hvac_action") if now.get(k)]
+        lines.append(f"{name}: {', '.join([text, *kinds])}{' - ' + ', '.join(used[name]) if name in used else ''}")
+    return lines
+
+
+def _log_part(log, room):
+    """(the newest lines of the log that fit, how many older ones there are). What is the same as in the round before is left out,
+    and what still held at the first line shown is told first."""
+    told, new = {}, []
+    for i, line in enumerate(log):
+        m = SAME.match(line)
+        if m and told.get(m[1]) == m[2]:
+            continue
+        if m:
+            told[m[1]] = m[2]
+        new.append((i, line))
+    size, start = 0, len(new)
+    while start and size + len(new[start - 1][1]) + 1 <= room:
+        start -= 1
+        size += len(new[start][1]) + 1
+    if not start:
+        return [line for _, line in new], 0
+    held = {}
+    for _, line in new[:start]:
+        m = SAME.match(line)
+        if m:
+            held[m[1]] = line
+    held = list(held.values())
+    size += sum(len(line) + 1 for line in held)
+    while start < len(new) and size > room:                      # make room for what still held
+        size -= len(new[start][1]) + 1
+        start += 1
+    left = new[start][0] if start < len(new) else len(log)
+    return (held if size <= room else []) + [line for _, line in new[start:]], left
+
+
 def report(found, limit=CLIP):
-    """``facts`` as one text to paste. When it gets too long the oldest lines of the log go first."""
-    one = lambda v: json.dumps(v, ensure_ascii=False, separators=(", ", ": "), default=str)
+    """``facts`` as one text to paste, without what says nothing to a reader. When it gets too long the oldest lines of the log go first."""
+    one = lambda v: json.dumps(_short(v), ensure_ascii=False, separators=(", ", ": "), default=str)
+    learning = {k: {n: x for n, x in v.items() if n != "planned"} if isinstance(v, dict) else v for k, v in (found.get("learning") or {}).items()}
     lines = ["HeatMind debug report", "versions: " + one(found.get("versions")), ""]
-    for key in ("installation", "heat", "cycle", "model", "trust", "learning", "outlook", "house"):
-        lines.append(f"{key}: {one(found.get(key))}")
+    for key, value in {**{k: found.get(k) for k in ("installation", "heat", "cycle", "model", "trust")}, "learning": learning,
+                       "outlook": found.get("outlook"), "house": found.get("house")}.items():
+        lines.append(f"{key}: {one(value)}")
     health = found.get("health") or {}
     lines += ["", f"## Health (level {health.get('level')})"]
     lines += [f"[{c.get('status')}] {c.get('title')}{': ' + str(c['detail']) if c.get('detail') else ''}" for c in health.get("checks") or []]
-    lines += ["", "## Entities"] + [f"{e.get('role')}: {e.get('entity') or '-'} ({e.get('status')})" for e in health.get("entities") or []]
-    lines += [f"{k}: {one(v)}" for k, v in (found.get("entities") or {}).items()]
-    lines += ["", "## The week it learns from"] + [f"{k}: {one(v)}" for k, v in (found.get("week") or {}).items()]
-    lines += ["", "## Settings"]
-    for part in ("data", "options"):
-        lines += [f"{k}: {one(v)}" for k, v in ((found.get("entry") or {}).get(part) or {}).items() if v not in (None, "", [], {})]
+    lines += ["", "## Entities"] + _entity_lines(found.get("entities") or {}, health.get("entities") or [])
+    lines += ["", "## The week it learns from (how much arrived; low / middle / high)"]
+    lines += [f"{k}: {v.get('arrived')}" + (f"; {v['low']} / {v['middle']} / {v['high']}" if "low" in v else "") for k, v in (found.get("week") or {}).items()]
+    entry = found.get("entry") or {}
+    lines += ["", "## Settings"]                                # what was changed later counts, so the first answer to the same question is left out
+    lines += [f"{k}: {one(v)}" for k, v in {**(entry.get("data") or {}), **(entry.get("options") or {})}.items() if v not in (None, "", [], {})]
     head, log = "\n".join(lines), list(found.get("log") or [])
     if len(head) > limit * 2 // 3:
         head = head[:limit * 2 // 3] + "\n(the rest of the settings is left out)"
-    room, keep = limit - len(head) - 200, len(log)
-    for i, line in enumerate(reversed(log)):
-        room -= len(line) + 1
-        if room < 0:
-            keep = i
-            break
-    left = len(log) - keep
-    title = f"## Log ({keep} lines" + (f"; {left} older ones are only in the diagnostics file" if left else "") + ")"
-    return "\n".join(["```text", head.replace("```", "'''"), "", title] + [x.replace("```", "'''") for x in log[left:]] + ["```", ""])
+    head, log = head.replace("```", "'''"), [x.replace("```", "'''") for x in log]
+    shown, left = _log_part(log, limit - len(head) - 300)
+    title = f"## Log ({len(log) - left} lines; what stayed the same since the round before is not repeated" + (
+        f"; {left} older ones are only in the diagnostics file" if left else "") + ")"
+    return "\n".join(["```text", head, "", title, *shown, "```", ""])
