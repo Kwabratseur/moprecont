@@ -31,7 +31,9 @@ SERVICES = {("switch", "turn_on"): None, ("switch", "turn_off"): None, ("switch"
             ("number", "set_value"): "value", ("time", "set_value"): "time"}
 # HeatMind's actions with the fields they take, and the commands its learning page sends
 ACTIONS = {"refresh": (), "outlook_now": (), "fit_now": (), "restore_model": (), "learn_on": ("days",), "learn_off": (), "discover_house": (),
-           "presence_control": ("away", "away_hours", "away_k", "predict")}
+           "presence_control": ("away", "away_hours", "away_k", "predict"), "debug_report": ("anonymise",)}
+ANSWERS = ("discover_house", "debug_report")            # the ones that are asked for what they find
+READS = ("debug_report",)                               # changes nothing: also without the controls
 COMMANDS = {"mpc_command": {"refit", "restore", "learn_on", "learn_off", "clear_override"}, "mpc_corr": {"scan", "accept", "reject", "reset"}}
 SLOW = {"refresh": 60, "outlook_now": 120, "fit_now": 300}      # seconds: Home Assistant answers when it is done
 KEEP_LINES = 200
@@ -167,14 +169,18 @@ class HomeAssistant:
 
     def call(self, domain, service, data):
         """Change controls of HeatMind or start one of its actions. Returns what Home Assistant says they are now."""
-        cfg = self._allowed()
         if not isinstance(data, dict) or not isinstance(domain, str) or not isinstance(service, str):
             raise HAError("domain, service and data are required")
+        reads = domain == "mpc_heating" and service in READS
+        cfg = self.cfg if reads and self.cfg and self.cfg["token"] else self._allowed()
         if domain == "mpc_heating":
             if service not in ACTIONS or set(data) - set(ACTIONS[service]) or any(not isinstance(v, (bool, int, float)) for v in data.values()):
                 raise HAError(f"{domain}.{service[:40]} is not possible here")
-            answers = service == "discover_house"             # the only one that is asked for what it finds
-            got = self._send(cfg, f"/api/services/mpc_heating/{service}" + ("?return_response" if answers else ""), data,
+            answers, path = service in ANSWERS, f"/api/services/mpc_heating/{service}"
+            if reads:
+                got = self._get(cfg, path + "?return_response", auth=True, body=data)
+                return {"states": {}, "response": (got or {}).get("service_response") if isinstance(got, dict) else None}
+            got = self._send(cfg, path + ("?return_response" if answers else ""), data,
                              {"what": f"mpc_heating.{service}", **({"to": data} if data else {})}, SLOW.get(service))
             return {"states": {}, **({"response": got["service_response"]} if answers and isinstance(got, dict) and "service_response" in got else {})}
         ids = data.get("entity_id")

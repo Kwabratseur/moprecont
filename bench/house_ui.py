@@ -7,6 +7,8 @@ import json
 import os
 import subprocess
 import threading
+import time
+import uuid
 
 from bench import houses, weather
 from bench.local_house import MAX_SPEED
@@ -203,6 +205,8 @@ class HouseRunner:
             return self.start(raw)
         if action == "stop":
             self.stop()
+        elif action == "call" and raw.get("domain") == "mpc_heating" and raw.get("service") == "debug_report":
+            return self._debug_report(raw.get("data") or {})
         elif action == "call":
             if not all(isinstance(raw.get(k), str) for k in ("domain", "service")) or not isinstance(raw.get("data", {}), dict):
                 raise HouseError("domain, service and data are required")
@@ -217,6 +221,23 @@ class HouseRunner:
         else:
             raise HouseError("unknown action")
         return self.status()
+
+    def _debug_report(self, data, wait_s=20.0):
+        """Ask the house for its debug report: the answer Home Assistant gives too."""
+        if not isinstance(data, dict) or set(data) - {"anonymise"} or not isinstance(data.get("anonymise", True), bool):
+            raise HouseError("anonymise is true or false")
+        ask, until = uuid.uuid4().hex, time.monotonic() + wait_s
+        self._send({"cmd": "debug", "id": ask, "anonymise": data.get("anonymise", True)})
+        while time.monotonic() < until and self.running():
+            try:
+                with open(os.path.join(self.dir, "debug.json"), encoding="utf-8") as fh:
+                    got = json.load(fh)
+                if got.get("id") == ask:
+                    return {"response": {"house": {"text": got["text"]}}}
+            except (OSError, ValueError):
+                pass
+            time.sleep(.05)
+        raise HouseError("the simulated house gave no report")
 
     def stop(self):
         with self.lock:

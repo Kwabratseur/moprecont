@@ -302,6 +302,16 @@ def test_water_meter_is_sampled_and_checked():
     assert chk and chk[0]["status"] == "ok", chk
 
 
+def test_energy_for_hot_water_does_not_depend_on_how_fast_a_round_is(monkeypatch):
+    """The time a round takes was used as the time between two rounds: on a fast computer every sample was a gap."""
+    from moprecont import water as water_mod
+    asked = []
+    real = water_mod.summary
+    monkeypatch.setattr(water_mod, "summary", lambda *a, **k: asked.append(k["cycle_s"]) or real(*a, **k))
+    test_water_meter_is_sampled_and_checked()
+    assert set(asked) == {900}
+
+
 def test_no_water_meter_no_water_block():
     eng = CendeEngine(time.time())
     eng.run_cycle()
