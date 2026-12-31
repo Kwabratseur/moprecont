@@ -292,6 +292,7 @@ def mpc_json_payload(data, cfg, marker_on, now=None, params=None, track=None, ri
         "supply": plan.get("supply"),
         "comfort_cost": plan.get("comfort_cost"),
         "savings": plan.get("savings"),
+        "usual": plan.get("usual"),              # days heated as without the optimiser (moprecont 1.38)
         "felt": plan.get("felt"),
         # EV smart charging (moprecont 1.8): status, the reason now and the plan per quarter
         "ev_charge": _ev_charge_block(plan),

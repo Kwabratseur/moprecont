@@ -35,6 +35,8 @@ from . import plan as plan_mod
 from . import presence as home_mod
 from . import price as price_mod
 from . import trust as trust_mod
+from . import usual as usual_mod
+from .const import ENT_USUAL
 from .house import StatesView, build_house, effective_config, entity_list
 from . import ensemble as ens_mod
 from . import fitdata as fitdata_mod
@@ -1362,7 +1364,9 @@ class EngineCore:
                 self._price_q = (np.asarray(grid, float).copy(), np.asarray(inp["price"], float).copy())
             inp = self._joint_price(cfg, inp, grid)
             sup_base = self._supply_baseline(n, grid)
-            sup_base = self._demand_baseline(cfg, sup_base, sps, inp, n)
+            usual = self._usual_step(cfg, temps, sps)
+            if not usual["active"]:                  # usual control follows the weather curve itself
+                sup_base = self._demand_baseline(cfg, sup_base, sps, inp, n)
             ctx, cr = self._plan_ctx(cfg, grid, sps, inp, price)
             if ctx is not None:
                 # in summer nobody wants the heat that is left in the building: valued as in winter, it kept the blinds open
@@ -1388,14 +1392,19 @@ class EngineCore:
             self._plant = {k: v for k, v in (out["plant"] or {}).items() if not str(k).startswith("storage_")}
             dec = (out.get("plan") or {}).get("decisions")
             self._prev_dec = (dec, time.time()) if dec else None
-            self._apply_learning(out, inp, grid, price, cfg)
+            if usual["active"]:
+                out["plan"] = usual_mod.plan(out.get("plan") or {})
+                self._learn_info, self._learn_master = None, None
+            else:
+                self._apply_learning(out, inp, grid, price, cfg)
             self._opt_now = out.get("plan") or {}
             try:
                 self._last_upper = np.asarray((out.get("ctx") or {}).get("upper"), float)[0]
             except Exception:
                 self._last_upper = None
             summary = plan_mod.plan_summary(out, names, grid=grid)
-            summary["gate_veto"] = self._gate_veto(out, temps, cfg, inp)
+            summary["usual"] = usual
+            summary["gate_veto"] = None if usual["active"] else self._gate_veto(out, temps, cfg, inp)
             summary["supply"] = getattr(self, "_supply_info", None)
             summary["felt"] = getattr(self, "_felt_info", None)
             inp_p = (inp or {}).get("price")
@@ -2514,6 +2523,23 @@ class EngineCore:
         if int(now // DT_S * DT_S) % (2 * 3600) == 0:
             return {k: (list(v) if k == "zoff" else list(v[1:]) + list(v[-1:])) for k, v in dec.items()}
         return {k: list(v) for k, v in dec.items()}
+    def _usual_step(self, cfg, temps, sps):
+        """Is this a cycle of usual control (usual.py)? Notes a start, an end and a stop in the log."""
+        st = self._act.setdefault("usual", {})
+        gaps = [float(s) - float(t) for t, s, z in zip(temps, sps, self.house.get("zones", []))
+                if z.get("climate") and t is not None and s is not None and t == t]      # only rooms it can heat
+        most = float(cfg.get("usual_max_days") or usual_mod.MAX_DAYS)
+        active, turn, why = usual_mod.step(st, self._state(ENT_USUAL) == "on", max(gaps) if gaps else None, max_days=most)
+        if why:
+            self.event(usual_mod.TEXT[why])
+        if why in ("limit", "cold"):
+            self._act.setdefault("notify", []).append(["mpc_heating_usual", "HeatMind", usual_mod.TEXT[why]])
+        return usual_mod.summary(st, active, turn, why, most)
+    def set_usual_days(self, days):
+        """The drawn days of usual control (ISO dates); an empty list cancels them."""
+        out = usual_mod.set_days(self._act.setdefault("usual", {}), days)
+        self._dirty = True
+        return out
     def _gate_veto(self, out, temps, cfg, inp):
         """Reason to keep the heat pump off although the plan asks for heat, or None (AppDaemon
         gate_veto): the house already warmer than wanted, a room clearly too warm (unless another
