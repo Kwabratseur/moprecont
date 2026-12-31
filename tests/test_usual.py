@@ -69,6 +69,14 @@ def test_a_cold_room_ends_the_block_a_morning_rise_does_not():
     assert seen == [(3.0, "cold")] and not on
 
 
+def test_a_stop_holds_until_the_switch_has_been_off():
+    st = {"cold_since": at("2027-02-09"), "last": None}
+    told = [usual.step(st, True, 1.5, now=at("2027-02-09", 4) + k * 900) for k in range(3)]
+    assert told == [(False, False, "cold"), (False, False, None), (False, False, None)]
+    usual.step(st, False, .2, now=at("2027-02-09", 5))
+    assert usual.step(st, True, .2, now=at("2027-02-09", 6))[0]
+
+
 def test_a_long_gap_does_not_count():
     st = {}
     run(st, at("2027-02-09"), 1, on=True)

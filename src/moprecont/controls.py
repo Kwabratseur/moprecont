@@ -43,6 +43,7 @@ GROUPS = {
         "select.mpc_heating_lucht": _o("Air quality", "Normaal", AIR_MODES),
         "number.mpc_heating_felt_weight": _n("Felt temperature weight", 0, 0, 1, .1),
         "switch.mpc_heating_lowest_supply": _s("Lowest supply temperature", True),
+        "switch.mpc_heating_usual_control": _s("Usual control (to compare)", False),
     },
     "people": {
         "switch.mpc_heating_nachtverlaging": _s("Night setback", False),

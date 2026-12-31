@@ -36,7 +36,8 @@ def step(st, on, gap_k, now=None, max_days=MAX_DAYS):
     """One cycle. Changes ``st``.
 
     Args:
-        st: Persisted dict: ``days``, ``month``, ``used_s``, ``last``, ``started``, ``auto``, ``cold_since``.
+        st: Persisted dict: ``days``, ``month``, ``used_s``, ``last``, ``started``, ``auto``,
+            ``cold_since``, ``stopped``.
         on: State of the switch.
         gap_k: How far the coldest controlled room is below its normal setpoint (K), or None.
         now: Epoch seconds.
@@ -57,7 +58,7 @@ def step(st, on, gap_k, now=None, max_days=MAX_DAYS):
     spent = float(st.get("used_s") or 0.0) >= float(max_days) * 86400.0
     block, turn, why = block_of(st.get("days") or [], today), None, None
     if not on:
-        st["cold_since"] = None
+        st.update(cold_since=None, stopped=False)
         if block and st.get("started") != block and not spent:
             st.update(started=block, auto=True)
             on, turn, why = True, True, "start"
@@ -67,13 +68,15 @@ def step(st, on, gap_k, now=None, max_days=MAX_DAYS):
     elif st.get("auto") and not block:
         st.update(auto=False, cold_since=None)
         return False, False, "end"
+    if st.get("stopped"):                    # a stop holds until the switch has been off
+        return False, False, None
     if spent:
-        st.update(auto=False, cold_since=None)
+        st.update(auto=False, cold_since=None, stopped=True)
         return False, False, "limit"
     if gap_k is not None and gap_k > COLD_K:
         st["cold_since"] = st.get("cold_since") or now
         if now - st["cold_since"] >= COLD_S:
-            st.update(auto=False, cold_since=None)
+            st.update(auto=False, cold_since=None, stopped=True)
             return False, False, "cold"
     else:
         st["cold_since"] = None
