@@ -285,6 +285,7 @@ class Apart:
     (EnergyPlus: seconds); one that takes longer than ``limit`` counts as a breakdown."""
 
     LIMIT_S = 90.0
+    START_LIMIT_S = 1800.0        # starting runs the whole warm-up, with EnergyPlus in the building for minutes
 
     def __init__(self, make, error, limit=LIMIT_S):
         ctx = multiprocessing.get_context("fork")        # the building is already loaded here; Linux only, like the buildings
@@ -317,8 +318,9 @@ class Apart:
             pipe.send(reply)
 
     def _answer(self, name):
+        limit = max(self._limit, self.START_LIMIT_S) if name == "exitInitializationMode" else self._limit
         try:
-            if self._pipe.poll(self._limit):
+            if self._pipe.poll(limit):
                 ok, value = self._pipe.recv()
                 if ok:
                     return value
@@ -326,7 +328,7 @@ class Apart:
         except (EOFError, ConnectionError):
             raise Breakdown(f"the simulator stopped during {name}") from None
         self._kill()
-        raise Breakdown(f"{name} took longer than {self._limit:.0f} s")
+        raise Breakdown(f"{name} took longer than {limit:.0f} s")
 
     def _kill(self):
         with contextlib.suppress(ProcessLookupError, PermissionError):
