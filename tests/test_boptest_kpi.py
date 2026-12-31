@@ -320,6 +320,22 @@ def test_a_simulator_that_stands_still_is_stopped_and_repeated_stricter():
     assert not child.is_alive()
 
 
+class SlowStart(Fragile):
+    """Needs longer to start than a step may take, like the building with EnergyPlus."""
+
+    def exitInitializationMode(self):
+        time.sleep(1.0)
+
+
+@pytest.mark.skipif(not boptest_env.runs_here(), reason="the buildings run on Linux")
+def test_a_simulator_may_take_longer_to_start_than_to_step():
+    sim = boptest_env.Simulator(lambda: boptest_env.Apart(lambda: SlowStart(1.0), Fragile.Broken, limit=0.3),
+                                0.0, 900.0, boptest_env.Breakdown)
+    _drive(sim)
+    assert sim.restarts == 0
+    sim.close()
+
+
 @pytest.mark.skipif(not boptest_env.runs_here(), reason="the buildings run on Linux")
 def test_an_error_of_the_simulator_comes_back_from_its_own_process():
     sim = boptest_env.Simulator(lambda: boptest_env.Apart(lambda: Fragile(2e-6), Fragile.Broken), 0.0, 900.0, boptest_env.Breakdown)
