@@ -122,6 +122,9 @@ def cycle_lines(eng, out, seconds=None):
         for key in ("no_reading", "no_pref"):
             if out.get(key):
                 text += f"; {key.replace('_', ' ')}: {', '.join(map(str, out[key]))}"
+        usual = out.get("usual") or {}
+        if usual.get("active"):
+            text += f"; usual control, {usual.get('used_days')} of {usual.get('max_days')} days this month"
         held = (out.get("trust") or {}).get("held")
         if held:
             text += f"; safety net: {', '.join(map(str, held))}"
